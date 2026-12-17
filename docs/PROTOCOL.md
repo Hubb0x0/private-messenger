@@ -73,28 +73,54 @@ Le relais attribue deux identifiants **aléatoires indépendants** de 32 octets 
 Tant qu'aucune clé d'envoi n'est enregistrée, la file n'accepte qu'**un seul** dépôt, accompagné d'une
 preuve de travail (§9) ; ensuite, seuls les dépôts signés par `sender_auth` sont acceptés.
 
-### 3.2 Opérations du relais
-Chaque requête est un bloc de taille fixe (§5) contenant une commande signée par la clé de la file.
+### 3.2 Opérations du relais (implémenté, tâche 7)
 
-| Commande | Auteur | Effet |
-|---|---|---|
-| `NEW(recipient_pub, pow)` | destinataire | crée la file, renvoie `(recv_id, send_id)` |
-| `KEY(recv_id, sender_pub)` | destinataire | enregistre la clé d'envoi (après acceptation du contact) |
-| `SEND(send_id, blob)` | expéditeur | dépose un blob (signature `sender_auth`, ou preuve de travail pour la 1re prise de contact) |
-| `RECV(recv_id)` | destinataire | renvoie le plus ancien blob non acquitté, ou « vide » |
-| `ACK(recv_id, blob_id)` | destinataire | supprime le blob |
-| `DEL(recv_id)` | destinataire | détruit la file et tous ses blobs |
+Connexion : à l'ouverture, le relais envoie un bloc `HELLO` contenant un **nonce de session** aléatoire de
+32 octets. Toute commande authentifiée est signée (Ed25519) sur :
+`"pm-relay-v1" || nonce_de_session || cmd || corps_sans_signature` — une signature n'est donc valable que
+pour une connexion (pas de rejeu d'une connexion à l'autre).
 
-- Les signatures sont vérifiées avant tout traitement ; toute requête invalide reçoit la même réponse
-  générique (pas d'oracle sur l'existence d'une file).
-- Les comparaisons d'identifiants et de jetons se font en temps constant (`subtle`).
-- **TTL** : tout blob non récupéré est effacé après 14 jours *(provisoire, configurable côté relais, plafond
-  dur 14 jours)*. Une file sans aucune activité est détruite après le délai d'expiration d'identité.
-- **Horodatages** : le relais n'enregistre que l'heure arrondie à l'heure inférieure, pour l'expiration.
-- **Journalisation** : désactivée par défaut ; même activée, elle NE DOIT contenir ni identifiant de file,
-  ni blob, ni adresse IP.
+| Cmd | Corps (client → relais) | Signée par | Réponse | Effet |
+|---|---|---|---|---|
+| `NEW` 0x01 | `recipient_pub`(32) ‖ sig(64) | clé du destinataire (preuve de possession) | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
+| `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre la clé d'envoi (une seule fois) |
+| `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé) | `OK` | dépose un blob |
+| `RECV` 0x04 | `recv_id` ‖ sig | destinataire | `MSG` ou `EMPTY` | renvoie le plus ancien blob non acquitté : `blob_id`(16) ‖ blob |
+| `ACK` 0x05 | `recv_id` ‖ `blob_id`(16) ‖ sig | destinataire | `OK` | supprime ce blob |
+| `DEL` 0x06 | `recv_id` ‖ sig | destinataire | `OK` | détruit la file et ses blobs |
 
-### 3.3 Liaison de files
+Réponses : `HELLO` 0x80, `OK` 0x81, `IDS` 0x82, `MSG` 0x83, `EMPTY` 0x84, `ERR` 0x85 (corps : 1 octet,
+`1` = refusé, `2` = mal formé, `3` = quota). « Refusé » couvre indistinctement file inexistante, signature
+invalide et opération non permise (pas d'oracle sur l'existence d'une file).
+
+- **TTL** : tout blob non récupéré est effacé après 14 jours *(configurable, plafond dur 14 jours)* ; une
+  file sans aucune activité est détruite après le délai d'inactivité configuré (expiration d'identité).
+- **Horodatages** : le relais ne conserve que l'heure arrondie (heures depuis l'époque Unix).
+- **Quotas** : nombre de files, de blobs par file et de blobs au total bornés par configuration.
+- **Journalisation** : le relais n'a **aucune** journalisation ; il ne connaît pas l'adresse IP des clients
+  (accès via Tor) et n'en stocke aucune.
+- Recherche des files par table de hachage sur des identifiants aléatoires de 32 octets.
+
+### 3.3 Chiffrement de file (implémenté, tâche 8)
+
+Problème : un message libsignal contient des en-têtes en clair (clé de ratchet, compteurs) et, pour un
+message PreKey, la **clé d'identité de l'expéditeur**. Transmis tels quels, ils permettraient à un relais
+de relier toutes les files d'un même utilisateur.
+
+Solution (comme SimpleX) : chaque file a une **clé de file** symétrique aléatoire de 32 octets, connue
+seulement de l'expéditeur et du destinataire (transmise dans l'invitation ou dans le canal chiffré). Le
+blob déposé est :
+
+```
+blob = nonce(24) ‖ XChaCha20-Poly1305(clé_de_file, nonce, données_associées = send_id, clair_paddé)
+clair_paddé = longueur(u16) ‖ message_filaire_libsignal ‖ zéros   (PADDED_LEN = 12 288 octets)
+BLOB_LEN = 24 + 12 288 + 16 = 12 328 octets
+```
+
+Le relais ne voit que des blobs aléatoires de taille fixe. AEAD de RustCrypto (`chacha20poly1305`),
+nonce aléatoire de 192 bits (pas de risque de collision).
+
+### 3.4 Liaison de files
 Pour qu'un relais ne puisse pas relier deux files au même utilisateur :
 - chaque file a ses propres clés et identifiants (aucune clé partagée entre files) ;
 - chaque file est servie par un **circuit Tor distinct** (isolation de flux Arti par file) ;
@@ -136,27 +162,17 @@ Invitation v1 = {
 ### 4.3 Suppression d'un contact
 `DEL` sur la file de réception, destruction de la session libsignal, des clés de file et de l'historique.
 
-## 5. Format des blocs sur le réseau (tâches 5, 13)
+## 5. Format des blocs sur le réseau (implémenté, tâche 7 ; uniformisation complète : tâche 13)
 
-### 5.1 Enveloppe de transport
-Toute requête et toute réponse client ↔ relais a **exactement** la même taille : `BLOCK_SIZE = 16 384`
-octets *(provisoire)*.
+Toute requête et toute réponse client ↔ relais a **exactement** la même taille : `BLOCK_LEN = 16 384`
+octets.
 
 ```
-Bloc = {
-  version   : u8
-  cmd       : u8
-  body_len  : u16           (longueur utile, ≤ BLOCK_SIZE − en-tête)
-  body      : body_len octets
-  padding   : zéros jusqu'à BLOCK_SIZE
-}
+Bloc = version(u8 = 1) ‖ cmd(u8) ‖ body_len(u16) ‖ corps ‖ zéros jusqu'à BLOCK_LEN
 ```
 
-Le padding est vérifié (zéros) et ignoré à la réception. Toute longueur incohérente ⇒ rejet.
-
-### 5.2 Blob chiffré (contenu d'un `SEND`)
-Le blob est le message libsignal (ou MLS) produit à partir du **message applicatif paddé** (§6). Tous
-les blobs d'une version du protocole ont la même taille.
+Décodage strict : taille exacte, version connue, commande connue, `body_len ≤ BLOCK_LEN − 4`, padding nul,
+longueur du corps exacte pour la commande. Toute violation ⇒ `ERR` « mal formé ».
 
 ## 6. Message applicatif (implémenté, tâche 5 ; pièces jointes : tâche 15)
 

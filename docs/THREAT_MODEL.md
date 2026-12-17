@@ -104,6 +104,9 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 |---|---|---|---|
 | Usage de Tor | Observateur réseau | Inévitable ; ponts (bridges) envisagés | Phase 3 |
 | Nombre de files actives sur un relais | Opérateur du relais | Ne révèle pas à qui elles appartiennent | Phase 2 |
+| Lien entre `recv_id` et `send_id` d'une même file | Opérateur du relais | Inhérent (même file) ; ne relie pas deux files entre elles | Tâche 7 |
+| Moment où une file est relevée (connexion du destinataire) | Opérateur du relais | Circuits Tor distincts par file, décalages aléatoires (tâches 11-13) | Tâche 7 |
+| Message refusé « mal formé » puis connexion fermée | Opérateur du relais | Ne concerne que les clients défectueux ou hostiles | Tâche 7 |
 | Horaire approximatif des dépôts/retraits | Opérateur du relais | Horodatages arrondis à l'heure ; bruit de trafic optionnel | Phase 2 |
 | Volume de blobs par file | Opérateur du relais | Taille fixe ; bruit de trafic optionnel | Phase 2 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |

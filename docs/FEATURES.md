@@ -5,8 +5,21 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 ## Relais (`pm-relay`)
 
-- `pm-relay --version` : affiche la version et se termine. Tout autre argument provoque l'affichage
-  de l'usage et le code de sortie 2. Aucune connexion réseau, aucun fichier lu ou écrit.
+- `pm-relay --version` : affiche la version.
+- `pm-relay --config <fichier.toml>` : démarre le relais (voir `relay/relay.example.toml`). Configuration
+  invalide ou illisible → message générique, code de sortie 1. Tout autre argument → usage, code 2.
+- Service de files (PROTOCOL §3.2) : création (`NEW`), enregistrement de la clé d'envoi (`KEY`), dépôt
+  (`SEND`), lecture (`RECV`), acquittement (`ACK`), destruction (`DEL`) ; blocs de 16 Kio dans les deux sens.
+- Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
+  destinataire détruites après `queue_inactivity_days` ; vérification toutes les 10 minutes.
+- Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées.
+- Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
+- Image Docker : `relay/Dockerfile` (distroless, utilisateur non root).
+
+## Protocole (`pm-proto`)
+
+- Encodage et décodage stricts des blocs, commandes et réponses ; signatures Ed25519 liées à la session ;
+  types d'identifiants dont la sortie de débogage est masquée.
 
 ## Cœur (`pm-core`)
 

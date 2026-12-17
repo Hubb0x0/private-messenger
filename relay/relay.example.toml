@@ -1,0 +1,13 @@
+# Configuration du relais pm-relay. Tous les champs sont facultatifs (valeurs par défaut ci-dessous).
+# Champs inconnus refusés. Voir docs/PROTOCOL.md §3.2.
+
+# Adresse d'écoute. Laisser en local : le relais doit n'être joignable que par son service onion Tor.
+listen = "127.0.0.1:5223"
+
+max_queues = 100000           # nombre maximal de files
+max_blobs_per_queue = 256     # blobs en attente par file
+max_total_blobs = 50000       # blobs en attente au total (~12 Kio chacun : ~600 Mio)
+blob_ttl_hours = 336          # durée de vie d'un blob non récupéré (1 à 336 h = 14 jours max)
+queue_inactivity_days = 90    # destruction des files sans activité du destinataire (0 = jamais)
+idle_timeout_secs = 120       # fermeture des connexions inactives (1 à 3600 s)
+max_connections = 1024        # connexions simultanées

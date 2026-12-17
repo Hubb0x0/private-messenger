@@ -11,3 +11,4 @@ DerivedData/
 .env
 *.keystore
 *.jks
+.local-ca.crt

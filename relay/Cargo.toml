@@ -11,8 +11,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "pm-relay"
 path = "src/main.rs"
 
 [dependencies]
+pm-proto = { path = "../proto" }
+rand = "0.9.4"
+serde = { version = "1.0.228", features = ["derive"] }
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

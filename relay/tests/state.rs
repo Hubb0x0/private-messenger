@@ -1,0 +1,450 @@
+//! Tests de l'état du relais : cycle de vie des files, authentification, quotas, TTL.
+// Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+use pm_proto::{
+    AuthKey, BLOB_LEN, Blob, BlobId, Command, ErrorCode, RecvId, Response, SendId, SessionNonce,
+    SignedCommand,
+};
+use pm_relay::state::{Limits, RelayState};
+
+const H: u64 = 500_000; // heure courante arbitraire
+
+fn nonce() -> SessionNonce {
+    SessionNonce::from_bytes([7; 32])
+}
+fn rk() -> AuthKey {
+    AuthKey::from_bytes([1; 32])
+}
+fn sk() -> AuthKey {
+    AuthKey::from_bytes([2; 32])
+}
+fn blob(b: u8) -> Blob {
+    Blob::from_bytes(&[b; BLOB_LEN]).unwrap()
+}
+fn run(st: &mut RelayState, cmd: Command, key: &AuthKey, hour: u64) -> Response {
+    st.handle(&SignedCommand::sign(cmd, key, &nonce()), &nonce(), hour)
+}
+fn new_queue(st: &mut RelayState) -> (RecvId, SendId) {
+    match run(
+        st,
+        Command::New {
+            recipient_pub: rk().public(),
+        },
+        &rk(),
+        H,
+    ) {
+        Response::Ids { recv_id, send_id } => (recv_id, send_id),
+        r => panic!("{r:?}"),
+    }
+}
+fn state() -> RelayState {
+    RelayState::new(Limits::default()).unwrap()
+}
+const REFUSED: Response = Response::Err(ErrorCode::Refused);
+
+#[test]
+fn full_queue_lifecycle() {
+    let mut st = state();
+    let (r, s) = new_queue(&mut st);
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        Response::Empty
+    );
+
+    // Premier dépôt non signé (prise de contact), puis enregistrement de la clé d'envoi.
+    let first = SignedCommand::unsigned(Command::Send {
+        send_id: s,
+        blob: blob(1),
+    });
+    assert_eq!(st.handle(&first, &nonce(), H), Response::Ok);
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Key {
+                recv_id: r,
+                sender_pub: sk().public()
+            },
+            &rk(),
+            H
+        ),
+        Response::Ok
+    );
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Send {
+                send_id: s,
+                blob: blob(2)
+            },
+            &sk(),
+            H
+        ),
+        Response::Ok
+    );
+
+    // Lecture dans l'ordre d'arrivée, acquittement.
+    for expected in [1u8, 2] {
+        let Response::Msg { blob_id, blob: b } =
+            run(&mut st, Command::Recv { recv_id: r }, &rk(), H)
+        else {
+            panic!("message attendu")
+        };
+        assert_eq!(b, blob(expected));
+        // Sans acquittement, le même blob est renvoyé.
+        assert_eq!(
+            run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+            Response::Msg {
+                blob_id,
+                blob: blob(expected)
+            }
+        );
+        assert_eq!(
+            run(
+                &mut st,
+                Command::Ack {
+                    recv_id: r,
+                    blob_id
+                },
+                &rk(),
+                H
+            ),
+            Response::Ok
+        );
+    }
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        Response::Empty
+    );
+
+    assert_eq!(
+        run(&mut st, Command::Del { recv_id: r }, &rk(), H),
+        Response::Ok
+    );
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        REFUSED
+    );
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Send {
+                send_id: s,
+                blob: blob(3)
+            },
+            &sk(),
+            H
+        ),
+        REFUSED
+    );
+}
+
+#[test]
+fn queues_get_distinct_random_ids() {
+    let mut st = state();
+    let (r1, s1) = new_queue(&mut st);
+    let (r2, s2) = new_queue(&mut st);
+    assert_ne!(r1, r2);
+    assert_ne!(s1, s2);
+    assert_ne!(r1.as_bytes(), s1.as_bytes());
+}
+
+#[test]
+fn new_requires_proof_of_key_possession() {
+    let mut st = state();
+    let wrong = run(
+        &mut st,
+        Command::New {
+            recipient_pub: rk().public(),
+        },
+        &sk(),
+        H,
+    );
+    assert_eq!(wrong, REFUSED);
+}
+
+#[test]
+fn only_one_unsigned_deposit_and_none_after_key() {
+    let mut st = state();
+    let (r, s) = new_queue(&mut st);
+    let unsigned = |b| {
+        SignedCommand::unsigned(Command::Send {
+            send_id: s,
+            blob: blob(b),
+        })
+    };
+    assert_eq!(st.handle(&unsigned(1), &nonce(), H), Response::Ok);
+    assert_eq!(st.handle(&unsigned(2), &nonce(), H), REFUSED);
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Key {
+                recv_id: r,
+                sender_pub: sk().public()
+            },
+            &rk(),
+            H
+        ),
+        Response::Ok
+    );
+    assert_eq!(st.handle(&unsigned(3), &nonce(), H), REFUSED);
+    // La clé d'envoi ne peut être enregistrée qu'une fois.
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Key {
+                recv_id: r,
+                sender_pub: rk().public()
+            },
+            &rk(),
+            H
+        ),
+        REFUSED
+    );
+}
+
+#[test]
+fn wrong_key_wrong_session_and_unknown_queue_are_indistinguishable() {
+    let mut st = state();
+    let (r, s) = new_queue(&mut st);
+    run(
+        &mut st,
+        Command::Key {
+            recv_id: r,
+            sender_pub: sk().public(),
+        },
+        &rk(),
+        H,
+    );
+
+    let unknown = RecvId::from_bytes([0x42; 32]);
+    let by_sender_key = run(&mut st, Command::Recv { recv_id: r }, &sk(), H);
+    let unknown_queue = run(&mut st, Command::Recv { recv_id: unknown }, &rk(), H);
+    let other_session = st.handle(
+        &SignedCommand::sign(
+            Command::Recv { recv_id: r },
+            &rk(),
+            &SessionNonce::from_bytes([8; 32]),
+        ),
+        &nonce(),
+        H,
+    );
+    let send_by_recipient = run(
+        &mut st,
+        Command::Send {
+            send_id: s,
+            blob: blob(1),
+        },
+        &rk(),
+        H,
+    );
+    for resp in [
+        by_sender_key,
+        unknown_queue,
+        other_session,
+        send_by_recipient,
+    ] {
+        assert_eq!(resp, REFUSED);
+    }
+    // Acquittement d'un blob inexistant.
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Ack {
+                recv_id: r,
+                blob_id: BlobId::from_bytes([0; 16])
+            },
+            &rk(),
+            H
+        ),
+        REFUSED
+    );
+}
+
+#[test]
+fn quotas_are_enforced() {
+    let limits = Limits {
+        max_queues: 2,
+        max_blobs_per_queue: 2,
+        max_total_blobs: 3,
+        ..Limits::default()
+    };
+    let mut st = RelayState::new(limits).unwrap();
+    let (r1, s1) = new_queue(&mut st);
+    let (r2, s2) = new_queue(&mut st);
+    assert_eq!(
+        run(
+            &mut st,
+            Command::New {
+                recipient_pub: rk().public()
+            },
+            &rk(),
+            H
+        ),
+        Response::Err(ErrorCode::Quota)
+    );
+    for (r, _) in [(r1, s1), (r2, s2)] {
+        run(
+            &mut st,
+            Command::Key {
+                recv_id: r,
+                sender_pub: sk().public(),
+            },
+            &rk(),
+            H,
+        );
+    }
+    let send = |st: &mut RelayState, s| {
+        run(
+            st,
+            Command::Send {
+                send_id: s,
+                blob: blob(0),
+            },
+            &sk(),
+            H,
+        )
+    };
+    assert_eq!(send(&mut st, s1), Response::Ok);
+    assert_eq!(send(&mut st, s1), Response::Ok);
+    assert_eq!(send(&mut st, s1), Response::Err(ErrorCode::Quota)); // par file
+    assert_eq!(send(&mut st, s2), Response::Ok);
+    assert_eq!(send(&mut st, s2), Response::Err(ErrorCode::Quota)); // global
+    // Une suppression libère le quota global.
+    run(&mut st, Command::Del { recv_id: r1 }, &rk(), H);
+    assert_eq!(send(&mut st, s2), Response::Ok);
+}
+
+#[test]
+fn blobs_expire_after_ttl() {
+    let limits = Limits {
+        blob_ttl_hours: 24,
+        ..Limits::default()
+    };
+    let mut st = RelayState::new(limits).unwrap();
+    let (r, s) = new_queue(&mut st);
+    run(
+        &mut st,
+        Command::Key {
+            recv_id: r,
+            sender_pub: sk().public(),
+        },
+        &rk(),
+        H,
+    );
+    run(
+        &mut st,
+        Command::Send {
+            send_id: s,
+            blob: blob(1),
+        },
+        &sk(),
+        H,
+    );
+    run(
+        &mut st,
+        Command::Send {
+            send_id: s,
+            blob: blob(2),
+        },
+        &sk(),
+        H + 10,
+    );
+    st.sweep(H + 23);
+    assert!(matches!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 23),
+        Response::Msg { .. }
+    ));
+    st.sweep(H + 24);
+    let Response::Msg { blob: b, .. } = run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 24)
+    else {
+        panic!()
+    };
+    assert_eq!(b, blob(2), "le blob le plus ancien a expiré");
+    st.sweep(H + 34);
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 34),
+        Response::Empty
+    );
+    assert_eq!(st.total_blobs(), 0);
+}
+
+#[test]
+fn inactive_queues_expire_but_sending_does_not_keep_them_alive() {
+    let limits = Limits {
+        queue_inactivity_hours: Some(48),
+        ..Limits::default()
+    };
+    let mut st = RelayState::new(limits).unwrap();
+    let (r, s) = new_queue(&mut st);
+    run(
+        &mut st,
+        Command::Key {
+            recv_id: r,
+            sender_pub: sk().public(),
+        },
+        &rk(),
+        H,
+    );
+    run(
+        &mut st,
+        Command::Send {
+            send_id: s,
+            blob: blob(1),
+        },
+        &sk(),
+        H + 47,
+    );
+    st.sweep(H + 47);
+    assert_eq!(st.queue_count(), 1);
+    st.sweep(H + 48);
+    assert_eq!(st.queue_count(), 0);
+    assert_eq!(st.total_blobs(), 0);
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 48),
+        REFUSED
+    );
+}
+
+#[test]
+fn recipient_activity_keeps_queue_alive() {
+    let limits = Limits {
+        queue_inactivity_hours: Some(48),
+        ..Limits::default()
+    };
+    let mut st = RelayState::new(limits).unwrap();
+    let (r, _s) = new_queue(&mut st);
+    run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 40);
+    st.sweep(H + 80);
+    assert_eq!(st.queue_count(), 1);
+}
+
+#[test]
+fn limits_are_validated() {
+    assert!(
+        RelayState::new(Limits {
+            blob_ttl_hours: 337,
+            ..Limits::default()
+        })
+        .is_err()
+    );
+    assert!(
+        RelayState::new(Limits {
+            blob_ttl_hours: 0,
+            ..Limits::default()
+        })
+        .is_err()
+    );
+    assert!(
+        RelayState::new(Limits {
+            max_queues: 0,
+            ..Limits::default()
+        })
+        .is_err()
+    );
+}

@@ -1,0 +1,515 @@
+//! Protocole client ↔ relais (voir `docs/PROTOCOL.md` §3.2 et §5).
+//!
+//! Tout message échangé avec un relais est un bloc d'exactement [`BLOCK_LEN`] octets :
+//! `version(u8) ‖ cmd(u8) ‖ body_len(u16, big-endian) ‖ corps ‖ zéros`. Le décodage est strict.
+//! Les commandes authentifiées sont signées en Ed25519 (`ed25519-dalek`, vérification stricte) sur
+//! `"pm-relay-v1" ‖ nonce_de_session ‖ cmd ‖ corps_sans_signature`.
+
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use zeroize::Zeroize;
+
+/// Taille fixe de tout bloc échangé avec un relais (octets).
+pub const BLOCK_LEN: usize = 16 * 1024;
+/// Version du protocole de blocs.
+pub const VERSION: u8 = 1;
+/// Taille des identifiants de file.
+pub const QUEUE_ID_LEN: usize = 32;
+/// Taille d'un identifiant de blob.
+pub const BLOB_ID_LEN: usize = 16;
+/// Taille d'une clé publique Ed25519.
+pub const PUB_LEN: usize = 32;
+/// Taille d'une signature Ed25519.
+pub const SIG_LEN: usize = 64;
+/// Taille du nonce de session.
+pub const NONCE_LEN: usize = 32;
+/// Taille du clair paddé avant chiffrement de file (voir PROTOCOL §3.3).
+pub const PADDED_LEN: usize = 12 * 1024;
+/// Taille fixe d'un blob : nonce XChaCha20 (24) + clair paddé + étiquette Poly1305 (16).
+pub const BLOB_LEN: usize = 24 + PADDED_LEN + 16;
+
+const HEADER_LEN: usize = 4;
+const MAX_BODY_LEN: usize = BLOCK_LEN - HEADER_LEN;
+const SIGN_CONTEXT: &[u8] = b"pm-relay-v1";
+
+const CMD_NEW: u8 = 0x01;
+const CMD_KEY: u8 = 0x02;
+const CMD_SEND: u8 = 0x03;
+const CMD_RECV: u8 = 0x04;
+const CMD_ACK: u8 = 0x05;
+const CMD_DEL: u8 = 0x06;
+
+const RESP_HELLO: u8 = 0x80;
+const RESP_OK: u8 = 0x81;
+const RESP_IDS: u8 = 0x82;
+const RESP_MSG: u8 = 0x83;
+const RESP_EMPTY: u8 = 0x84;
+const RESP_ERR: u8 = 0x85;
+
+/// Erreur de protocole (volontairement sans détail).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtoError {
+    /// Bloc ou champ mal formé.
+    Malformed,
+}
+
+impl std::fmt::Display for ProtoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("bloc mal formé")
+    }
+}
+
+impl std::error::Error for ProtoError {}
+
+/// Résultat du protocole.
+pub type Result<T> = std::result::Result<T, ProtoError>;
+
+macro_rules! opaque_id {
+    ($(#[$doc:meta])* $name:ident, $len:expr) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name([u8; $len]);
+
+        impl $name {
+            /// Construit l'identifiant à partir de ses octets.
+            pub fn from_bytes(b: [u8; $len]) -> Self {
+                Self(b)
+            }
+
+            /// Octets de l'identifiant.
+            pub fn as_bytes(&self) -> &[u8; $len] {
+                &self.0
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                // Jamais d'identifiant de file dans une sortie de débogage (règle 5).
+                f.write_str(concat!(stringify!($name), "(<masqué>)"))
+            }
+        }
+    };
+}
+
+opaque_id!(
+    /// Identifiant de lecture d'une file (connu du seul destinataire).
+    RecvId,
+    QUEUE_ID_LEN
+);
+opaque_id!(
+    /// Identifiant de dépôt d'une file (connu de l'expéditeur).
+    SendId,
+    QUEUE_ID_LEN
+);
+opaque_id!(
+    /// Identifiant d'un blob dans une file.
+    BlobId,
+    BLOB_ID_LEN
+);
+opaque_id!(
+    /// Nonce de session envoyé par le relais à l'ouverture de la connexion.
+    SessionNonce,
+    NONCE_LEN
+);
+
+/// Blob chiffré de taille fixe [`BLOB_LEN`] (opaque pour le relais).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Blob(Box<[u8; BLOB_LEN]>);
+
+impl Blob {
+    /// Construit un blob ; la taille doit être exactement [`BLOB_LEN`].
+    pub fn from_bytes(b: &[u8]) -> Result<Self> {
+        let arr: &[u8; BLOB_LEN] = b.try_into().map_err(|_| ProtoError::Malformed)?;
+        Ok(Self(Box::new(*arr)))
+    }
+
+    /// Octets du blob.
+    pub fn as_bytes(&self) -> &[u8; BLOB_LEN] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Blob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Blob(<masqué>)")
+    }
+}
+
+/// Clé d'authentification d'une file (Ed25519). Effacée de la mémoire à la destruction.
+pub struct AuthKey(SigningKey);
+
+impl AuthKey {
+    /// Construit la clé à partir de 32 octets secrets (tirés par l'appelant depuis l'aléa système).
+    pub fn from_bytes(mut secret: [u8; 32]) -> Self {
+        let key = SigningKey::from_bytes(&secret);
+        secret.zeroize();
+        Self(key)
+    }
+
+    /// Clé publique correspondante.
+    pub fn public(&self) -> [u8; PUB_LEN] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    /// Octets secrets (pour la persistance chiffrée côté client uniquement).
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.0.to_bytes()
+    }
+}
+
+impl std::fmt::Debug for AuthKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthKey(<masqué>)")
+    }
+}
+
+/// Commande client → relais.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Crée une file pour le destinataire détenteur de `recipient_pub`.
+    New {
+        /// Clé publique d'authentification du destinataire.
+        recipient_pub: [u8; PUB_LEN],
+    },
+    /// Enregistre la clé d'envoi de l'expéditeur.
+    Key {
+        /// File concernée.
+        recv_id: RecvId,
+        /// Clé publique d'authentification de l'expéditeur.
+        sender_pub: [u8; PUB_LEN],
+    },
+    /// Dépose un blob.
+    Send {
+        /// File de destination.
+        send_id: SendId,
+        /// Blob chiffré.
+        blob: Blob,
+    },
+    /// Demande le plus ancien blob non acquitté.
+    Recv {
+        /// File lue.
+        recv_id: RecvId,
+    },
+    /// Acquitte (supprime) un blob.
+    Ack {
+        /// File lue.
+        recv_id: RecvId,
+        /// Blob acquitté.
+        blob_id: BlobId,
+    },
+    /// Détruit la file.
+    Del {
+        /// File détruite.
+        recv_id: RecvId,
+    },
+}
+
+impl Command {
+    fn code(&self) -> u8 {
+        match self {
+            Command::New { .. } => CMD_NEW,
+            Command::Key { .. } => CMD_KEY,
+            Command::Send { .. } => CMD_SEND,
+            Command::Recv { .. } => CMD_RECV,
+            Command::Ack { .. } => CMD_ACK,
+            Command::Del { .. } => CMD_DEL,
+        }
+    }
+
+    fn body(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        match self {
+            Command::New { recipient_pub } => b.extend_from_slice(recipient_pub),
+            Command::Key {
+                recv_id,
+                sender_pub,
+            } => {
+                b.extend_from_slice(&recv_id.0);
+                b.extend_from_slice(sender_pub);
+            }
+            Command::Send { send_id, blob } => {
+                b.extend_from_slice(&send_id.0);
+                b.extend_from_slice(&blob.0[..]);
+            }
+            Command::Recv { recv_id } | Command::Del { recv_id } => b.extend_from_slice(&recv_id.0),
+            Command::Ack { recv_id, blob_id } => {
+                b.extend_from_slice(&recv_id.0);
+                b.extend_from_slice(&blob_id.0);
+            }
+        }
+        b
+    }
+
+    fn parse(code: u8, body: &[u8]) -> Result<Self> {
+        let mut r = Reader(body);
+        let cmd = match code {
+            CMD_NEW => Command::New {
+                recipient_pub: r.array()?,
+            },
+            CMD_KEY => Command::Key {
+                recv_id: RecvId(r.array()?),
+                sender_pub: r.array()?,
+            },
+            CMD_SEND => Command::Send {
+                send_id: SendId(r.array()?),
+                blob: Blob(Box::new(r.array()?)),
+            },
+            CMD_RECV => Command::Recv {
+                recv_id: RecvId(r.array()?),
+            },
+            CMD_ACK => Command::Ack {
+                recv_id: RecvId(r.array()?),
+                blob_id: BlobId(r.array()?),
+            },
+            CMD_DEL => Command::Del {
+                recv_id: RecvId(r.array()?),
+            },
+            _ => return Err(ProtoError::Malformed),
+        };
+        r.finish()?;
+        Ok(cmd)
+    }
+}
+
+/// Commande accompagnée de sa signature (nulle pour un dépôt non signé).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedCommand {
+    command: Command,
+    signature: [u8; SIG_LEN],
+}
+
+impl SignedCommand {
+    /// Signe la commande pour la session donnée.
+    pub fn sign(command: Command, key: &AuthKey, nonce: &SessionNonce) -> Self {
+        let msg = signed_message(&command, nonce);
+        let signature = key.0.sign(&msg).to_bytes();
+        Self { command, signature }
+    }
+
+    /// Commande sans signature (signature nulle) : seul le premier dépôt dans une file sans clé d'envoi
+    /// est accepté sous cette forme.
+    pub fn unsigned(command: Command) -> Self {
+        Self {
+            command,
+            signature: [0; SIG_LEN],
+        }
+    }
+
+    /// Assemble une commande et une signature quelconque (tests, relais).
+    pub fn from_parts(command: Command, signature: [u8; SIG_LEN]) -> Self {
+        Self { command, signature }
+    }
+
+    /// Commande.
+    pub fn command(&self) -> &Command {
+        &self.command
+    }
+
+    /// Signature.
+    pub fn signature(&self) -> &[u8; SIG_LEN] {
+        &self.signature
+    }
+
+    /// Vrai si la signature est nulle.
+    pub fn is_unsigned(&self) -> bool {
+        self.signature == [0; SIG_LEN]
+    }
+
+    /// Vérifie strictement la signature pour la clé publique et la session données.
+    pub fn verify(&self, public: &[u8; PUB_LEN], nonce: &SessionNonce) -> bool {
+        if self.is_unsigned() {
+            return false;
+        }
+        let Ok(vk) = VerifyingKey::from_bytes(public) else {
+            return false;
+        };
+        let sig = Signature::from_bytes(&self.signature);
+        vk.verify_strict(&signed_message(&self.command, nonce), &sig)
+            .is_ok()
+    }
+
+    /// Encode en un bloc de [`BLOCK_LEN`] octets.
+    pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
+        let mut body = self.command.body();
+        body.extend_from_slice(&self.signature);
+        encode_block(self.command.code(), &body)
+    }
+
+    /// Décode strictement un bloc de commande.
+    pub fn decode(block: &[u8]) -> Result<Self> {
+        let (code, body) = decode_block(block)?;
+        let split = body
+            .len()
+            .checked_sub(SIG_LEN)
+            .ok_or(ProtoError::Malformed)?;
+        let (cmd_body, sig) = body.split_at_checked(split).ok_or(ProtoError::Malformed)?;
+        let signature: [u8; SIG_LEN] = sig.try_into().map_err(|_| ProtoError::Malformed)?;
+        Ok(Self {
+            command: Command::parse(code, cmd_body)?,
+            signature,
+        })
+    }
+}
+
+fn signed_message(command: &Command, nonce: &SessionNonce) -> Vec<u8> {
+    let body = command.body();
+    let mut m = Vec::with_capacity(
+        SIGN_CONTEXT
+            .len()
+            .saturating_add(NONCE_LEN)
+            .saturating_add(1)
+            .saturating_add(body.len()),
+    );
+    m.extend_from_slice(SIGN_CONTEXT);
+    m.extend_from_slice(&nonce.0);
+    m.push(command.code());
+    m.extend_from_slice(&body);
+    m
+}
+
+/// Code d'erreur renvoyé par le relais.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// Refusé : file inexistante, signature invalide ou opération non permise (indistinguables).
+    Refused,
+    /// Bloc mal formé.
+    Malformed,
+    /// Quota atteint.
+    Quota,
+}
+
+/// Réponse relais → client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// Ouverture de session.
+    Hello(SessionNonce),
+    /// Succès.
+    Ok,
+    /// Identifiants d'une file créée.
+    Ids {
+        /// Identifiant de lecture.
+        recv_id: RecvId,
+        /// Identifiant de dépôt.
+        send_id: SendId,
+    },
+    /// Blob reçu.
+    Msg {
+        /// Identifiant du blob (pour l'acquittement).
+        blob_id: BlobId,
+        /// Blob.
+        blob: Blob,
+    },
+    /// Aucun blob en attente.
+    Empty,
+    /// Erreur.
+    Err(ErrorCode),
+}
+
+impl Response {
+    /// Encode en un bloc de [`BLOCK_LEN`] octets.
+    pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
+        let mut body = Vec::new();
+        let code = match self {
+            Response::Hello(n) => {
+                body.extend_from_slice(&n.0);
+                RESP_HELLO
+            }
+            Response::Ok => RESP_OK,
+            Response::Ids { recv_id, send_id } => {
+                body.extend_from_slice(&recv_id.0);
+                body.extend_from_slice(&send_id.0);
+                RESP_IDS
+            }
+            Response::Msg { blob_id, blob } => {
+                body.extend_from_slice(&blob_id.0);
+                body.extend_from_slice(&blob.0[..]);
+                RESP_MSG
+            }
+            Response::Empty => RESP_EMPTY,
+            Response::Err(e) => {
+                body.push(match e {
+                    ErrorCode::Refused => 1,
+                    ErrorCode::Malformed => 2,
+                    ErrorCode::Quota => 3,
+                });
+                RESP_ERR
+            }
+        };
+        encode_block(code, &body)
+    }
+
+    /// Décode strictement un bloc de réponse.
+    pub fn decode(block: &[u8]) -> Result<Self> {
+        let (code, body) = decode_block(block)?;
+        let mut r = Reader(body);
+        let resp = match code {
+            RESP_HELLO => Response::Hello(SessionNonce(r.array()?)),
+            RESP_OK => Response::Ok,
+            RESP_IDS => Response::Ids {
+                recv_id: RecvId(r.array()?),
+                send_id: SendId(r.array()?),
+            },
+            RESP_MSG => Response::Msg {
+                blob_id: BlobId(r.array()?),
+                blob: Blob(Box::new(r.array()?)),
+            },
+            RESP_EMPTY => Response::Empty,
+            RESP_ERR => Response::Err(match r.array::<1>()? {
+                [1] => ErrorCode::Refused,
+                [2] => ErrorCode::Malformed,
+                [3] => ErrorCode::Quota,
+                _ => return Err(ProtoError::Malformed),
+            }),
+            _ => return Err(ProtoError::Malformed),
+        };
+        r.finish()?;
+        Ok(resp)
+    }
+}
+
+fn encode_block(code: u8, body: &[u8]) -> Box<[u8; BLOCK_LEN]> {
+    // Les corps produits ici sont toujours ≤ MAX_BODY_LEN (tailles fixes connues à la compilation).
+    debug_assert!(body.len() <= MAX_BODY_LEN);
+    let mut block = Box::new([0u8; BLOCK_LEN]);
+    let len = u16::try_from(body.len()).unwrap_or(0);
+    let (header, rest) = block.split_at_mut(HEADER_LEN);
+    header.copy_from_slice(&[VERSION, code, len.to_be_bytes()[0], len.to_be_bytes()[1]]);
+    if let Some(dst) = rest.get_mut(..body.len()) {
+        dst.copy_from_slice(body);
+    }
+    block
+}
+
+fn decode_block(block: &[u8]) -> Result<(u8, &[u8])> {
+    let block: &[u8; BLOCK_LEN] = block.try_into().map_err(|_| ProtoError::Malformed)?;
+    let (header, rest) = block.split_at(HEADER_LEN);
+    let [version, code, l0, l1] =
+        <[u8; HEADER_LEN]>::try_from(header).map_err(|_| ProtoError::Malformed)?;
+    let len = usize::from(u16::from_be_bytes([l0, l1]));
+    if version != VERSION || len > MAX_BODY_LEN {
+        return Err(ProtoError::Malformed);
+    }
+    let (body, padding) = rest.split_at_checked(len).ok_or(ProtoError::Malformed)?;
+    if padding.iter().any(|&b| b != 0) {
+        return Err(ProtoError::Malformed);
+    }
+    Ok((code, body))
+}
+
+/// Lecteur séquentiel borné.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let (head, rest) = self.0.split_at_checked(N).ok_or(ProtoError::Malformed)?;
+        self.0 = rest;
+        head.try_into().map_err(|_| ProtoError::Malformed)
+    }
+
+    fn finish(&self) -> Result<()> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(ProtoError::Malformed)
+        }
+    }
+}

@@ -160,3 +160,30 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   « trust on first use » de nombreuses messageries), jugée trop permissive face à l'adversaire A6.
 - L'état de confiance (vérifié / alerte / clé en attente) est en mémoire, comme les sessions ; sa
   persistance suivra celle des sessions (Phase 2).
+
+## 2026-12-17 — Tâche 7 : relais et crate `pm-proto`
+- **Nouvelle crate `pm-proto`** (hors structure initiale de CLAUDE.md §4) : format des blocs, commandes et
+  signatures, partagé par le client et le relais. Raison : le relais ne doit dépendre ni de libsignal ni
+  de SQLCipher (surface d'attaque, taille de l'image).
+- **Transport** : blocs binaires de taille fixe sur TCP brut plutôt qu'HTTP (axum) — chaque requête et
+  chaque réponse font 16 Kio, aucune en-tête HTTP (pas d'empreinte, pas de métadonnées), aucune dépendance
+  de serveur web. `quinn` (QUIC/UDP) écarté : Tor ne transporte que du TCP.
+- **Aucune journalisation** : le relais n'a aucune dépendance de log ; il n'écrit que des messages
+  d'erreur génériques au démarrage. L'adresse du pair renvoyée par `accept` est ignorée.
+- **Pas d'oracle d'existence** : file inexistante, mauvaise signature et opération interdite donnent la même
+  erreur ; une vérification de signature factice est effectuée pour une file inexistante (temps comparable).
+- **Activité d'une file** = actions du destinataire uniquement (un expéditeur ne peut pas maintenir en vie
+  la file d'un utilisateur qui n'ouvre plus l'application).
+- **État en mémoire uniquement** (perdu au redémarrage) : choix de « relais sans état durable » de la
+  spécification. Un stockage disque chiffré pourra être ajouté ultérieurement.
+- **Docker** : image multi-étapes, exécution `distroless` sans root ; le port n'est pas destiné à être
+  publié (accès par le service onion uniquement, tâche 12). `ENV RUSTUP_TOOLCHAIN` évite l'installation de
+  composants pendant la construction.
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `ed25519-dalek` | 3.0.0 | BSD-3-Clause | Signatures d'authentification des files (vérification stricte), même version que libsignal | `ring` (pas de vérification stricte exposée), libsignal XEdDSA (alourdirait le relais) |
+| `tokio` | 1.54.2 | MIT | Serveur réseau asynchrone | `async-std` (moins maintenu), threads bloquants (mauvaise tenue en charge) |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Lecture de la configuration | — |
+| `toml` | 1.2.3 | MIT OR Apache-2.0 | Format du fichier de configuration (champs inconnus refusés) | analyseur maison (code à fuzzer, sans gain) |
+| `rand` | 0.9.5 | MIT OR Apache-2.0 | Identifiants aléatoires, nonces de session | — |

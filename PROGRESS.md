@@ -187,3 +187,43 @@ explicitement, nouvelle vérification.
 
 ## Revue de phase 1
 Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue de phase 1).
+
+## Phase 2 — Relais et files
+
+- [x] Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
+- [ ] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
+- [ ] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
+- [ ] Tâche 10 — Test e2e : 2 clients + 1 relais en local
+
+## Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
+Statut : terminée
+Plan :
+- Nouvelle crate `pm-proto` (partagée client/relais, sans libsignal ni SQLCipher) : blocs de taille fixe
+  (16 Kio), commandes et réponses (PROTOCOL §3.2, §5), décodage strict, signatures Ed25519 liées au nonce de
+  session (`ed25519-dalek`).
+- `pm-relay` : bibliothèque (`RelayState` : files en mémoire, quotas, TTL des blobs, expiration des files
+  inactives, horodatages arrondis à l'heure) + serveur TCP tokio (un bloc par requête et par réponse,
+  délai d'inactivité) + binaire configurable par fichier TOML + Dockerfile.
+- Aucune journalisation, aucune IP conservée (l'adresse du pair n'est jamais lue).
+Fichiers touchés : `proto/`, `relay/`, `Cargo.toml`, `deny.toml` (si besoin), `docs/`, `DECISIONS.md`.
+Risques sécurité : oracle d'existence des files ; rejeu de commandes signées ; déni de service mémoire
+(quotas) ou par connexions lentes (délais) ; panique sur bloc hostile ; journalisation de métadonnées.
+Tests prévus : cycle complet NEW/KEY/SEND/RECV/ACK/DEL ; premier dépôt non signé unique ; signatures
+fausses ou d'une autre session refusées avec la même erreur qu'une file inexistante ; quotas ; TTL et
+expiration d'inactivité ; décodage strict des blocs ; serveur TCP (HELLO, tailles fixes, entrée invalide
+sans panique) ; fuzzing du décodage et du traitement des commandes.
+Résultat boucle : build ✅ (0 warning) tests ✅ (68 au total ; proto 7, état du relais 10, serveur 6,
+configuration 2, binaire 3) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (`blocks` : 1 789 591 exécutions,
+`relay_state` : 109 622 séquences de commandes, 331 s chacun, aucun crash ni dépassement de quota)
+revue ✅ démo ✅
+Revue (checklist section 7) : signatures Ed25519 (`verify_strict`) liées au nonce de session ; blocs
+validés et bornés avant traitement ; aucun unwrap/expect/panic hors tests ; identifiants masqués en
+`Debug` ; aucune journalisation ni lecture d'adresse IP ; mêmes réponses (et vérification factice) pour
+une file inexistante ou une signature invalide ; quotas et délais contre l'épuisement des ressources ;
+seuls des blobs de taille fixe sont acceptés.
+Échec rencontré (1/3) : construction Docker — `rust-toolchain.toml` déclenchait l'installation de
+composants pendant la construction ; corrigé (`ENV RUSTUP_TOOLCHAIN`). Le certificat du proxy de
+l'environnement cloud a été ajouté uniquement à une variante locale, non versionnée, du Dockerfile.
+Démo : binaire réel — HELLO de 16 384 octets à padding nul, bloc invalide → erreur « mal formé » puis
+fermeture, configurations invalides refusées ; image Docker de 38,5 Mo, utilisateur non root, 0 octet de
+journal.

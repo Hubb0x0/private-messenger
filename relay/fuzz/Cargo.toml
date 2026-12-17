@@ -1,0 +1,31 @@
+[package]
+name = "pm-relay-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+pm-proto = { path = "../../proto" }
+pm-relay = { path = ".." }
+
+[[bin]]
+name = "blocks"
+path = "fuzz_targets/blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_state"
+path = "fuzz_targets/relay_state.rs"
+test = false
+doc = false
+bench = false
+
+# Crate hors workspace : compilée uniquement par `cargo fuzz` (nightly).
+[workspace]

@@ -1,0 +1,16 @@
+[package]
+name = "pm-proto"
+description = "Protocole client ↔ relais : blocs de taille fixe, commandes, réponses, signatures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ed25519-dalek = "3.0.0"
+zeroize = "1.8.2"
