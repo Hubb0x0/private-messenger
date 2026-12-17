@@ -55,7 +55,7 @@ Tous les contrôles au vert, localement et sur GitHub Actions. Risques restants 
 ## Phase 1 — Cœur crypto (sans réseau)
 
 - [x] Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
-- [ ] Tâche 4 — Session libsignal entre deux clients en mémoire
+- [x] Tâche 4 — Session libsignal entre deux clients en mémoire
 - [ ] Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
 - [ ] Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
 
@@ -92,3 +92,34 @@ passe ou mauvais secret d'appareil (même erreur), fichier de base sans en-tête
 clair, en-tête tronqué ou mémoire démesurée rejetés.
 Notes : dépendances, exceptions (`RUSTSEC-2026-0173`, licences de `sqlcipher-src`) et `protoc` documentés
 dans DECISIONS.md. Intégration du keystore matériel reportée aux tâches 19-22.
+
+## Tâche 4 — Session libsignal entre deux clients en mémoire
+Statut : terminée
+Plan :
+- `pm_core::session::Client` : enveloppe autour de `InMemSignalProtocolStore` (persistance chiffrée
+  ultérieure, avec les files). Adresses libsignal = identifiants de contact **locaux** aléatoires
+  (`ContactId`, jamais transmis) ; aucun identifiant global.
+- `prekey_bundle()` : génère et stocke une pré-clé unique, une pré-clé signée et une pré-clé Kyber1024
+  (PQXDH) ; `start_session(contact, bundle)` ; `encrypt` / `decrypt` vers un format filaire
+  `[type u8] || message libsignal`, borné en taille et analysé strictement (`parse_wire`).
+- Exécution des futures libsignal sans dépendance supplémentaire : un seul `poll` avec `Waker::noop()`
+  (les magasins en mémoire ne suspendent jamais ; `Pending` ⇒ erreur, pas de blocage).
+Fichiers touchés : `core/src/session.rs`, `core/src/lib.rs`, `core/src/error.rs`, `core/tests/session.rs`,
+`core/fuzz/fuzz_targets/session_wire.rs`, docs.
+Risques sécurité : réutilisation de pré-clés ; confiance aveugle dans une clé d'identité modifiée ;
+entrée réseau non bornée ; panique sur message malformé ; fuite de contenu dans les erreurs.
+Tests prévus : aller-retour Alice→Bob→Alice (message PreKey puis Signal) ; nombreux messages dans les deux
+sens ; livraison dans le désordre ; rejeu refusé ; message altéré refusé ; tiers incapable de déchiffrer ;
+ciphertexts distincts pour un même texte (ratchet) et sans le clair ; entrées vides/aléatoires/trop longues
+rejetées sans panique ; changement de clé d'identité d'un contact refusé ; fuzzing de `parse_wire`.
+Résultat boucle : build ✅ (0 warning) tests ✅ (30 au total, dont 14 de session) clippy ✅ fmt ✅ audit ✅
+deny ✅ semgrep ✅ fuzz ✅ (`session_wire` : 1 322 198 exécutions en 331 s, couverture 2 196, graines = vrais
+messages PreKey et Signal, aucun crash ni message forgé accepté) revue ✅ démo ✅
+Revue (checklist section 7) : aucune crypto maison (orchestration libsignal) ; entrée réseau bornée
+(16 Kio) et analysée strictement avant désérialisation ; aucun unwrap/expect/panic hors tests ; erreurs
+libsignal réduites à des erreurs génériques (aucun contenu ni adresse) ; identifiants de contact locaux,
+`Debug` masqué ; aucun réseau.
+Échec rencontré (1/3) : test d'altération faux pour les messages PreKey — analysé, documenté dans
+DECISIONS.md et remplacé par deux tests plus forts (aucun texte falsifié possible).
+Démo : `core/tests/session.rs` — échanges ping-pong sur 50 tours, livraison dans le désordre, rejeu et
+altération rejetés (toutes positions d'octet), tiers incapable de déchiffrer, identité modifiée refusée.

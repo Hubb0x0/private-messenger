@@ -42,6 +42,11 @@ Chaque installation génère localement, au premier lancement :
   version 1, parallélisme, 2 octets réservés nuls, mémoire Kio u32, itérations u32, sel 16 octets) et
   `vault.db` (SQLCipher 4, clé brute = HKDF-SHA256(sel = secret d'appareil, ikm = Argon2id(phrase de passe,
   sel), info = `pm-core/storage-key/v1`)). La paire d'identité est stockée sérialisée par libsignal.
+- **Sessions** (implémenté en mémoire, tâche 4) : chaque bundle contient une pré-clé unique, une pré-clé
+  signée et une pré-clé Kyber1024 signées par l'identité (PQXDH). Les messages libsignal circulent sous la
+  forme `[type u8] || message sérialisé` (`1` = PreKey, `2` = Signal), ≤ 16 Kio ; texte clair ≤ 12 Kio.
+  Les adresses libsignal sont des identifiants de contact locaux aléatoires. Une clé d'identité différente
+  de celle connue pour un contact est refusée.
 - La clé d'identité **n'est jamais envoyée à un relais**. Elle n'est transmise qu'aux contacts, dans le
   canal chiffré ou dans l'invitation.
 - Le **numéro de sécurité** est calculé avec le `Fingerprint` de libsignal (pas de schéma maison) à partir

@@ -20,6 +20,14 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `derive_storage_key` : dérivation Argon2id + HKDF de la clé de la base (deux facteurs).
 - `VaultParams::parse` / `to_bytes` : lecture et écriture strictes de l'en-tête du coffre.
 
+### Sessions 1-à-1 (`pm_core::session`)
+- `Client::new(identité)` : client en mémoire (sessions non persistées pour l'instant).
+- `Client::prekey_bundle()` : génère un bundle de pré-clés neuf (unique, signée, Kyber1024).
+- `Client::start_session(contact, bundle)` : établit une session PQXDH ; refuse une identité modifiée.
+- `Client::encrypt` / `Client::decrypt` : chiffrement Double Ratchet, format filaire `[type] || message`.
+- `ContactId::random()` : identifiant local aléatoire d'un contact (jamais transmis).
+- `parse_wire` : validation stricte de l'en-tête et de la taille d'un message reçu.
+
 ## Transport (`pm-transport`)
 
 - Aucune fonctionnalité pour l'instant (crate vide, documentée).

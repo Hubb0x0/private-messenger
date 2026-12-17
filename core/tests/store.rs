@@ -1,11 +1,16 @@
 //! Tests du coffre local : identité, chiffrement SQLCipher, dérivation de clé à deux facteurs.
+// Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use pm_core::Error;
 use pm_core::keys::{DeviceSecret, KdfParams};
 use pm_core::store::{PARAMS_FILE, Store, VaultParams};
 
 /// Paramètres faibles réservés aux tests (rapidité) ; l'application utilise `KdfParams::default()`.
-#[allow(clippy::unwrap_used)] // Code de test uniquement (politique de clippy.toml).
 fn fast() -> KdfParams {
     KdfParams::new(256, 1, 1).unwrap()
 }

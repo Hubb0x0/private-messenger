@@ -114,3 +114,31 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   tâches 19 à 22.
 - Convention de test : les fonctions utilitaires d'un fichier de tests d'intégration peuvent porter
   `#[allow(clippy::unwrap_used)]` (code de test, cf. `clippy.toml`).
+
+## 2026-12-17 — Tâche 4 : correction d'un test faux (règle 6)
+- Test initial `tampered_message_is_rejected` : affirmait qu'un octet modifié au milieu de **n'importe
+  quel** message chiffré était rejeté. Il échouait pour un message **PreKey** envoyé alors que la session
+  existait déjà chez le destinataire.
+- Analyse : dans ce cas, libsignal ignore les champs d'établissement du message PreKey (identifiants de
+  pré-clés, clé de base, chiffré Kyber) et ne déchiffre que le message Signal interne, lui authentifié (MAC).
+  Vérifié expérimentalement : le message modifié accepté redonne exactement le texte original. Il n'y a donc
+  ni falsification ni perte d'authenticité ; seule l'hypothèse du test était fausse.
+- Remplacement par deux tests plus forts :
+  `tampering_any_byte_of_a_signal_message_is_detected` (chaque octet, deux bits, toutes positions) et
+  `tampered_prekey_message_never_yields_forged_plaintext`.
+
+## 2026-12-17 — Tâche 4 : conception des sessions
+- Orchestration de libsignal uniquement (`process_prekey_bundle`, `message_encrypt`, `message_decrypt`) ;
+  PQXDH avec pré-clé Kyber1024 obligatoire dans chaque bundle.
+- Adresses libsignal = `ContactId` aléatoires locaux (16 octets) : aucun identifiant global, rien de dérivé
+  d'une donnée du contact. `registration_id` aléatoire local.
+- Futures libsignal exécutées par un unique `poll` avec `Waker::noop()` : les magasins en mémoire ne
+  suspendent jamais ; un `Pending` devient une erreur (évite une dépendance `futures`). À revoir si un
+  magasin persistant asynchrone est introduit.
+- Magasins en mémoire (`InMemSignalProtocolStore`) : la persistance chiffrée des sessions dans le coffre
+  sera ajoutée avec les files (Phase 2), via les traits de magasin de libsignal.
+- Confiance : la clé d'identité d'un contact est fixée au premier contact ; tout changement est refusé
+  (`IdentityChanged`). L'alerte utilisateur et la vérification relèvent de la tâche 6.
+- Bornes : texte clair ≤ 12 Kio, message filaire ≤ 16 Kio (cohérent avec `BLOCK_SIZE`, provisoire).
+- Exemption de lints dans les fichiers de **tests d'intégration** uniquement (`#![allow(clippy::unwrap_used,
+  clippy::indexing_slicing, clippy::arithmetic_side_effects)]`), dans l'esprit de `clippy.toml`.

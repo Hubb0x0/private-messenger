@@ -11,6 +11,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 pm-core = { path = ".." }
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
+rand = "0.9.4"
 
 [[bin]]
 name = "vault_params"
@@ -21,3 +23,10 @@ bench = false
 
 # Crate hors workspace : compilée uniquement par `cargo fuzz` (nightly).
 [workspace]
+
+[[bin]]
+name = "session_wire"
+path = "fuzz_targets/session_wire.rs"
+test = false
+doc = false
+bench = false

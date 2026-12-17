@@ -1256,7 +1256,9 @@ name = "pm-core-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "libsignal-protocol",
  "pm-core",
+ "rand 0.9.5",
 ]
 
 [[package]]

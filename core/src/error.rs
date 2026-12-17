@@ -31,6 +31,18 @@ pub enum Error {
     /// Échec d'une opération cryptographique ou du générateur aléatoire.
     #[error("erreur cryptographique")]
     Crypto,
+    /// Message reçu mal formé ou hors bornes.
+    #[error("message mal formé")]
+    Malformed,
+    /// Message impossible à déchiffrer (altéré, rejoué, clé inconnue…).
+    #[error("déchiffrement impossible")]
+    Decryption,
+    /// Aucune session avec ce contact.
+    #[error("aucune session")]
+    NoSession,
+    /// La clé d'identité d'un contact connu a changé : l'opération est refusée.
+    #[error("la clé d'identité du contact a changé")]
+    IdentityChanged,
 }
 
 impl From<std::io::Error> for Error {
