@@ -1,0 +1,56 @@
+# Politique de dépendances (règle 7 de CLAUDE.md). Toute modification doit être justifiée dans DECISIONS.md.
+
+[graph]
+all-features = true
+
+[advisories]
+# Toute vulnérabilité, crate non maintenue ou retirée (yanked) bloque la CI.
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[licenses]
+version = 2
+# Licences compatibles avec la distribution du projet sous AGPL-3.0.
+allow = [
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+# Les licences autorisées mais pas encore rencontrées ne génèrent pas de bruit.
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+# SDK d'analyse, de publicité ou de télémétrie : interdits (règle 3).
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Seul le dépôt officiel de Signal est autorisé comme source git (libsignal).
+allow-git = []
+
+[sources.allow-org]
+github = ["signalapp"]

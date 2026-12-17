@@ -1,0 +1,3 @@
+# Fixtures de test des règles (contiennent volontairement du code interdit).
+.semgrep/
+target/

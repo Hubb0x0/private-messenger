@@ -1,0 +1,53 @@
+rules:
+  - id: no-stdout-stderr-print
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Les impressions directes (println!, eprintln!, print!, eprint!, dbg!) sont interdites dans le
+      code de production : risque de fuite de secrets, de contenus ou d'identifiants de file (règle 5).
+    pattern-either:
+      - pattern: println!(...)
+      - pattern: eprintln!(...)
+      - pattern: print!(...)
+      - pattern: eprint!(...)
+      - pattern: dbg!(...)
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/benches/**"
+        - "**/fuzz/**"
+
+  - id: no-unwrap-expect-in-production
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      unwrap()/expect() est interdit hors des tests : utiliser une gestion d'erreur explicite
+      (checklist de revue, section 7).
+    patterns:
+      - pattern-either:
+          - pattern: $X.unwrap()
+          - pattern: $X.expect(...)
+      - pattern-not-inside: |
+          mod tests { ... }
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/benches/**"
+        - "**/fuzz/**"
+
+  - id: no-direct-network-outside-transport
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Connexion réseau directe interdite hors de la crate `transport` : tout le trafic client doit
+      passer par Tor (section 5.5).
+    pattern-either:
+      - pattern: std::net::TcpStream::connect(...)
+      - pattern: TcpStream::connect(...)
+      - pattern: std::net::UdpSocket::bind(...)
+      - pattern: UdpSocket::bind(...)
+      - pattern: tokio::net::TcpStream::connect(...)
+    paths:
+      include:
+        - "/core/"
+        - "/ffi/"

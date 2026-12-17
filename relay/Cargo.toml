@@ -1,0 +1,18 @@
+[package]
+name = "pm-relay"
+description = "Relais sans état : stocke temporairement des blobs chiffrés de taille fixe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pm-relay"
+path = "src/main.rs"
+
+[dependencies]
