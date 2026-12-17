@@ -92,7 +92,8 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   captures est une gêne, pas une garantie.
 - **Adversaire global** capable d'observer tout Internet : la corrélation de trafic de bout en bout reste
   possible. Tor et le bruit de trafic l'atténuent partiellement, sans l'éliminer.
-- **Déni de service** ciblé contre les relais ou contre Tor : l'application peut être rendue inutilisable,
+- **Déni de service** ciblé contre les relais ou contre Tor (y compris l'épuisement du quota de files d'un
+  relais malgré la preuve de travail, tâche 9) : l'application peut être rendue inutilisable,
   sans perte de confidentialité.
 - **Coercition** de l'utilisateur (obligation de déverrouiller).
 
@@ -111,6 +112,7 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Volume de blobs par file | Opérateur du relais | Taille fixe ; bruit de trafic optionnel | Phase 2 |
 | Dépôt non signé suivi d'un `KEY` (poignée de main) sur une file neuve | Opérateur du relais | Révèle qu'une file vient d'être utilisée pour une mise en relation, pas par qui ; les deux files d'un même contact sont sur des relais potentiellement différents, sans identifiant commun | Tâche 8 |
 | Date d'expiration d'une invitation | Quiconque voit l'invitation (QR, lien) | À transmettre uniquement par un canal de confiance ; elle ne révèle que l'heure de création | Tâche 8 |
+| Difficulté de preuve de travail réussie (temps de calcul) | Opérateur du relais | Aucune : seule la validité est vérifiée, pas la durée | Tâche 9 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
 
 ## 6. Suivi

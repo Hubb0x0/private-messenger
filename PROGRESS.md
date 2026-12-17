@@ -192,7 +192,7 @@ Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue 
 
 - [x] Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
 - [x] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
-- [ ] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
+- [x] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
 - [ ] Tâche 10 — Test e2e : 2 clients + 1 relais en local
 
 ## Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
@@ -272,3 +272,43 @@ Notes :
   sessions et contacts toujours en mémoire (persistance dans le coffre à venir).
 - Démo : test `full_handshake_then_messages_both_ways` et `relay_only_sees_fixed_size_opaque_blobs` sur
   deux relais en mémoire (sortie ci-dessous).
+
+## Tâche 9 — Anti-spam anonyme (preuve de travail)
+Statut : terminée
+Plan :
+- Preuve de travail de type hashcash sur SHA-256 (crate `sha2` de RustCrypto, déjà utilisée) exigée
+  uniquement pour les deux commandes **non authentifiées** : `NEW` (création de file) et le dépôt non
+  signé (premier contact). Toutes les autres commandes sont déjà authentifiées par une clé que seul un
+  pair légitime possède. Aucune identification : ni compte, ni IP, ni jeton.
+- Défi = SHA-256(`"pm-pow-v1"` ‖ nonce de session ‖ cmd ‖ corps) ; solution u64 valide si
+  SHA-256(défi ‖ solution) commence par `pow_bits` bits nuls. Liée à la session (pas de précalcul ni de
+  rejeu) et à la commande (une preuve = une commande).
+- `pm-proto` : module `pow` (`challenge`, `check`, `solve`) ; champ `pow` (8 octets) ajouté à toute
+  commande (nul si non requis) ; `HELLO` annonce la difficulté (`pow_bits`).
+- Relais : `Limits::pow_bits` (défaut 20, 0 à 28), option de configuration `pow_bits`, vérification
+  **avant** toute recherche de file (pas d'oracle d'existence), échec = `Refused` comme les autres refus.
+- Client : le `RelayLink` calcule la preuve (difficulté lue dans `HELLO`).
+Fichiers touchés : `proto/src/{lib,pow}.rs`, `proto/Cargo.toml`, `relay/src/{state,config,server}.rs`,
+tests proto/relais/cœur, cible de fuzzing, docs.
+Risques sécurité : preuve rejouable ou précalculable ; oracle d'existence de file via la vérification ;
+coût de vérification exploitable (DoS du relais) ; difficulté trop faible (spam) ou trop forte (batterie).
+Tests prévus : preuve valide acceptée, absente/fausse/d'une autre session/d'une autre commande refusée ;
+`NEW` et dépôt non signé refusés sans preuve, dépôt signé sans preuve accepté ; refus identique pour une
+file inexistante ; difficulté annoncée par `HELLO` ; bornes de configuration ; décodage du champ.
+Résultat boucle : build ✅ (0 warning) tests ✅ (pm-proto 12, relais 23 + 2 unitaires, cœur inchangé et
+vert) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ revue ✅ démo ✅
+Notes :
+- Tests existants modifiés (règle 6, voir DECISIONS) : tests de cycle de vie du relais à `pow_bits = 0` ;
+  serveur TCP et cœur calculent une vraie preuve à 8 bits.
+- Mesure : 20 bits ≈ 53 ms en moyenne (release, processeur de bureau), vérification ≈ 1 µs.
+- Fuzzing (331 s chacune, sans plantage) : `blocks` 1 878 977 exécutions (cov 251, champ de preuve et
+  vérification sur difficulté arbitraire), `relay_state` 53 746 (cov 1 511).
+- Revue (checklist §7) : SHA-256 de RustCrypto uniquement ; preuve liée au nonce de session et à la
+  commande ; vérifiée avant toute recherche (même refus qu'une file inexistante) ; coût de vérification
+  constant et faible (deux hachages, corps ≤ 16 Kio) ; difficulté bornée (≤ 28) au décodage et à la
+  configuration ; aucun identifiant ni journal.
+- Risque résiduel : épuisement du quota de files par un adversaire riche en calcul (THREAT_MODEL, PROTOCOL
+  §12 question 6).
+- Démo : binaire réel (configuration d'exemple, 20 bits) interrogé par un client Python **indépendant**
+  écrit d'après PROTOCOL.md : HELLO annonce 20 bits ; NEW sans preuve → refusé ; preuve calculée en
+  Python (1,35 s) → IDS ; preuve altérée → refusé ; 0 octet de journal côté relais.

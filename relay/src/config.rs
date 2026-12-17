@@ -27,6 +27,8 @@ pub struct Config {
     pub idle_timeout_secs: u64,
     /// Nombre maximal de connexions simultanées.
     pub max_connections: usize,
+    /// Difficulté de la preuve de travail anti-spam (0 à 28 bits ; 0 = désactivée, réservé aux tests).
+    pub pow_bits: u8,
 }
 
 impl Default for Config {
@@ -41,6 +43,7 @@ impl Default for Config {
             queue_inactivity_days: 90,
             idle_timeout_secs: 120,
             max_connections: 1024,
+            pow_bits: l.pow_bits,
         }
     }
 }
@@ -83,6 +86,7 @@ impl Config {
             max_total_blobs: self.max_total_blobs,
             blob_ttl_hours: self.blob_ttl_hours,
             queue_inactivity_hours: inactivity,
+            pow_bits: self.pow_bits,
         };
         crate::state::RelayState::new(l.clone()).map_err(|_| InvalidConfig)?;
         Ok(l)
@@ -99,6 +103,15 @@ mod tests {
         let c = Config::parse("max_queues = 10\nqueue_inactivity_days = 0\n").unwrap();
         assert_eq!(c.max_queues, 10);
         assert_eq!(c.limits().unwrap().queue_inactivity_hours, None);
+        assert_eq!(Config::default().pow_bits, 20);
+        assert_eq!(
+            Config::parse("pow_bits = 0")
+                .unwrap()
+                .limits()
+                .unwrap()
+                .pow_bits,
+            0
+        );
     }
 
     #[test]
@@ -112,6 +125,8 @@ mod tests {
             "max_queues = \"beaucoup\"",
             "= = =",
             "queue_inactivity_days = 18446744073709551615",
+            "pow_bits = 29",
+            "pow_bits = -1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }

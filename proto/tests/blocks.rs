@@ -57,7 +57,10 @@ fn every_command_roundtrips_in_a_fixed_size_block() {
 #[test]
 fn every_response_roundtrips_in_a_fixed_size_block() {
     let responses = vec![
-        Response::Hello(SessionNonce::from_bytes([1; 32])),
+        Response::Hello {
+            nonce: SessionNonce::from_bytes([1; 32]),
+            pow_bits: 20,
+        },
         Response::Ok,
         Response::Ids {
             recv_id: RecvId::from_bytes([2; 32]),

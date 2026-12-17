@@ -13,6 +13,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
   destinataire détruites après `queue_inactivity_days` ; vérification toutes les 10 minutes.
 - Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées.
+- Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, annoncée dans `HELLO`) exigée pour la
+  création de file et le dépôt non signé de premier contact ; aucune identification des clients.
 - Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
 - Image Docker : `relay/Dockerfile` (distroless, utilisateur non root).
 
@@ -20,6 +22,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 - Encodage et décodage stricts des blocs, commandes et réponses ; signatures Ed25519 liées à la session ;
   types d'identifiants dont la sortie de débogage est masquée.
+- `pow::solve` / `pow::check`, `SignedCommand::solve_pow`, `needs_pow`, `check_pow` : preuve de travail
+  hashcash (SHA-256) liée à la session et à la commande.
 
 ## Cœur (`pm-core`)
 

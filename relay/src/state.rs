@@ -25,6 +25,8 @@ pub struct Limits {
     pub blob_ttl_hours: u64,
     /// Destruction d'une file sans activité du destinataire après ce délai (heures) ; `None` = jamais.
     pub queue_inactivity_hours: Option<u64>,
+    /// Difficulté de la preuve de travail exigée pour `NEW` et le dépôt non signé (0 à 28 ; 0 = aucune).
+    pub pow_bits: u8,
 }
 
 impl Default for Limits {
@@ -35,6 +37,7 @@ impl Default for Limits {
             max_total_blobs: 50_000,
             blob_ttl_hours: MAX_BLOB_TTL_HOURS,
             queue_inactivity_hours: Some(90 * 24),
+            pow_bits: pm_proto::pow::DEFAULT_POW_BITS,
         }
     }
 }
@@ -45,7 +48,8 @@ impl Limits {
             && self.max_blobs_per_queue > 0
             && self.max_total_blobs > 0
             && (1..=MAX_BLOB_TTL_HOURS).contains(&self.blob_ttl_hours)
-            && self.queue_inactivity_hours.is_none_or(|h| h > 0);
+            && self.queue_inactivity_hours.is_none_or(|h| h > 0)
+            && self.pow_bits <= pm_proto::pow::MAX_POW_BITS;
         if ok { Ok(()) } else { Err(InvalidLimits) }
     }
 }
@@ -120,6 +124,11 @@ impl RelayState {
         self.total_blobs
     }
 
+    /// Difficulté de preuve de travail annoncée aux clients.
+    pub fn pow_bits(&self) -> u8 {
+        self.limits.pow_bits
+    }
+
     /// Tire un nonce de session.
     pub fn session_nonce(&mut self) -> SessionNonce {
         SessionNonce::from_bytes(self.rng.random())
@@ -127,6 +136,11 @@ impl RelayState {
 
     /// Traite une commande et renvoie la réponse. `hour` = heure courante arrondie.
     pub fn handle(&mut self, cmd: &SignedCommand, nonce: &SessionNonce, hour: u64) -> Response {
+        // Preuve de travail vérifiée en premier, avant toute recherche de file : son absence donne la
+        // même réponse qu'une file inexistante (aucun oracle d'existence).
+        if cmd.needs_pow() && !cmd.check_pow(nonce, self.limits.pow_bits) {
+            return REFUSED;
+        }
         match cmd.command() {
             Command::New { recipient_pub } => {
                 if !cmd.verify(recipient_pub, nonce) {

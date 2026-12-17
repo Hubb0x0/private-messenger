@@ -15,6 +15,9 @@ fuzz_target!(|data: &[u8]| {
         max_total_blobs: 5,
         blob_ttl_hours: 5,
         queue_inactivity_hours: Some(7),
+        // Preuve de travail désactivée : le fuzzing explore la logique des files (cible `blocks` pour
+        // le décodage du champ de preuve).
+        pow_bits: 0,
     };
     let Ok(mut st) = RelayState::new(limits) else { return };
     let keys = [AuthKey::from_bytes([1; 32]), AuthKey::from_bytes([2; 32])];

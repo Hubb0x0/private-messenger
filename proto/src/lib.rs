@@ -3,7 +3,11 @@
 //! Tout message échangé avec un relais est un bloc d'exactement [`BLOCK_LEN`] octets :
 //! `version(u8) ‖ cmd(u8) ‖ body_len(u16, big-endian) ‖ corps ‖ zéros`. Le décodage est strict.
 //! Les commandes authentifiées sont signées en Ed25519 (`ed25519-dalek`, vérification stricte) sur
-//! `"pm-relay-v1" ‖ nonce_de_session ‖ cmd ‖ corps_sans_signature`.
+//! `"pm-relay-v1" ‖ nonce_de_session ‖ cmd ‖ corps_sans_signature`. Le corps encodé d'une commande est
+//! `corps ‖ signature (64) ‖ preuve de travail (u64)` ; la preuve n'est exigée que pour les commandes non
+//! authentifiées (voir [`pow`]).
+
+pub mod pow;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use zeroize::Zeroize;
@@ -30,6 +34,7 @@ pub const BLOB_LEN: usize = 24 + PADDED_LEN + 16;
 const HEADER_LEN: usize = 4;
 const MAX_BODY_LEN: usize = BLOCK_LEN - HEADER_LEN;
 const SIGN_CONTEXT: &[u8] = b"pm-relay-v1";
+const POW_LEN: usize = 8;
 
 const CMD_NEW: u8 = 0x01;
 const CMD_KEY: u8 = 0x02;
@@ -204,7 +209,7 @@ pub enum Command {
 }
 
 impl Command {
-    fn code(&self) -> u8 {
+    pub(crate) fn code(&self) -> u8 {
         match self {
             Command::New { .. } => CMD_NEW,
             Command::Key { .. } => CMD_KEY,
@@ -215,7 +220,7 @@ impl Command {
         }
     }
 
-    fn body(&self) -> Vec<u8> {
+    pub(crate) fn body(&self) -> Vec<u8> {
         let mut b = Vec::new();
         match self {
             Command::New { recipient_pub } => b.extend_from_slice(recipient_pub),
@@ -275,6 +280,7 @@ impl Command {
 pub struct SignedCommand {
     command: Command,
     signature: [u8; SIG_LEN],
+    pow: u64,
 }
 
 impl SignedCommand {
@@ -282,7 +288,11 @@ impl SignedCommand {
     pub fn sign(command: Command, key: &AuthKey, nonce: &SessionNonce) -> Self {
         let msg = signed_message(&command, nonce);
         let signature = key.0.sign(&msg).to_bytes();
-        Self { command, signature }
+        Self {
+            command,
+            signature,
+            pow: 0,
+        }
     }
 
     /// Commande sans signature (signature nulle) : seul le premier dépôt dans une file sans clé d'envoi
@@ -291,12 +301,49 @@ impl SignedCommand {
         Self {
             command,
             signature: [0; SIG_LEN],
+            pow: 0,
         }
     }
 
     /// Assemble une commande et une signature quelconque (tests, relais).
     pub fn from_parts(command: Command, signature: [u8; SIG_LEN]) -> Self {
-        Self { command, signature }
+        Self {
+            command,
+            signature,
+            pow: 0,
+        }
+    }
+
+    /// Remplace la preuve de travail.
+    pub fn with_pow(mut self, solution: u64) -> Self {
+        self.pow = solution;
+        self
+    }
+
+    /// Calcule et joint une preuve de travail pour la session donnée (`None` si `bits` est hors bornes).
+    pub fn solve_pow(self, nonce: &SessionNonce, bits: u8) -> Option<Self> {
+        let solution = pow::solve(nonce, &self.command, bits)?;
+        Some(self.with_pow(solution))
+    }
+
+    /// Preuve de travail jointe.
+    pub fn pow(&self) -> u64 {
+        self.pow
+    }
+
+    /// Vrai si le relais exige une preuve de travail pour cette commande : création de file et dépôt non
+    /// signé, les seules commandes que n'importe qui peut émettre.
+    pub fn needs_pow(&self) -> bool {
+        match self.command {
+            Command::New { .. } => true,
+            Command::Send { .. } => self.is_unsigned(),
+            _ => false,
+        }
+    }
+
+    /// Vérifie la preuve de travail jointe pour la session et la difficulté données.
+    pub fn check_pow(&self, nonce: &SessionNonce, bits: u8) -> bool {
+        pow::check(nonce, &self.command, self.pow, bits)
     }
 
     /// Commande.
@@ -331,6 +378,7 @@ impl SignedCommand {
     pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
         let mut body = self.command.body();
         body.extend_from_slice(&self.signature);
+        body.extend_from_slice(&self.pow.to_be_bytes());
         encode_block(self.command.code(), &body)
     }
 
@@ -339,13 +387,18 @@ impl SignedCommand {
         let (code, body) = decode_block(block)?;
         let split = body
             .len()
-            .checked_sub(SIG_LEN)
+            .checked_sub(SIG_LEN.saturating_add(POW_LEN))
             .ok_or(ProtoError::Malformed)?;
-        let (cmd_body, sig) = body.split_at_checked(split).ok_or(ProtoError::Malformed)?;
+        let (cmd_body, trailer) = body.split_at_checked(split).ok_or(ProtoError::Malformed)?;
+        let (sig, pow) = trailer
+            .split_at_checked(SIG_LEN)
+            .ok_or(ProtoError::Malformed)?;
         let signature: [u8; SIG_LEN] = sig.try_into().map_err(|_| ProtoError::Malformed)?;
+        let pow: [u8; POW_LEN] = pow.try_into().map_err(|_| ProtoError::Malformed)?;
         Ok(Self {
             command: Command::parse(code, cmd_body)?,
             signature,
+            pow: u64::from_be_bytes(pow),
         })
     }
 }
@@ -380,8 +433,13 @@ pub enum ErrorCode {
 /// Réponse relais → client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
-    /// Ouverture de session.
-    Hello(SessionNonce),
+    /// Ouverture de session : nonce et difficulté de la preuve de travail exigée.
+    Hello {
+        /// Nonce de session (lié aux signatures et aux preuves de travail).
+        nonce: SessionNonce,
+        /// Difficulté (0 à [`pow::MAX_POW_BITS`]).
+        pow_bits: u8,
+    },
     /// Succès.
     Ok,
     /// Identifiants d'une file créée.
@@ -409,8 +467,9 @@ impl Response {
     pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
         let mut body = Vec::new();
         let code = match self {
-            Response::Hello(n) => {
-                body.extend_from_slice(&n.0);
+            Response::Hello { nonce, pow_bits } => {
+                body.extend_from_slice(&nonce.0);
+                body.push(*pow_bits);
                 RESP_HELLO
             }
             Response::Ok => RESP_OK,
@@ -442,7 +501,14 @@ impl Response {
         let (code, body) = decode_block(block)?;
         let mut r = Reader(body);
         let resp = match code {
-            RESP_HELLO => Response::Hello(SessionNonce(r.array()?)),
+            RESP_HELLO => {
+                let nonce = SessionNonce(r.array()?);
+                let [pow_bits] = r.array::<1>()?;
+                if pow_bits > pow::MAX_POW_BITS {
+                    return Err(ProtoError::Malformed);
+                }
+                Response::Hello { nonce, pow_bits }
+            }
             RESP_OK => Response::Ok,
             RESP_IDS => Response::Ids {
                 recv_id: RecvId(r.array()?),

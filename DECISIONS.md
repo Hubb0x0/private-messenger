@@ -217,3 +217,28 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
 | `data-encoding` | 2.11.1 | MIT | Base64url sans bourrage des liens d'invitation (décodage strict), déjà présent dans l'arbre | `base64` (API plus permissive), encodage maison |
 | `pm-proto` | interne | AGPL-3.0-only | Types et commandes du relais | — |
 | `pm-relay` (dev) | interne | AGPL-3.0-only | Relais en mémoire pour les tests du cœur | simulateur de relais dupliqué |
+
+## 2026-12-17 — Tâche 9 : anti-spam anonyme par preuve de travail
+- **Preuve de travail hashcash sur SHA-256** plutôt que jetons anonymes : les jetons (Privacy Pass, VOPRF)
+  exigent un émetteur de jetons qui doit lui-même limiter la distribution — donc identifier ou faire payer
+  quelque chose — et ajoutent une cryptographie bien plus complexe ; la preuve de travail ne demande aucun
+  état ni aucun identifiant. Alternative étudiée : Equi-X (preuve de travail des services onion de Tor,
+  plus résistante aux ASIC) — écartée pour l'instant (dépendance supplémentaire, coût de vérification plus
+  élevé) ; à réévaluer avec Arti (tâche 11). Le schéma hashcash n'est pas une primitive : il n'utilise que
+  SHA-256 de RustCrypto.
+- **Périmètre** : seulement `NEW` et le dépôt non signé, les deux commandes émises sans clé préalable.
+  Les dépôts ordinaires restent gratuits (batterie).
+- **Difficulté par défaut : 20 bits** (mesuré : 53 ms en moyenne sur 10 essais, build release, processeur
+  de bureau ; vérification ≈ 1 µs). Plafond 28 bits. `pow_bits = 0` autorisé pour les tests (documenté).
+- **Format** : un champ `pow` (u64) termine toute commande (nul si non requis) — disposition uniforme ;
+  `HELLO` porte la difficulté. Changement de format sans changement de version : aucune version n'a été
+  publiée.
+- **Tests existants modifiés (règle 6)** : les tests de cycle de vie des files (`relay/tests/state.rs`)
+  utilisent désormais `pow_bits = 0` ; ils testent la logique des files, pas l'anti-spam, qui a ses
+  propres tests. Les tests du serveur TCP et du cœur calculent une vraie preuve (8 bits, rapidité).
+- **Risque résiduel** : saturation du quota de files par un adversaire riche en calcul (déni de service).
+  Consigné dans THREAT_MODEL et AUDIT ; pistes : difficulté adaptative, jetons anonymes.
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `sha2` (dans `pm-proto`) | 0.11.3 | MIT OR Apache-2.0 | Hachage de la preuve de travail ; déjà utilisé par `pm-core` et libsignal | `ring` (dépendance C/asm supplémentaire pour le relais), Equi-X (voir ci-dessus) |

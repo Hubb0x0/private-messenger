@@ -76,22 +76,24 @@ preuve de travail (§9) ; ensuite, seuls les dépôts signés par `sender_auth` 
 ### 3.2 Opérations du relais (implémenté, tâche 7)
 
 Connexion : à l'ouverture, le relais envoie un bloc `HELLO` contenant un **nonce de session** aléatoire de
-32 octets. Toute commande authentifiée est signée (Ed25519) sur :
+32 octets suivi de la **difficulté** de la preuve de travail (1 octet, 0 à 28, §9). Toute commande
+authentifiée est signée (Ed25519) sur :
 `"pm-relay-v1" || nonce_de_session || cmd || corps_sans_signature` — une signature n'est donc valable que
-pour une connexion (pas de rejeu d'une connexion à l'autre).
+pour une connexion (pas de rejeu d'une connexion à l'autre). Toute commande se termine par
+`sig(64) ‖ preuve_de_travail(u64)` ; la preuve est nulle et ignorée quand elle n'est pas exigée.
 
 | Cmd | Corps (client → relais) | Signée par | Réponse | Effet |
 |---|---|---|---|---|
-| `NEW` 0x01 | `recipient_pub`(32) ‖ sig(64) | clé du destinataire (preuve de possession) | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
+| `NEW` 0x01 | `recipient_pub`(32) ‖ sig(64) ‖ pow(8) | clé du destinataire (preuve de possession) + preuve de travail | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
 | `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre la clé d'envoi (une seule fois) |
-| `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé) | `OK` | dépose un blob |
+| `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig ‖ pow | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé, avec preuve de travail) | `OK` | dépose un blob |
 | `RECV` 0x04 | `recv_id` ‖ sig | destinataire | `MSG` ou `EMPTY` | renvoie le plus ancien blob non acquitté : `blob_id`(16) ‖ blob |
 | `ACK` 0x05 | `recv_id` ‖ `blob_id`(16) ‖ sig | destinataire | `OK` | supprime ce blob |
 | `DEL` 0x06 | `recv_id` ‖ sig | destinataire | `OK` | détruit la file et ses blobs |
 
 Réponses : `HELLO` 0x80, `OK` 0x81, `IDS` 0x82, `MSG` 0x83, `EMPTY` 0x84, `ERR` 0x85 (corps : 1 octet,
 `1` = refusé, `2` = mal formé, `3` = quota). « Refusé » couvre indistinctement file inexistante, signature
-invalide et opération non permise (pas d'oracle sur l'existence d'une file).
+invalide, preuve de travail absente ou insuffisante et opération non permise (pas d'oracle sur l'existence d'une file).
 
 - **TTL** : tout blob non récupéré est effacé après 14 jours *(configurable, plafond dur 14 jours)* ; une
   file sans aucune activité est détruite après le délai d'inactivité configuré (expiration d'identité).
@@ -258,12 +260,28 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
 - Rotation des clés à chaque ajout/retrait (commit MLS). Rôles : administrateur / membre, portés dans
   l'extension de contexte de groupe MLS.
 
-## 9. Anti-spam anonyme (tâche 9)
+## 9. Anti-spam anonyme (implémenté, tâche 9 : `pm_proto::pow`)
 
-- Les dépôts ordinaires sont authentifiés par la clé `sender_auth` de la file : seul un contact peut écrire.
-- `NEW` et le premier dépôt sur une file sans clé d'envoi enregistrée exigent une **preuve de travail légère** liée à la
-  requête (hachage via RustCrypto, difficulté configurable par le relais). Aucun identifiant utilisateur.
-- Alternative étudiée : jetons anonymes (Privacy Pass). Choix final consigné dans `DECISIONS.md`.
+- Les dépôts ordinaires sont authentifiés par la clé d'envoi de la file : seul le contact peut écrire. Les
+  commandes du destinataire sont authentifiées par sa clé.
+- Seules les deux commandes que **n'importe qui** peut émettre exigent une **preuve de travail** : `NEW` et
+  le dépôt non signé (premier contact). Aucun compte, aucun jeton, aucune IP : rien n'identifie l'émetteur.
+- Construction (hashcash sur SHA-256, `sha2` de RustCrypto) :
+
+```
+défi   = SHA-256("pm-pow-v1" ‖ nonce_de_session ‖ cmd ‖ corps_de_la_commande)
+valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bits nuls
+```
+
+- Liée à la session (le nonce change à chaque connexion : pas de précalcul ni de rejeu) et à la commande
+  exacte (une preuve = une commande). Difficulté annoncée dans `HELLO` ; défaut 20 bits (≈ 50 ms sur un
+  processeur de bureau, quelques centaines de ms sur téléphone ; vérification ≈ 1 µs), plafond 28.
+- Le relais vérifie la preuve **avant** toute recherche de file ; un échec donne la réponse « refusé »
+  commune (aucun oracle d'existence).
+- **Limite** : une preuve de travail renchérit le spam sans l'empêcher ; un adversaire disposant de
+  beaucoup de calcul peut épuiser le quota de files d'un relais (déni de service, pas d'atteinte à la
+  confidentialité). Parades : difficulté réglable par l'opérateur, plusieurs relais, jetons anonymes à
+  étudier (question ouverte §12).
 
 ## 10. Expiration (tâches 16, 17)
 
@@ -290,3 +308,5 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
 4. **Valeurs** : `BLOCK_SIZE`, taille du message applicatif, TTL, délais d'expiration par défaut.
 5. **Corrélation dépôt/retrait** sur un même relais : délai aléatoire côté client et bruit de trafic
    suffisent-ils ? À évaluer en Phase 3.
+6. **Anti-spam** : difficulté adaptative au remplissage du relais ou jetons anonymes (Privacy Pass) pour
+   résister à un adversaire riche en calcul (§9).

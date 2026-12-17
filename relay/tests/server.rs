@@ -15,10 +15,14 @@ use pm_relay::server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// Difficulté réduite pour la rapidité des tests (la valeur par défaut est 20).
+const BITS: u8 = 8;
+
 async fn start() -> std::net::SocketAddr {
     let config = Config {
         listen: "127.0.0.1:0".into(),
         idle_timeout_secs: 2,
+        pow_bits: BITS,
         ..Config::default()
     };
     let (addr, fut) = server::bind(config).await.unwrap();
@@ -36,7 +40,10 @@ async fn read_block(s: &mut TcpStream) -> Option<Vec<u8>> {
 
 async fn hello(s: &mut TcpStream) -> SessionNonce {
     match Response::decode(&read_block(s).await.unwrap()).unwrap() {
-        Response::Hello(n) => n,
+        Response::Hello { nonce, pow_bits } => {
+            assert_eq!(pow_bits, BITS);
+            nonce
+        }
         r => panic!("{r:?}"),
     }
 }
@@ -53,7 +60,9 @@ async fn session_nonce_then_fixed_size_responses() {
         },
         &key,
         &n,
-    );
+    )
+    .solve_pow(&n, BITS)
+    .unwrap();
     s.write_all(&cmd.encode()[..]).await.unwrap();
     let resp = Response::decode(&read_block(&mut s).await.unwrap()).unwrap();
     let Response::Ids { recv_id, .. } = resp else {
@@ -89,7 +98,9 @@ async fn signature_from_another_session_is_refused() {
         },
         &key,
         &na,
-    );
+    )
+    .solve_pow(&na, BITS)
+    .unwrap();
     b.write_all(&cmd.encode()[..]).await.unwrap();
     assert_eq!(
         Response::decode(&read_block(&mut b).await.unwrap()).unwrap(),

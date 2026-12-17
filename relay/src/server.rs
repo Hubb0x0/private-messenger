@@ -90,8 +90,11 @@ async fn handle_connection(
     state: Arc<Mutex<RelayState>>,
     idle: Duration,
 ) -> Result<(), ()> {
-    let nonce = state.lock().map_err(|_| ())?.session_nonce();
-    write_block(&mut stream, &Response::Hello(nonce), idle).await?;
+    let (nonce, pow_bits) = {
+        let mut st = state.lock().map_err(|_| ())?;
+        (st.session_nonce(), st.pow_bits())
+    };
+    write_block(&mut stream, &Response::Hello { nonce, pow_bits }, idle).await?;
     let mut buf = vec![0u8; BLOCK_LEN];
     loop {
         tokio::time::timeout(idle, stream.read_exact(&mut buf))

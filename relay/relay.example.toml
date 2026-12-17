@@ -11,3 +11,4 @@ blob_ttl_hours = 336          # durée de vie d'un blob non récupéré (1 à 33
 queue_inactivity_days = 90    # destruction des files sans activité du destinataire (0 = jamais)
 idle_timeout_secs = 120       # fermeture des connexions inactives (1 à 3600 s)
 max_connections = 1024        # connexions simultanées
+pow_bits = 20                 # preuve de travail exigée pour créer une file / premier contact (0 à 28)

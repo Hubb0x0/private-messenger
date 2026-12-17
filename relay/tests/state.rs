@@ -43,8 +43,16 @@ fn new_queue(st: &mut RelayState) -> (RecvId, SendId) {
         r => panic!("{r:?}"),
     }
 }
+/// Limites des tests de cycle de vie : preuve de travail désactivée (`pow_bits = 0`) pour se concentrer
+/// sur le comportement des files ; la preuve de travail a ses propres tests ci-dessous.
+fn limits() -> Limits {
+    Limits {
+        pow_bits: 0,
+        ..Limits::default()
+    }
+}
 fn state() -> RelayState {
-    RelayState::new(Limits::default()).unwrap()
+    RelayState::new(limits()).unwrap()
 }
 const REFUSED: Response = Response::Err(ErrorCode::Refused);
 
@@ -272,7 +280,7 @@ fn quotas_are_enforced() {
         max_queues: 2,
         max_blobs_per_queue: 2,
         max_total_blobs: 3,
-        ..Limits::default()
+        ..limits()
     };
     let mut st = RelayState::new(limits).unwrap();
     let (r1, s1) = new_queue(&mut st);
@@ -324,7 +332,7 @@ fn quotas_are_enforced() {
 fn blobs_expire_after_ttl() {
     let limits = Limits {
         blob_ttl_hours: 24,
-        ..Limits::default()
+        ..limits()
     };
     let mut st = RelayState::new(limits).unwrap();
     let (r, s) = new_queue(&mut st);
@@ -378,7 +386,7 @@ fn blobs_expire_after_ttl() {
 fn inactive_queues_expire_but_sending_does_not_keep_them_alive() {
     let limits = Limits {
         queue_inactivity_hours: Some(48),
-        ..Limits::default()
+        ..limits()
     };
     let mut st = RelayState::new(limits).unwrap();
     let (r, s) = new_queue(&mut st);
@@ -415,7 +423,7 @@ fn inactive_queues_expire_but_sending_does_not_keep_them_alive() {
 fn recipient_activity_keeps_queue_alive() {
     let limits = Limits {
         queue_inactivity_hours: Some(48),
-        ..Limits::default()
+        ..limits()
     };
     let mut st = RelayState::new(limits).unwrap();
     let (r, _s) = new_queue(&mut st);
@@ -429,22 +437,131 @@ fn limits_are_validated() {
     assert!(
         RelayState::new(Limits {
             blob_ttl_hours: 337,
-            ..Limits::default()
+            ..limits()
         })
         .is_err()
     );
     assert!(
         RelayState::new(Limits {
             blob_ttl_hours: 0,
-            ..Limits::default()
+            ..limits()
         })
         .is_err()
     );
     assert!(
         RelayState::new(Limits {
             max_queues: 0,
+            ..limits()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn new_queue_requires_proof_of_work() {
+    let mut st = RelayState::new(Limits {
+        pow_bits: 10,
+        ..Limits::default()
+    })
+    .unwrap();
+    let n = st.session_nonce();
+    let k = AuthKey::from_bytes([4; 32]);
+    let cmd = Command::New {
+        recipient_pub: k.public(),
+    };
+    let without = SignedCommand::sign(cmd.clone(), &k, &n);
+    assert_eq!(st.handle(&without, &n, H), REFUSED);
+    let wrong_session = SignedCommand::sign(cmd.clone(), &k, &n)
+        .solve_pow(&nonce(), 10)
+        .unwrap();
+    assert_eq!(st.handle(&wrong_session, &n, H), REFUSED);
+    let with = SignedCommand::sign(cmd, &k, &n).solve_pow(&n, 10).unwrap();
+    assert!(matches!(st.handle(&with, &n, H), Response::Ids { .. }));
+    assert_eq!(st.queue_count(), 1);
+}
+
+#[test]
+fn unsigned_send_requires_proof_signed_send_does_not() {
+    let mut st = RelayState::new(Limits {
+        pow_bits: 10,
+        ..Limits::default()
+    })
+    .unwrap();
+    let n = st.session_nonce();
+    let k = AuthKey::from_bytes([4; 32]);
+    let Response::Ids { recv_id, send_id } = st.handle(
+        &SignedCommand::sign(
+            Command::New {
+                recipient_pub: k.public(),
+            },
+            &k,
+            &n,
+        )
+        .solve_pow(&n, 10)
+        .unwrap(),
+        &n,
+        H,
+    ) else {
+        panic!()
+    };
+    let send = |b: u8| Command::Send {
+        send_id,
+        blob: Blob::from_bytes(&[b; BLOB_LEN]).unwrap(),
+    };
+    // Sans preuve : refusé, et le dépôt non signé unique n'est pas consommé.
+    assert_eq!(st.handle(&SignedCommand::unsigned(send(1)), &n, H), REFUSED);
+    let ok = SignedCommand::unsigned(send(1)).solve_pow(&n, 10).unwrap();
+    assert_eq!(st.handle(&ok, &n, H), Response::Ok);
+    // Dépôts signés par la clé d'envoi enregistrée : aucune preuve exigée.
+    let sender = AuthKey::from_bytes([6; 32]);
+    let key = Command::Key {
+        recv_id,
+        sender_pub: sender.public(),
+    };
+    assert_eq!(
+        st.handle(&SignedCommand::sign(key, &k, &n), &n, H),
+        Response::Ok
+    );
+    assert_eq!(
+        st.handle(&SignedCommand::sign(send(2), &sender, &n), &n, H),
+        Response::Ok
+    );
+}
+
+#[test]
+fn unknown_queue_and_missing_proof_are_indistinguishable() {
+    let mut st = RelayState::new(Limits {
+        pow_bits: 10,
+        ..Limits::default()
+    })
+    .unwrap();
+    let n = st.session_nonce();
+    let send = Command::Send {
+        send_id: SendId::from_bytes([1; 32]),
+        blob: Blob::from_bytes(&[0; BLOB_LEN]).unwrap(),
+    };
+    assert_eq!(
+        st.handle(&SignedCommand::unsigned(send.clone()), &n, H),
+        REFUSED
+    );
+    let proved = SignedCommand::unsigned(send).solve_pow(&n, 10).unwrap();
+    assert_eq!(st.handle(&proved, &n, H), REFUSED);
+}
+
+#[test]
+fn pow_bits_are_bounded_and_announced() {
+    assert!(
+        RelayState::new(Limits {
+            pow_bits: pm_proto::pow::MAX_POW_BITS + 1,
             ..Limits::default()
         })
         .is_err()
     );
+    assert_eq!(Limits::default().pow_bits, 20);
+    let st = RelayState::new(Limits {
+        pow_bits: 0,
+        ..Limits::default()
+    })
+    .unwrap();
+    assert_eq!(st.pow_bits(), 0);
 }

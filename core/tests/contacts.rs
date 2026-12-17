@@ -32,7 +32,14 @@ impl Local {
     fn new() -> Self {
         let mut relays = HashMap::new();
         for name in ["relais-a.test:5223", "relais-b.test:5223"] {
-            relays.insert(name.to_owned(), RelayState::new(Limits::default()).unwrap());
+            relays.insert(
+                name.to_owned(),
+                RelayState::new(Limits {
+                    pow_bits: 8,
+                    ..Limits::default()
+                })
+                .unwrap(),
+            );
         }
         Self {
             relays,
@@ -54,10 +61,14 @@ impl RelayLink for Local {
             self.seen_blobs.push(blob.as_bytes().to_vec());
         }
         let nonce = st.session_nonce();
-        let signed = match key {
+        let mut signed = match key {
             Some(k) => SignedCommand::sign(command, k, &nonce),
             None => SignedCommand::unsigned(command),
         };
+        // Preuve de travail calculée seulement quand le relais l'exige (comme le fera le transport).
+        if signed.needs_pow() {
+            signed = signed.solve_pow(&nonce, st.pow_bits()).unwrap();
+        }
         let response = st.handle(&signed, &nonce, NOW / 3600);
         if let pm_proto::Response::Msg { blob_id, blob } = &response
             && self.corrupt_next_recv
