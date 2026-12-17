@@ -101,7 +101,7 @@ invalide et opération non permise (pas d'oracle sur l'existence d'une file).
   (accès via Tor) et n'en stocke aucune.
 - Recherche des files par table de hachage sur des identifiants aléatoires de 32 octets.
 
-### 3.3 Chiffrement de file (implémenté, tâche 8)
+### 3.3 Chiffrement de file (implémenté, tâche 8 : `pm_core::queue`)
 
 Problème : un message libsignal contient des en-têtes en clair (clé de ratchet, compteurs) et, pour un
 message PreKey, la **clé d'identité de l'expéditeur**. Transmis tels quels, ils permettraient à un relais
@@ -126,41 +126,73 @@ Pour qu'un relais ne puisse pas relier deux files au même utilisateur :
 - chaque file est servie par un **circuit Tor distinct** (isolation de flux Arti par file) ;
 - les relevés (`RECV`) de différentes files sont décalés aléatoirement dans le temps.
 
-## 4. Ajout de contact (tâche 8)
+## 4. Ajout de contact (implémenté, tâche 8)
+
+Code : `pm_core::invitation`, `pm_core::handshake`, `pm_core::messenger`. Le cœur ne fait aucune
+entrée/sortie : il passe par l'interface `RelayLink` (implémentée par le transport Tor, tâche 11), qui
+récupère le nonce de session du relais et signe chaque commande avec la clé indiquée.
 
 ### 4.1 Invitation
-Alice crée une file `Q_BA` (Bob → Alice) puis une invitation :
+Alice crée une file `Q_BA` (Bob → Alice) avec une clé de destinataire neuve, tire une clé de file neuve,
+génère un bundle libsignal neuf (pré-clé unique, pré-clé signée, pré-clé Kyber1024) et encode l'invitation
+(entiers big-endian) :
 
 ```
-Invitation v1 = {
-  version        : u8 = 1
-  relay          : adresse onion du relais de Q_BA
-  send_id        : 32 octets
-  prekey_bundle  : bundle libsignal d'Alice (identité, pré-clé signée, pré-clé Kyber, pré-clé unique)
-  expires_at     : date d'expiration (défaut 24 h, provisoire)
-  nonce          : 16 octets (usage unique)
-}
+Invitation v1 = version u8 (= 1)
+              | expires_at u64 (secondes Unix ; création + 7 jours)
+              | relay_len u8 | relay (1 à 255 octets, [a-z0-9._:-])
+              | send_id (32) | clé de file (32)
+              | registration_id u32 | device_id u8
+              | pré-clé unique : id u32 | clé publique (33)
+              | pré-clé signée : id u32 | clé publique (33) | signature (64)
+              | pré-clé Kyber  : id u32 | longueur u16 | clé publique (n ≤ 2048) | signature (64)
+              | clé d'identité (33)
 ```
 
-- Transmise par **QR code** (en personne, recommandé) ou par **lien** `pm://invite/<base64url>`.
-- Usage unique : la file `Q_BA` n'accepte qu'un seul premier contact ; Alice détruit l'invitation après
-  utilisation ou expiration.
+- Taille réelle ≈ 1 900 octets (≤ 3 072 acceptés) ; lien `pm://invite/<base64url sans bourrage>`
+  (≤ 4 096 caractères acceptés). Transmise par **QR code** (en personne, recommandé) ou par **lien**.
+- Décodage strict : taille exacte, clés validées par libsignal et sous forme canonique (ré-encodage
+  identique), aucun octet superflu. Les signatures des pré-clés sont vérifiées par libsignal à
+  l'ouverture de session.
+- **Usage unique** garanti par le relais : une file n'accepte qu'un seul dépôt non signé. Il n'y a donc pas
+  de champ `nonce`. Une seconde acceptation est refusée et l'accepteur détruit aussitôt sa file de réponse.
+- **Expiration** : vérifiée par l'accepteur (`Expired`) ; l'invitant détruit la file (`DEL`) au premier
+  relevé après expiration. Le relais l'aurait de toute façon supprimée après inactivité.
 
 ### 4.2 Poignée de main
-1. Bob lit l'invitation, vérifie version, expiration et bornes de taille.
-2. Bob crée sa file de réception `Q_AB` sur le relais de son choix.
-3. Bob génère sa clé `sender_auth` pour `Q_BA`, établit une session libsignal (PQXDH) avec le
-   `prekey_bundle` d'Alice et dépose dans `Q_BA` (avec preuve de travail) un premier message chiffré
-   contenant : la clé publique `sender_auth` de Bob pour `Q_BA`, l'adresse de `Q_AB` et son `send_id`.
-4. Alice déchiffre, enregistre la clé de Bob sur `Q_BA` (`KEY`) — la file est désormais fermée à tout autre
-   expéditeur —, enregistre Bob comme contact (nom local choisi par Alice, jamais transmis), génère sa propre
-   clé `sender_auth` pour `Q_AB` et répond dans `Q_AB` (avec preuve de travail) en y joignant cette clé
-   publique. Bob l'enregistre par `KEY`.
-5. La conversation est établie ; elle reste « non vérifiée » tant que le numéro de sécurité n'a pas été
-   comparé.
+Trois messages de contrôle, chiffrés par libsignal **puis** par la clé de file (§3.3), de même taille
+fixe que les messages applicatifs (8 192 octets avant chiffrement) : le relais ne peut pas les distinguer
+d'un message ordinaire.
+
+```
+en-tête : version u8 (= 1) | type u8 | réservé (2 octets nuls) | charge utile | zéros
+type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) | clé publique d'envoi (32)
+type 9  acceptation  : clé publique d'envoi (32)
+type 10 prêt         : (vide)
+```
+
+1. Bob lit l'invitation, vérifie version, bornes et expiration, ouvre la session libsignal (PQXDH) avec le
+   bundle d'Alice, crée sa file de réception `Q_AB` sur le relais de son choix (clé de destinataire et clé
+   de file neuves) et génère sa clé d'envoi `s_B` pour `Q_BA`.
+2. Bob dépose dans `Q_BA` la **demande** (dépôt non signé, le seul autorisé) : adresse de `Q_AB`, son
+   `send_id`, sa clé de file et la partie publique de `s_B`. C'est un message libsignal PreKey ; la clé
+   d'identité de Bob qu'il contient n'est visible qu'après déchiffrement de file.
+3. Alice relève `Q_BA`, déchiffre, enregistre `s_B` sur `Q_BA` (`KEY`) — la file est désormais fermée à
+   tout autre expéditeur —, génère `s_A` pour `Q_AB` et dépose dans `Q_AB` l'**acceptation** (dépôt non
+   signé unique) contenant la partie publique de `s_A`. Événement local `ContactRequested`.
+4. Bob relève `Q_AB`, enregistre `s_A` (`KEY`) et dépose dans `Q_BA`, **signé** par `s_B`, le message
+   **prêt**. Événement local `ContactConnected`.
+5. Alice reçoit **prêt** : `ContactConnected`. Les messages applicatifs ne sont acceptés et envoyés qu'à
+   partir de cet état (`NotReady` sinon).
+
+La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
+local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
+inattendu à cette étape) est acquitté et ignoré, sans réponse.
 
 ### 4.3 Suppression d'un contact
-`DEL` sur la file de réception, destruction de la session libsignal, des clés de file et de l'historique.
+`DEL` sur la file de réception, puis oubli local de la session libsignal et des clés de file (même si le
+relais est injoignable). Les messages du contact sont ensuite refusés par le relais. Limite actuelle : les
+magasins libsignal en mémoire n'effacent pas les anciens octets (voir `docs/AUDIT.md`).
 
 ## 5. Format des blocs sur le réseau (implémenté, tâche 7 ; uniformisation complète : tâche 13)
 

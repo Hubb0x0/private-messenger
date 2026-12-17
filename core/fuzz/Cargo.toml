@@ -13,6 +13,7 @@ libfuzzer-sys = "0.4.13"
 pm-core = { path = ".." }
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
 rand = "0.9.4"
+pm-proto = { path = "../../proto" }
 
 [[bin]]
 name = "vault_params"
@@ -41,6 +42,27 @@ bench = false
 [[bin]]
 name = "scanned_fingerprint"
 path = "fuzz_targets/scanned_fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invitation"
+path = "fuzz_targets/invitation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "queue_blob"
+path = "fuzz_targets/queue_blob.rs"
 test = false
 doc = false
 bench = false

@@ -30,6 +30,7 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `Store::open(dossier, phrase_de_passe, secret_appareil)` : ouvre le coffre ; erreur unique
   `WrongCredentials` si l'un des deux facteurs est faux.
 - `Store::identity_key_pair()` : relit la paire de clés d'identité.
+- Journalisation interne de SQLCipher désactivée (`cipher_log_level = NONE`).
 - `derive_storage_key` : dérivation Argon2id + HKDF de la clé de la base (deux facteurs).
 - `VaultParams::parse` / `to_bytes` : lecture et écriture strictes de l'en-tête du coffre.
 
@@ -58,6 +59,32 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `AppMessage::decode` : décodage strict ; toute violation est refusée.
 - `MessageId::random()` : identifiant aléatoire de message.
 - Les pièces jointes (type 2) sont réservées et refusées jusqu'à la tâche 15.
+
+### Files et chiffrement de file (`pm_core::queue`)
+- `QueueKey::random()` : clé symétrique de file (32 octets), effacée à la destruction, jamais affichée.
+- `seal_blob(clé, send_id, message)` / `open_blob` : chiffrement XChaCha20-Poly1305 avec padding vers un
+  blob de taille fixe (12 328 octets), lié à sa file ; tout blob altéré ou déplacé est refusé.
+
+### Invitations (`pm_core::invitation`)
+- `Invitation` : invitation à usage unique valable 7 jours (file d'invitation, clé de file, bundle
+  libsignal) ; `encode` / `decode` (QR code, décodage strict et canonique), `to_link` / `from_link`
+  (`pm://invite/<base64url>`).
+
+### Contacts et messagerie (`pm_core::messenger`, `pm_core::handshake`)
+- `Messenger::create_invitation(lien, relais, maintenant)` : crée une file et une invitation.
+- `Messenger::accept_invitation(lien, invitation, mon_relais, nom, maintenant)` : refuse une invitation
+  expirée (`Expired`) ou déjà utilisée ; crée la file de réponse et envoie la demande.
+- `Messenger::poll(lien, maintenant)` : relève toutes les files, mène la poignée de main à trois messages
+  (événements `ContactRequested`, `ContactConnected`), renvoie les messages reçus (`Message`), ignore les
+  messages factices et tout blob illisible, détruit les invitations expirées.
+- `Messenger::send(lien, contact, message)` : envoie un message applicatif (`NotReady` avant la fin de la
+  poignée de main) ; chaque dépôt est signé par la clé d'envoi de la file.
+- `Messenger::delete_contact` : détruit la file de réception sur le relais et oublie session et clés.
+- `Messenger::set_name` / `name` : nom local du contact (≤ 256 octets), jamais transmis.
+- `Messenger::contacts`, `pending_invitations`, `client_mut` (numéros de sécurité, vérification).
+- `RelayAddress` : adresse de relais validée (`[a-z0-9._:-]`, ≤ 255 octets), masquée en débogage.
+- `RelayLink` : interface vers les relais, implémentée par le transport ; le cœur ne fait aucune E/S.
+- `Client::forget(contact)` : oubli de la session libsignal d'un contact.
 
 ## Transport (`pm-transport`)
 

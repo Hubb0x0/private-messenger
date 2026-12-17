@@ -1,12 +1,16 @@
 //! Cœur de la messagerie privée.
 //!
-//! Identités, stockage local chiffré, et à venir : sessions (libsignal), groupes (OpenMLS), files de
-//! réception et expiration. Voir `docs/FEATURES.md` et `docs/PROTOCOL.md`.
+//! Identités, stockage local chiffré, sessions (libsignal), invitations et files de réception ; à venir :
+//! groupes (OpenMLS) et expiration. Voir `docs/FEATURES.md` et `docs/PROTOCOL.md`.
 
 pub mod error;
 pub mod keys;
 pub mod store;
 
 pub use error::{Error, Result};
+pub mod handshake;
+pub mod invitation;
 pub mod message;
+pub mod messenger;
+pub mod queue;
 pub mod session;

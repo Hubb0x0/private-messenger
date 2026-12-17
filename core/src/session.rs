@@ -17,8 +17,9 @@ use libsignal_protocol::{
     CiphertextMessage, DeviceId, Fingerprint, GenericSignedPreKey, IdentityKey, IdentityKeyPair,
     IdentityKeyStore, InMemSignalProtocolStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore,
     PreKeyBundle, PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress,
-    ScannableFingerprint, SignalMessage, SignalProtocolError, SignedPreKeyRecord,
-    SignedPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt, process_prekey_bundle,
+    ScannableFingerprint, SessionRecord, SessionStore, SignalMessage, SignalProtocolError,
+    SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
+    process_prekey_bundle,
 };
 use rand::rngs::{OsRng, StdRng};
 use rand::{Rng, SeedableRng, TryRngCore};
@@ -375,6 +376,22 @@ impl Client {
         state.changed = true;
         let remote = contact.address()?;
         run(self.store.identity_store.save_identity(&remote, &key))?.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Oublie un contact : sa session est remplacée par un enregistrement vide et son état local supprimé.
+    ///
+    /// Limite connue (docs/AUDIT.md) : les magasins en mémoire de libsignal n'effacent pas les anciens
+    /// octets de la mémoire ; la clé d'identité du contact reste dans le magasin d'identités jusqu'à la
+    /// persistance dans le coffre.
+    pub fn forget(&mut self, contact: &ContactId) -> Result<()> {
+        let remote = contact.address()?;
+        run(self
+            .store
+            .session_store
+            .store_session(&remote, &SessionRecord::new_fresh()))?
+        .map_err(map_err)?;
+        self.contacts.remove(contact);
         Ok(())
     }
 

@@ -191,7 +191,7 @@ Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue 
 ## Phase 2 — Relais et files
 
 - [x] Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
-- [ ] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
+- [x] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
 - [ ] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
 - [ ] Tâche 10 — Test e2e : 2 clients + 1 relais en local
 
@@ -227,3 +227,48 @@ l'environnement cloud a été ajouté uniquement à une variante locale, non ver
 Démo : binaire réel — HELLO de 16 384 octets à padding nul, bloc invalide → erreur « mal formé » puis
 fermeture, configurations invalides refusées ; image Docker de 38,5 Mo, utilisateur non root, 0 octet de
 journal.
+
+## Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
+Statut : terminée
+Plan :
+- `pm_core::queue` : clé de file (32 o, effacée), `seal_blob` / `open_blob` (XChaCha20-Poly1305 de
+  RustCrypto, nonce aléatoire 192 bits, données associées = `send_id`, clair paddé à 12 Kio) — PROTOCOL §3.3.
+- `pm_core::invitation` : invitation v1 (version, expiration, adresse du relais, `send_id`, clé de file,
+  bundle de pré-clés libsignal sérialisé champ par champ), encodage strict, lien `pm://invite/<base64url>`
+  (même contenu que le QR).
+- `pm_core::messenger` : orchestration réseau-agnostique via un trait `RelayLink` (implémenté par le
+  transport en Phase 3, par un relais en mémoire dans les tests). Poignée de main en 3 messages :
+  `ContactRequest` (Bob → Alice : file de réponse + clé d'envoi), `ContactAccept` (Alice → Bob : clé
+  d'envoi), `ContactReady` (Bob → Alice) ; chaque côté enregistre la clé d'envoi de l'autre (`KEY`).
+  Nom local du contact, envoi, relève, acquittement, suppression de contact (`DEL` + destruction des clés).
+- Format de message : types 8, 9, 10 pour la poignée de main (acceptés seulement dans l'état adéquat).
+Fichiers touchés : `core/src/{queue,invitation,messenger,message,error,lib}.rs`, `core/Cargo.toml`,
+`core/tests/contacts.rs`, cibles de fuzzing, docs.
+Risques sécurité : clé d'identité ou en-têtes libsignal visibles du relais (corrigé par la couche de file) ;
+invitation réutilisable ou sans expiration ; messages de poignée de main acceptés hors contexte ; parseur
+d'invitation (entrée externe : lien ou QR) ; suppression incomplète des clés.
+Tests prévus : poignée de main complète entre deux relais ; messages dans les deux sens ; le relais ne voit
+que des blobs de taille fixe sans clé d'identité ni texte clair ; invitation à usage unique et expirée ;
+lien malformé refusé ; envoi impossible avant la fin de la poignée de main ; suppression de contact ; blob
+altéré ignoré ; fuzzing de l'analyse des invitations et de `open_blob`.
+Résultat boucle : build ✅ (0 warning) tests ✅ (pm-core : 15 unitaires + 44 d'intégration, dont 11 de
+contacts) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ (0 constat, règles 3/3) fuzz ✅ revue ✅ démo ✅
+Notes :
+- Écart au plan : les messages de poignée de main forment un format distinct (`pm_core::handshake`, types
+  8 à 10) plutôt que de nouvelles variantes de `Body` (voir DECISIONS).
+- Découvert : SQLCipher écrivait ses propres erreurs sur stderr (règle 5). Désactivé
+  (`cipher_log_level = NONE`) et testé.
+- Fuzzing (331 s chacune, sans plantage) : `invitation` 43 648 498 exécutions (cov 599), `handshake`
+  5 348 387 (cov 182), `queue_blob` 731 979 (cov 532 ; chaque exécution chiffre et déchiffre 12 Kio).
+- Revue (checklist §7) : aucune primitive maison (AEAD RustCrypto) ; entrées réseau de taille fixe ou
+  bornée et décodées strictement ; aucun `unwrap`/`expect` hors tests ; clés de file effacées
+  (`ZeroizeOnDrop`), clairs en `Zeroizing` ; débogage masqué (clés, invitations, relais, poignée de main) ;
+  le relais ne voit que des blobs de 12 328 octets (test dédié : ni clé d'identité, ni texte, ni adresse
+  de relais, ni nom local) ; aucune E/S réseau dans le cœur ; nouvelles métadonnées ajoutées au modèle de
+  menace.
+- Limites connues (reportées dans AUDIT à la revue de phase 2) : une coupure réseau au milieu d'une étape
+  de la poignée de main la laisse inachevée (l'invitation expire) — reprise à traiter avec le transport
+  (tâche 11) ; suppression d'un contact sans effacement sûr dans les magasins en mémoire de libsignal ;
+  sessions et contacts toujours en mémoire (persistance dans le coffre à venir).
+- Démo : test `full_handshake_then_messages_both_ways` et `relay_only_sees_fixed_size_opaque_blobs` sur
+  deux relais en mémoire (sortie ci-dessous).

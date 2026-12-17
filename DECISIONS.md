@@ -187,3 +187,33 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Lecture de la configuration | — |
 | `toml` | 1.2.3 | MIT OR Apache-2.0 | Format du fichier de configuration (champs inconnus refusés) | analyseur maison (code à fuzzer, sans gain) |
 | `rand` | 0.9.5 | MIT OR Apache-2.0 | Identifiants aléatoires, nonces de session | — |
+
+## 2026-12-17 — Tâche 8 : files par contact, invitations, poignée de main
+- **Chiffrement de file** (PROTOCOL §3.3) par XChaCha20-Poly1305 de RustCrypto : sans lui, la clé
+  d'identité en clair d'un message libsignal PreKey permettrait au relais de relier les files d'un même
+  utilisateur. Nonce aléatoire de 192 bits (pas de compteur à persister), données associées = `send_id`.
+- **Usage unique des invitations** assuré par le relais (un seul dépôt non signé par file) plutôt que par
+  un nonce dans l'invitation : rien à mémoriser côté invitant, et une seconde acceptation échoue
+  immédiatement.
+- **Poignée de main à trois messages** (demande / acceptation / prêt) : chaque côté n'écrit des messages
+  applicatifs qu'une fois les deux files fermées par `KEY`. Les messages de contrôle sont un format
+  distinct (types 8 à 10, `pm_core::handshake`) de même taille que les messages applicatifs, et non des
+  variantes de `Body` : l'application ne peut ni les construire ni les recevoir, et les clés de file qu'ils
+  transportent ne passent jamais par l'API applicative.
+- **Cœur sans réseau** : interface `RelayLink` ; les tests utilisent `pm_relay::state::RelayState` en
+  mémoire (dépendance de développement uniquement).
+- **Durée de validité des invitations : 7 jours** (PROTOCOL v0 disait 24 h « provisoire ») : compromis
+  entre usage en personne (immédiat) et lien envoyé à distance ; réglable plus tard.
+- **Journalisation SQLCipher désactivée** (`PRAGMA cipher_log_level = NONE`) : découvert pendant cette
+  tâche, SQLCipher écrit par défaut ses erreurs sur stderr (logcat sur Android, console sur iOS), contraire
+  à la règle 5. Test ajouté.
+- **Suppression d'un contact** : `Client::forget` remplace la session par un enregistrement vide ; les
+  magasins en mémoire de libsignal n'offrent pas d'effacement sûr (limite consignée dans `docs/AUDIT.md`,
+  à traiter avec la persistance des sessions dans le coffre).
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | AEAD du chiffrement de file (XChaCha20-Poly1305), RustCrypto, déjà utilisé par l'écosystème libsignal | `aes-gcm-siv` (nonce 96 bits, moins adapté aux nonces aléatoires), `ring` (pas de XChaCha) |
+| `data-encoding` | 2.11.1 | MIT | Base64url sans bourrage des liens d'invitation (décodage strict), déjà présent dans l'arbre | `base64` (API plus permissive), encodage maison |
+| `pm-proto` | interne | AGPL-3.0-only | Types et commandes du relais | — |
+| `pm-relay` (dev) | interne | AGPL-3.0-only | Relais en mémoire pour les tests du cœur | simulateur de relais dupliqué |

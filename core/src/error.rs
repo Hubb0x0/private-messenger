@@ -46,6 +46,18 @@ pub enum Error {
     /// Aucun changement de clé d'identité en attente pour ce contact.
     #[error("aucun changement de clé en attente")]
     NoPendingChange,
+    /// Relais injoignable (détails volontairement omis : ni adresse, ni cause réseau).
+    #[error("relais injoignable")]
+    Network,
+    /// Le relais a refusé la commande (file inconnue, signature invalide, quota…).
+    #[error("refusé par le relais")]
+    Relay,
+    /// Invitation expirée.
+    #[error("invitation expirée")]
+    Expired,
+    /// La poignée de main avec ce contact n'est pas terminée.
+    #[error("contact pas encore connecté")]
+    NotReady,
 }
 
 impl From<std::io::Error> for Error {

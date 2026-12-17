@@ -109,6 +109,8 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Message refusé « mal formé » puis connexion fermée | Opérateur du relais | Ne concerne que les clients défectueux ou hostiles | Tâche 7 |
 | Horaire approximatif des dépôts/retraits | Opérateur du relais | Horodatages arrondis à l'heure ; bruit de trafic optionnel | Phase 2 |
 | Volume de blobs par file | Opérateur du relais | Taille fixe ; bruit de trafic optionnel | Phase 2 |
+| Dépôt non signé suivi d'un `KEY` (poignée de main) sur une file neuve | Opérateur du relais | Révèle qu'une file vient d'être utilisée pour une mise en relation, pas par qui ; les deux files d'un même contact sont sur des relais potentiellement différents, sans identifiant commun | Tâche 8 |
+| Date d'expiration d'une invitation | Quiconque voit l'invitation (QR, lien) | À transmettre uniquement par un canal de confiance ; elle ne révèle que l'heure de création | Tâche 8 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
 
 ## 6. Suivi

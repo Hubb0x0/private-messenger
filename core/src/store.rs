@@ -198,6 +198,9 @@ impl Store {
 /// Ouvre (ou crée) la base SQLCipher avec la clé brute, puis vérifie que la clé est la bonne.
 fn open_encrypted(path: &Path, key: &StorageKey) -> Result<Connection> {
     let conn = Connection::open(path)?;
+    // SQLCipher journalise par défaut ses erreurs sur stderr (ou logcat / console système) : désactivé
+    // (règle 5, aucun journal en production). Réglage global au processus, appliqué avant toute clé.
+    conn.execute_batch("PRAGMA cipher_log_level = NONE;")?;
     // Capacité fixée à l'avance (15 + 64 + 3 = 82 octets) : aucune réallocation, donc aucune copie de la
     // clé laissée non effacée dans la mémoire libérée.
     let mut pragma = Zeroizing::new(String::with_capacity(PRAGMA_KEY_CAPACITY));
@@ -288,5 +291,18 @@ mod tests {
         s.push_str("'\";");
         assert!(s.len() <= PRAGMA_KEY_CAPACITY);
         assert_eq!(s.capacity(), PRAGMA_KEY_CAPACITY);
+    }
+
+    #[test]
+    fn sqlcipher_logging_is_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = crate::keys::DeviceSecret::from_bytes([1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), b"x", &device, kdf).unwrap();
+        let level: String = store
+            .conn
+            .query_row("PRAGMA cipher_log_level", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(level, "NONE");
     }
 }

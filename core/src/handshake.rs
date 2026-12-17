@@ -1,0 +1,211 @@
+//! Messages de contrôle de la poignée de main entre deux contacts (PROTOCOL.md §4.2).
+//!
+//! Ils voyagent chiffrés par libsignal, comme les messages applicatifs, et ont la même taille fixe
+//! ([`APP_MESSAGE_LEN`]) : le relais ne peut pas les distinguer d'un message ordinaire. Leurs types
+//! (8 à 10) ne sont jamais acceptés par [`crate::message::AppMessage::decode`], et inversement.
+//!
+//! | octets | champ |
+//! |---|---|
+//! | 0 | version (= 1) |
+//! | 1 | type : 8 demande, 9 acceptation, 10 prêt |
+//! | 2..4 | réservé (zéros) |
+//! | 4.. | charge utile, puis zéros jusqu'à la fin |
+//!
+//! Charges utiles : demande = longueur u8 + adresse du relais de réponse + `send_id` (32 o) + clé de
+//! file (32 o) + clé publique d'envoi (32 o) ; acceptation = clé publique d'envoi (32 o) ; prêt = vide.
+
+use pm_proto::{PUB_LEN, QUEUE_ID_LEN, SendId};
+use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+use crate::message::{APP_MESSAGE_LEN, VERSION};
+use crate::messenger::RelayAddress;
+use crate::queue::{QUEUE_KEY_LEN, QueueKey};
+
+const KIND_REQUEST: u8 = 8;
+const KIND_ACCEPT: u8 = 9;
+const KIND_READY: u8 = 10;
+const HEADER_LEN: usize = 4;
+
+/// Indique si un message déchiffré est un message de poignée de main (d'après son type).
+pub fn is_handshake(plain: &[u8]) -> bool {
+    matches!(plain.get(1), Some(&(KIND_REQUEST..=KIND_READY)))
+}
+
+/// Message de poignée de main.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Handshake {
+    /// Envoyé par celui qui accepte une invitation, dans la file d'invitation.
+    Request {
+        /// Relais de la file de réponse.
+        relay: RelayAddress,
+        /// Identifiant de dépôt de la file de réponse.
+        send_id: SendId,
+        /// Clé de la file de réponse.
+        queue_key: QueueKey,
+        /// Clé publique d'envoi à enregistrer sur la file d'invitation.
+        sender_pub: [u8; PUB_LEN],
+    },
+    /// Réponse de l'invitant, dans la file de réponse.
+    Accept {
+        /// Clé publique d'envoi à enregistrer sur la file de réponse.
+        sender_pub: [u8; PUB_LEN],
+    },
+    /// Confirmation finale : les deux files sont sécurisées.
+    Ready,
+}
+
+impl std::fmt::Debug for Handshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Handshake::Request { .. } => "Handshake::Request(<masqué>)",
+            Handshake::Accept { .. } => "Handshake::Accept(<masqué>)",
+            Handshake::Ready => "Handshake::Ready",
+        })
+    }
+}
+
+impl Handshake {
+    /// Encode en exactement [`APP_MESSAGE_LEN`] octets.
+    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(APP_MESSAGE_LEN));
+        out.push(VERSION);
+        match self {
+            Handshake::Request {
+                relay,
+                send_id,
+                queue_key,
+                sender_pub,
+            } => {
+                out.extend_from_slice(&[KIND_REQUEST, 0, 0]);
+                let r = relay.as_str().as_bytes();
+                out.push(u8::try_from(r.len()).map_err(|_| Error::Malformed)?);
+                out.extend_from_slice(r);
+                out.extend_from_slice(send_id.as_bytes());
+                out.extend_from_slice(queue_key.as_bytes());
+                out.extend_from_slice(sender_pub);
+            }
+            Handshake::Accept { sender_pub } => {
+                out.extend_from_slice(&[KIND_ACCEPT, 0, 0]);
+                out.extend_from_slice(sender_pub);
+            }
+            Handshake::Ready => out.extend_from_slice(&[KIND_READY, 0, 0]),
+        }
+        out.resize(APP_MESSAGE_LEN, 0);
+        Ok(out)
+    }
+
+    /// Décode strictement (taille exacte, version, réservés et bourrage nuls).
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != APP_MESSAGE_LEN {
+            return Err(Error::Malformed);
+        }
+        let (header, mut rest) = bytes.split_at_checked(HEADER_LEN).ok_or(Error::Malformed)?;
+        let [version, kind, r0, r1] = header else {
+            return Err(Error::Malformed);
+        };
+        if *version != VERSION || *r0 != 0 || *r1 != 0 {
+            return Err(Error::Malformed);
+        }
+        let msg = match Some(kind) {
+            Some(&KIND_REQUEST) => {
+                let (&rlen, r) = rest.split_first().ok_or(Error::Malformed)?;
+                let (relay, r) = r
+                    .split_at_checked(usize::from(rlen))
+                    .ok_or(Error::Malformed)?;
+                let relay = std::str::from_utf8(relay).map_err(|_| Error::Malformed)?;
+                let relay = RelayAddress::new(relay)?;
+                let (send_id, r) = r
+                    .split_first_chunk::<QUEUE_ID_LEN>()
+                    .ok_or(Error::Malformed)?;
+                let (key, r) = r
+                    .split_first_chunk::<QUEUE_KEY_LEN>()
+                    .ok_or(Error::Malformed)?;
+                let (sender_pub, r) = r.split_first_chunk::<PUB_LEN>().ok_or(Error::Malformed)?;
+                rest = r;
+                Handshake::Request {
+                    relay,
+                    send_id: SendId::from_bytes(*send_id),
+                    queue_key: QueueKey::from_bytes(*key),
+                    sender_pub: *sender_pub,
+                }
+            }
+            Some(&KIND_ACCEPT) => {
+                let (sender_pub, r) = rest
+                    .split_first_chunk::<PUB_LEN>()
+                    .ok_or(Error::Malformed)?;
+                rest = r;
+                Handshake::Accept {
+                    sender_pub: *sender_pub,
+                }
+            }
+            Some(&KIND_READY) => Handshake::Ready,
+            _ => return Err(Error::Malformed),
+        };
+        if rest.iter().any(|&b| b != 0) {
+            return Err(Error::Malformed);
+        }
+        Ok(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{AppMessage, Body, MessageId};
+
+    fn samples() -> Vec<Handshake> {
+        vec![
+            Handshake::Request {
+                relay: RelayAddress::new("abc.onion:5223").unwrap(),
+                send_id: SendId::from_bytes([7; 32]),
+                queue_key: QueueKey::random().unwrap(),
+                sender_pub: [9; 32],
+            },
+            Handshake::Accept {
+                sender_pub: [3; 32],
+            },
+            Handshake::Ready,
+        ]
+    }
+
+    #[test]
+    fn roundtrip_fixed_size() {
+        for h in samples() {
+            let e = h.encode().unwrap();
+            assert_eq!(e.len(), APP_MESSAGE_LEN);
+            assert!(is_handshake(&e));
+            assert_eq!(Handshake::decode(&e).unwrap(), h);
+            assert!(AppMessage::decode(&e).is_err());
+        }
+    }
+
+    #[test]
+    fn strict_decoding() {
+        for h in samples() {
+            let e = h.encode().unwrap();
+            let mut bad = e.to_vec();
+            bad[0] = 2;
+            assert!(Handshake::decode(&bad).is_err());
+            let mut bad = e.to_vec();
+            bad[2] = 1;
+            assert!(Handshake::decode(&bad).is_err());
+            let mut bad = e.to_vec();
+            bad[APP_MESSAGE_LEN - 1] = 1;
+            assert!(Handshake::decode(&bad).is_err());
+            assert!(Handshake::decode(&e[..APP_MESSAGE_LEN - 1]).is_err());
+        }
+        let app = AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Noise)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(!is_handshake(&app));
+        assert!(Handshake::decode(&app).is_err());
+    }
+
+    #[test]
+    fn debug_masks_secrets() {
+        let s = format!("{:?}", samples()[0]);
+        assert!(!s.contains("onion"));
+    }
+}
