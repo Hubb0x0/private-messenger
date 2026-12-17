@@ -1,0 +1,53 @@
+//! Erreurs du cœur.
+//!
+//! Les messages sont volontairement génériques : ils ne contiennent ni chemin, ni secret, ni donnée
+//! reçue, et ne permettent pas de savoir quel facteur d'authentification est erroné.
+
+/// Erreur du cœur de la messagerie.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// Phrase de passe ou secret d'appareil incorrect (indistinguables à dessein).
+    #[error("identifiants invalides")]
+    WrongCredentials,
+    /// Un coffre existe déjà à cet emplacement.
+    #[error("le coffre existe déjà")]
+    AlreadyExists,
+    /// Aucun coffre à cet emplacement.
+    #[error("coffre introuvable")]
+    NotFound,
+    /// Paramètres de dérivation invalides, hors bornes ou en-tête de coffre corrompu.
+    #[error("paramètres invalides")]
+    InvalidParams,
+    /// Contenu du coffre incohérent.
+    #[error("données corrompues")]
+    Corrupted,
+    /// Erreur d'entrée/sortie (seul le type est conservé, jamais le chemin).
+    #[error("erreur d'entrée/sortie ({0:?})")]
+    Io(std::io::ErrorKind),
+    /// Erreur du moteur de stockage (détails volontairement omis).
+    #[error("erreur de stockage")]
+    Storage,
+    /// Échec d'une opération cryptographique ou du générateur aléatoire.
+    #[error("erreur cryptographique")]
+    Crypto,
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => Error::NotFound,
+            std::io::ErrorKind::AlreadyExists => Error::AlreadyExists,
+            kind => Error::Io(kind),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Error::Storage
+    }
+}
+
+/// Résultat du cœur.
+pub type Result<T> = std::result::Result<T, Error>;

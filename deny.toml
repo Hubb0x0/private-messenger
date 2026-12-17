@@ -9,7 +9,12 @@ version = 2
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
-ignore = []
+ignore = [
+    # proc-macro-error2 non maintenu : macro procédurale exécutée uniquement à la compilation, tirée par
+    # hax-lib-macros (annotations de vérification formelle de libcrux, ML-KEM de libsignal). Aucune
+    # vulnérabilité connue, aucun code embarqué dans le binaire. Voir DECISIONS.md (2026-12-17).
+    { id = "RUSTSEC-2026-0173", reason = "macro de compilation via libcrux/libsignal, sans vulnérabilité connue" },
+]
 
 [licenses]
 version = 2
@@ -33,6 +38,12 @@ allow = [
 confidence-threshold = 0.93
 # Les licences autorisées mais pas encore rencontrées ne génèrent pas de bruit.
 unused-allowed-license = "allow"
+
+# Exceptions ciblées : licences permissives présentes uniquement dans les sources C embarquées de SQLCipher
+# (SQLite : « blessing », domaine public ; libtomcrypt : WTFPL). Voir DECISIONS.md.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
 
 [licenses.private]
 ignore = true

@@ -74,3 +74,43 @@ Chaque entrée : date, décision, raison, alternatives écartées, impact sécur
 ## 2026-12-17 — Divulgation : signalement privé GitHub
 - Raison : pas d'adresse e-mail personnelle exposée ; canal chiffré côté GitHub.
 - Action requise du propriétaire : activer « Private vulnerability reporting » dans les réglages du dépôt.
+
+## 2026-12-17 — Tâche 3 : dépendances ajoutées à `pm-core`
+Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `libsignal-protocol` (git `signalapp/libsignal`, tag `v0.109.3`) | 0.1.0 | AGPL-3.0-only | Identités, PQXDH, Double Ratchet (imposé par la spécification) | — (non publié sur crates.io : dépendance git figée sur un tag officiel) |
+| `rusqlite` (feature `bundled-sqlcipher-vendored-openssl`) | 0.44.0 | MIT (SQLCipher : BSD-3 ; OpenSSL 3.6 : Apache-2.0) | SQLCipher embarqué, même build sur toutes les plateformes, fournisseur crypto OpenSSL | `sqlx` (async inutile ici), SQLCipher système (versions variables selon la plateforme) |
+| `argon2` | 0.5.3 | MIT OR Apache-2.0 | Argon2id (RustCrypto). Version alignée sur celle de libsignal (pas de doublon) | 0.6 (doublon avec libsignal), `rust-argon2` (moins suivi) |
+| `hkdf` | 0.13.0 | MIT OR Apache-2.0 | Combinaison des deux facteurs (RustCrypto) | dérivation maison (interdite) |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | Hachage pour HKDF (RustCrypto) | `ring` (API moins composable avec `hkdf`) |
+| `zeroize` | 1.9.2 | MIT OR Apache-2.0 | Effacement des secrets en mémoire | — |
+| `rand` | 0.9.5 | MIT OR Apache-2.0 | Aléa système (`OsRng`, `StdRng`), version imposée par libsignal | `getrandom` seul (libsignal exige les traits `rand` 0.9) |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | Types d'erreur | implémentation manuelle de `Display` |
+| `tempfile` (dev) | 3.27.0 | MIT OR Apache-2.0 | Dossiers temporaires dans les tests | — |
+| `libfuzzer-sys` (fuzz, hors workspace) | 0.4.13 | MIT OR Apache-2.0 / NCSA | Cibles `cargo-fuzz` | `afl` (outillage plus lourd) |
+
+- **Outil de build requis** : `protoc` (compilateur protobuf), utilisé par le script de build de `spqr`
+  (ratchet post-quantique de libsignal). Installé en CI via `apt-get install protobuf-compiler`.
+- **Exception `RUSTSEC-2026-0173`** (`proc-macro-error2` non maintenu) : macro procédurale de compilation
+  uniquement, tirée par `hax-lib-macros` (annotations de vérification formelle de libcrux, ML-KEM de
+  libsignal). Aucune vulnérabilité, aucun code dans le binaire. Ignorée dans `deny.toml` et
+  `.cargo/audit.toml`, à réévaluer à chaque mise à jour de libsignal.
+- **Exception de licences** limitée à `sqlcipher-src` : `blessing` (SQLite, domaine public) et `WTFPL`
+  (libtomcrypt, présent dans les sources mais non utilisé : le fournisseur crypto est OpenSSL).
+- **Doublons** signalés par `cargo deny` (avertissements) : `rand_core`, `digest`, `getrandom`, etc., tirés
+  par libsignal/libcrux. Inévitables sans forker libsignal.
+
+## 2026-12-17 — Tâche 3 : conception du coffre local
+- Clé SQLCipher = HKDF-SHA256(sel = secret d'appareil, ikm = Argon2id(phrase de passe, sel)). Les deux
+  facteurs sont nécessaires ; une clé brute est passée à SQLCipher (son propre PBKDF2 est contourné).
+- Paramètres Argon2id par défaut : 64 Mio, 3 itérations, 1 voie. Bornes à la lecture : 8 Kio–1 Gio,
+  1–16 itérations, 1–8 voies (un en-tête malveillant ne peut pas provoquer d'épuisement mémoire).
+- Mauvaise phrase de passe et mauvais secret d'appareil → même erreur `WrongCredentials` (pas d'oracle).
+- Messages d'erreur génériques : ni chemin, ni détail SQLite.
+- Fichiers créés en mode 0600 ; coffre à moitié créé supprimé en cas d'échec.
+- Le secret d'appareil est fourni par l'appelant ; l'intégration StrongBox / Secure Enclave relève des
+  tâches 19 à 22.
+- Convention de test : les fonctions utilitaires d'un fichier de tests d'intégration peuvent porter
+  `#[allow(clippy::unwrap_used)]` (code de test, cf. `clippy.toml`).

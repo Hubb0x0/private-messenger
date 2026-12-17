@@ -1,5 +1,10 @@
 //! Cœur de la messagerie privée.
 //!
-//! Cette crate contiendra les identités, les sessions (libsignal), les groupes (OpenMLS), le
-//! stockage local chiffré (SQLCipher), les files de réception et l'expiration.
-//! Aucune fonctionnalité n'est encore implémentée : voir `docs/FEATURES.md`.
+//! Identités, stockage local chiffré, et à venir : sessions (libsignal), groupes (OpenMLS), files de
+//! réception et expiration. Voir `docs/FEATURES.md` et `docs/PROTOCOL.md`.
+
+pub mod error;
+pub mod keys;
+pub mod store;
+
+pub use error::{Error, Result};

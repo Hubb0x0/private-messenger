@@ -1,0 +1,23 @@
+[package]
+name = "pm-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+pm-core = { path = ".." }
+
+[[bin]]
+name = "vault_params"
+path = "fuzz_targets/vault_params.rs"
+test = false
+doc = false
+bench = false
+
+# Crate hors workspace : compilée uniquement par `cargo fuzz` (nightly).
+[workspace]

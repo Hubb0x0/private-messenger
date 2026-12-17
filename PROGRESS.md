@@ -51,3 +51,44 @@ Notes : CI mise à jour (actions v7, Node 24).
 
 ## Revue de phase 0
 Tous les contrôles au vert, localement et sur GitHub Actions. Risques restants : `docs/AUDIT.md`.
+
+## Phase 1 — Cœur crypto (sans réseau)
+
+- [x] Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
+- [ ] Tâche 4 — Session libsignal entre deux clients en mémoire
+- [ ] Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
+- [ ] Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
+
+## Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
+Statut : terminée
+Plan :
+- `pm_core::keys` : dérivation de la clé de stockage = HKDF-SHA256(sel = secret d'appareil,
+  ikm = Argon2id(phrase de passe, sel aléatoire 16 o)), info `pm-core/storage-key/v1`. Les deux facteurs
+  sont nécessaires. Types `StorageKey` / `DeviceSecret` effacés à la destruction (`zeroize`), `Debug` masqué.
+- `pm_core::store` : coffre = dossier contenant `vault.params` (en-tête non secret de 32 octets : magie,
+  version, paramètres Argon2id bornés, sel) et `vault.db` (SQLCipher, clé brute). `create` génère
+  l'identité libsignal (`IdentityKeyPair`) ; `open` vérifie la clé ; `identity()` la relit.
+- Le secret d'appareil (keystore matériel) est fourni par l'appelant ; l'intégration StrongBox / Secure
+  Enclave se fera avec les bindings (tâches 19-22).
+Fichiers touchés : `core/Cargo.toml`, `core/src/{lib,error,keys,store}.rs`, `core/tests/store.rs`,
+`core/fuzz/`, `Cargo.lock`, `deny.toml` (si besoin), `DECISIONS.md`, `docs/*`.
+Risques sécurité : paramètres Argon2id trop faibles ; secrets laissés en mémoire ; message d'erreur
+révélant si c'est la phrase de passe ou le secret d'appareil qui est faux (oracle) ; en-tête `vault.params`
+malveillant (paramètres énormes → déni de service) ; base écrite en clair.
+Tests prévus : aller-retour création/ouverture ; mauvaise phrase de passe et mauvais secret d'appareil →
+même erreur générique ; fichier de base sans en-tête SQLite en clair et sans la clé publique ; en-tête
+corrompu/tronqué/paramètres hors bornes → erreur sans panique ; KDF déterministe et sensible à chaque
+entrée ; `Debug` ne révèle pas les octets ; cible de fuzzing sur l'analyse de `vault.params`.
+Résultat boucle : build ✅ (0 warning) tests ✅ (16) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅
+(`vault_params` : 138 713 618 exécutions en 331 s + 60 s avec graine valide, aucun crash) revue ✅ démo ✅
+Revue (checklist section 7) : crypto uniquement via argon2/hkdf/sha2 (RustCrypto), libsignal, SQLCipher ;
+en-tête de coffre validé et borné (taille exacte, lecture limitée à 33 octets, paramètres bornés avant
+dérivation) ; aucun unwrap/expect/panic hors tests ; secrets en `Zeroizing`/`ZeroizeOnDrop`, `Debug`
+masqué ; pas d'oracle (même erreur pour les deux facteurs) ; aucun log, aucun réseau.
+Défaut trouvé en revue et corrigé : la chaîne `PRAGMA key` (82 o) dépassait sa capacité réservée (80 o)
+→ réallocation laissant une copie non effacée de la clé ; capacité fixée à 96 o + test de non-régression.
+Démo : tests d'intégration `core/tests/store.rs` — création/réouverture (même identité), mauvaise phrase de
+passe ou mauvais secret d'appareil (même erreur), fichier de base sans en-tête SQLite ni clé publique en
+clair, en-tête tronqué ou mémoire démesurée rejetés.
+Notes : dépendances, exceptions (`RUSTSEC-2026-0173`, licences de `sqlcipher-src`) et `protoc` documentés
+dans DECISIONS.md. Intégration du keystore matériel reportée aux tâches 19-22.

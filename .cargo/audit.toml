@@ -1,0 +1,3 @@
+# Mêmes exceptions que deny.toml, justifiées dans DECISIONS.md.
+[advisories]
+ignore = ["RUSTSEC-2026-0173"]

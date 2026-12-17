@@ -38,6 +38,10 @@ Chaque installation génère localement, au premier lancement :
 | Pré-clés signées, pré-clés à usage unique, pré-clés Kyber (PQXDH) | Établissement de session asynchrone | libsignal |
 | Clé de stockage | Chiffre la base SQLCipher | dérivée (Argon2id) de la phrase de passe, combinée à une clé du keystore matériel |
 
+- **Stockage** (implémenté, tâche 3) : coffre = `vault.params` (32 octets non secrets : magie `PMVP`,
+  version 1, parallélisme, 2 octets réservés nuls, mémoire Kio u32, itérations u32, sel 16 octets) et
+  `vault.db` (SQLCipher 4, clé brute = HKDF-SHA256(sel = secret d'appareil, ikm = Argon2id(phrase de passe,
+  sel), info = `pm-core/storage-key/v1`)). La paire d'identité est stockée sérialisée par libsignal.
 - La clé d'identité **n'est jamais envoyée à un relais**. Elle n'est transmise qu'aux contacts, dans le
   canal chiffré ou dans l'invitation.
 - Le **numéro de sécurité** est calculé avec le `Fingerprint` de libsignal (pas de schéma maison) à partir
