@@ -5,7 +5,7 @@ Format de chaque entrée : voir `CLAUDE.md`, section 9.
 ## Phase 0 — Fondations
 
 - [x] Tâche 1 — Initialiser le dépôt, workspace Cargo, licence, CI
-- [ ] Tâche 2 — Rédiger THREAT_MODEL, PROTOCOL (v0), DECISIONS, PROGRESS
+- [x] Tâche 2 — Rédiger THREAT_MODEL, PROTOCOL (v0), DECISIONS, PROGRESS
 
 ---
 
@@ -35,3 +35,19 @@ Démo : un `unwrap()` + `println!` volontaires dans `pm-core` sont refusés par 
 semgrep (2 findings bloquants, code de sortie 1), puis retirés.
 Notes : semgrep `p/rust` a signalé `std::env::args` → remplacé par `args_os` (évite une panique) ; exemption
 ciblée justifiée dans DECISIONS.md pour le faux positif `args-os` sur argv[0].
+
+## Tâche 2 — Rédiger THREAT_MODEL, PROTOCOL (v0), DECISIONS, PROGRESS
+Statut : terminée
+Plan : rédiger `docs/THREAT_MODEL.md` (biens, hypothèses, 6 adversaires couverts avec protections et risques
+résiduels, hors périmètre, tableau des fuites de métadonnées), `docs/PROTOCOL.md` v0 (files, invitations,
+poignée de main, formats, groupes, anti-spam, expiration, questions ouvertes), `docs/SECURITY.md`,
+`docs/BUILD.md`, `docs/AUDIT.md` (revue de phase 0) ; compléter `DECISIONS.md` et le README.
+Risques sécurité : une conception erronée se propagerait au code → valeurs marquées provisoires, questions
+ouvertes listées, relecture interne effectuée.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo n.a. (documentation)
+Revue : correction en cours de rédaction — la v0 initiale transmettait une clé privée d'envoi dans
+l'invitation ; remplacé par une clé générée par l'expéditeur dont seule la partie publique est transmise.
+Notes : CI mise à jour (actions v7, Node 24).
+
+## Revue de phase 0
+Tous les contrôles au vert, localement et sur GitHub Actions. Risques restants : `docs/AUDIT.md`.

@@ -1,0 +1,113 @@
+# Modèle de menace
+
+Version : v0 (Phase 0). Ce document est mis à jour à chaque tâche qui expose une nouvelle donnée ou
+métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
+
+> Le projet est un **prototype**, non audité. Ce modèle décrit les objectifs ; l'état réel de chaque
+> protection est suivi dans `docs/AUDIT.md`.
+
+## 1. Biens à protéger
+
+| Bien | Description | Objectif |
+|---|---|---|
+| Contenu | Textes, pièces jointes, notes vocales, métadonnées EXIF | Confidentialité, intégrité, authenticité |
+| Graphe social | Qui parle à qui, appartenance aux groupes, taille des groupes | Aucun tiers (relais, réseau) ne peut le reconstituer |
+| Métadonnées d'usage | Moment, fréquence et volume des échanges, adresse IP | Minimisées, uniformisées (padding, bruit, Tor) |
+| Clés | Identité, sessions libsignal, états MLS, clés de file, clé de la base locale | Ne quittent jamais l'appareil ; effacées dès que possible |
+| Données locales | Base SQLCipher, pièces jointes déchiffrées | Illisibles sans phrase de passe + keystore matériel |
+| Intégrité du logiciel | Binaires distribués | Vérifiables (builds reproductibles, journal de transparence) |
+
+## 2. Hypothèses
+
+- Les bibliothèques cryptographiques retenues (libsignal, OpenMLS, RustCrypto/ring, SQLCipher) sont
+  correctes lorsqu'elles sont utilisées conformément à leur documentation.
+- Le système d'exploitation de l'appareil n'est pas compromis au moment de l'usage.
+- Le réseau Tor fournit l'anonymat attendu contre un adversaire non global.
+- Les utilisateurs vérifient le numéro de sécurité de leurs contacts lorsque l'enjeu le justifie.
+- Aucun service tiers (push Google/Apple compris) n'est digne de confiance : il ne reçoit aucun contenu
+  ni identifiant de conversation.
+
+## 3. Adversaires couverts
+
+### A1 — Opérateur de relais malveillant ou relais compromis
+- **Capacités** : lit, modifie, supprime, rejoue, retarde tout ce qui transite par son relais ; journalise
+  tout ; collabore avec d'autres relais ; tente d'insérer de faux messages.
+- **Protections** :
+  - Chiffrement de bout en bout (libsignal 1-à-1, MLS en groupe) : le relais ne voit que des blobs opaques.
+  - Blobs de taille fixe : la taille ne révèle rien du contenu.
+  - Files unidirectionnelles par contact (modèle SimpleX) : aucune identité d'utilisateur côté relais ;
+    deux files d'un même utilisateur ne sont pas reliables par le relais (identifiants aléatoires,
+    clés d'authentification distinctes, connexions Tor distinctes).
+  - Accès client via Tor : le relais ne voit pas l'IP des clients.
+  - Intégrité : AEAD + ratchet ; un blob modifié ou rejoué est rejeté par le destinataire.
+  - Horodatages arrondis et TTL maximal (14 jours) : historique limité même en cas de saisie.
+- **Risques résiduels** : déni de service (suppression ou rétention des blobs) ; corrélation temporelle
+  entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (atténuée par
+  le bruit de trafic et le délai) ; comptage du nombre de files actives sur le relais.
+
+### A2 — Observateur réseau (FAI, Wi-Fi public, opérateur mobile)
+- **Capacités** : voit tout le trafic de l'appareil (volumes, horaires, destinations).
+- **Protections** : tout le trafic passe par Tor (Arti embarqué), sans exception ; paquets de taille
+  uniforme ; bruit de trafic optionnel.
+- **Risques résiduels** : l'observateur sait que l'appareil utilise Tor (et peut-être cette application,
+  par empreinte de trafic) ; les volumes globaux et les plages d'activité restent partiellement visibles
+  sans bruit de trafic.
+
+### A3 — Vol ou perte du téléphone verrouillé
+- **Capacités** : accès physique à l'appareil verrouillé ; extraction du stockage.
+- **Protections** : base SQLCipher dont la clé dépend d'une phrase de passe (Argon2id) **et** du keystore
+  matériel (StrongBox / Secure Enclave) ; verrouillage de l'app, verrouillage automatique ; aucune sauvegarde
+  cloud ; messages éphémères ; expiration de l'identité côté relais.
+- **Risques résiduels** : appareil déverrouillé saisi pendant l'usage ; phrase de passe faible (le keystore
+  matériel limite les attaques hors ligne mais pas les attaques sur l'appareil lui-même si le keystore est
+  contourné).
+
+### A4 — Contact qui devient inactif (clés laissées à l'abandon)
+- **Capacités** : l'appareil d'un contact inactif est perdu/compromis plus tard ; ses clés anciennes
+  permettraient de lire ou d'injecter des messages.
+- **Protections** : expiration des contacts inactifs (destruction de la conversation, des clés et des files
+  après avertissement local) ; confidentialité persistante du ratchet ; TTL des blobs sur les relais.
+- **Risques résiduels** : messages déjà reçus et conservés par le contact avant compromission.
+
+### A5 — Mise à jour piégée envoyée à quelques utilisateurs ciblés
+- **Capacités** : l'éditeur (ou un attaquant contrôlant la distribution) livre un binaire différent à une cible.
+- **Protections** : builds reproductibles ; mises à jour signées ; empreintes publiées dans un journal de
+  transparence public en ajout seul (toute version ciblée y serait visible ou refusée par le client).
+- **Risques résiduels** : magasins d'applications qui re-signent les binaires ; utilisateurs qui n'activent
+  pas la vérification.
+
+### A6 — Homme du milieu lors de l'ajout d'un contact
+- **Capacités** : intercepte ou remplace une invitation (lien relayé par un canal non sûr).
+- **Protections** : invitation par QR en personne recommandée ; lien à usage unique avec expiration ;
+  numéro de sécurité / QR de vérification ; alerte visible à tout changement de clé d'identité d'un contact.
+- **Risques résiduels** : un lien d'invitation intercepté et utilisé en premier par l'attaquant n'est détecté
+  que par la vérification du numéro de sécurité (l'invitation étant à usage unique, le vrai contact verra
+  toutefois un échec).
+
+## 4. Hors périmètre (documenté honnêtement)
+
+- **Appareil déjà infecté** par un logiciel espion (lecture de l'écran, du clavier ou de la mémoire).
+- **Contact qui divulgue** : captures d'écran, photos de l'écran, transfert des messages. Le blocage des
+  captures est une gêne, pas une garantie.
+- **Adversaire global** capable d'observer tout Internet : la corrélation de trafic de bout en bout reste
+  possible. Tor et le bruit de trafic l'atténuent partiellement, sans l'éliminer.
+- **Déni de service** ciblé contre les relais ou contre Tor : l'application peut être rendue inutilisable,
+  sans perte de confidentialité.
+- **Coercition** de l'utilisateur (obligation de déverrouiller).
+
+## 5. Fuites de métadonnées connues et justifiées
+
+Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans justification ici).
+
+| Métadonnée | Qui la voit | Justification / atténuation | Introduite par |
+|---|---|---|---|
+| Usage de Tor | Observateur réseau | Inévitable ; ponts (bridges) envisagés | Phase 3 |
+| Nombre de files actives sur un relais | Opérateur du relais | Ne révèle pas à qui elles appartiennent | Phase 2 |
+| Horaire approximatif des dépôts/retraits | Opérateur du relais | Horodatages arrondis à l'heure ; bruit de trafic optionnel | Phase 2 |
+| Volume de blobs par file | Opérateur du relais | Taille fixe ; bruit de trafic optionnel | Phase 2 |
+| Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
+
+## 6. Suivi
+
+Chaque protection ci-dessus est associée à une tâche de `CLAUDE.md` (section 8). L'état réel (implémentée,
+testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.

@@ -10,7 +10,17 @@ Messagerie privée open source : sans numéro de téléphone ni e-mail, chiffré
 - Aucun identifiant global, aucune télémétrie.
 - Sécurité vérifiable : code ouvert et builds reproductibles.
 
-Voir `CLAUDE.md` pour la spécification complète et le plan de travail.
+## Documentation
+
+- `docs/THREAT_MODEL.md` — modèle de menace (ce qui est protégé, contre qui, et ce qui ne l'est pas).
+- `docs/PROTOCOL.md` — description du protocole pour les auditeurs.
+- `docs/FEATURES.md` — liste exhaustive de ce que fait le logiciel.
+- `docs/SECURITY.md` — signaler une vulnérabilité.
+- `docs/BUILD.md` — construction et vérifications.
+- `docs/AUDIT.md` — risques restants, état des protections.
+- `CLAUDE.md` — spécification complète et plan de travail ; `PROGRESS.md`, `DECISIONS.md` — suivi.
+
+> **Un audit de sécurité externe par des spécialistes est obligatoire avant toute diffusion publique.**
 
 ## Licence
 

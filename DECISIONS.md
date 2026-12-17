@@ -31,8 +31,8 @@ Chaque entrée : date, décision, raison, alternatives écartées, impact sécur
 
 ## 2026-12-17 — CI : GitHub Actions
 - Raison : le dépôt est hébergé sur GitHub. Une migration vers Forgejo reste possible (workflows similaires).
-- Actions figées par SHA de commit (vérifiés avec `git ls-remote`) : `actions/checkout` v4.2.2,
-  `actions/setup-python` v5.6.0. `permissions: contents: read`, `persist-credentials: false`.
+- Actions figées par SHA de commit (vérifiés avec `git ls-remote`) : `actions/checkout` v7.0.1,
+  `actions/setup-python` v7.1.0 (les versions v4/v5 ciblaient Node 20, déprécié sur les runners GitHub). `permissions: contents: read`, `persist-credentials: false`.
 - Outils figés : `cargo-audit` 0.23.0, `cargo-deny` 0.22.3, `semgrep` 1.189.0.
 
 ## 2026-12-17 — Politique de dépendances (`deny.toml`)
@@ -53,3 +53,24 @@ Chaque entrée : date, décision, raison, alternatives écartées, impact sécur
   garde contre `argv[0]` (non fiable) ; il est ignoré par `skip(1)`, et les arguments ne servent à
   aucune décision de sécurité. La règle reste active partout ailleurs. `args_os` remplace `args`, qui
   panique sur un argument non UTF-8 (test `relay_binary_does_not_panic_on_non_utf8_argument`).
+
+## 2026-12-17 — Protocole v0 : files unidirectionnelles par contact (modèle SimpleX)
+- Raison : aucun identifiant d'utilisateur côté relais ; deux files d'un même utilisateur ne sont pas reliables.
+- Les clés d'envoi sont générées par l'expéditeur ; seule la clé publique est transmise (dans le canal
+  chiffré) et enregistrée par le destinataire (`KEY`). Aucune clé privée ne circule.
+- Alternatives écartées : boîte aux lettres par utilisateur (identifiant stable côté serveur) ; serveur avec
+  annuaire de clés (graphe social exposé).
+
+## 2026-12-17 — Protocole v0 : groupes diffusés via les files 1-à-1
+- Raison : le relais ne voit ni membres ni taille de groupe.
+- Coût : N dépôts par message de groupe (bande passante, batterie) ; corrélation temporelle possible des N
+  dépôts, atténuée par des circuits Tor distincts et un étalement aléatoire.
+- Alternative écartée : file de groupe partagée (le relais compterait les lecteurs).
+
+## 2026-12-17 — Protocole v0 : taille de bloc fixe 16 Kio (provisoire)
+- Raison : un texte tient dans un bloc ; les pièces jointes sont découpées en blocs de même taille.
+- À confirmer à la tâche 5 (compromis bande passante / Tor / batterie).
+
+## 2026-12-17 — Divulgation : signalement privé GitHub
+- Raison : pas d'adresse e-mail personnelle exposée ; canal chiffré côté GitHub.
+- Action requise du propriétaire : activer « Private vulnerability reporting » dans les réglages du dépôt.
