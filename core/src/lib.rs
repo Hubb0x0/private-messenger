@@ -8,4 +8,5 @@ pub mod keys;
 pub mod store;
 
 pub use error::{Error, Result};
+pub mod message;
 pub mod session;

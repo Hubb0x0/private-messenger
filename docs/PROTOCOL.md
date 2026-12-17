@@ -154,24 +154,31 @@ Le padding est vérifié (zéros) et ignoré à la réception. Toute longueur in
 Le blob est le message libsignal (ou MLS) produit à partir du **message applicatif paddé** (§6). Tous
 les blobs d'une version du protocole ont la même taille.
 
-## 6. Message applicatif (tâches 5, 15, 16)
+## 6. Message applicatif (implémenté, tâche 5 ; pièces jointes : tâche 15)
 
-Sérialisation stricte, versionnée, avec bornes de taille vérifiées avant allocation. Format binaire
-simple défini ici (pas de format auto-descriptif tolérant) ; tout champ inconnu ou toute version non
-supportée ⇒ rejet.
+Sérialisation stricte, versionnée, de **taille fixe** `APP_MESSAGE_LEN = 8 192` octets (le chiffré d'un
+message Signal a donc toujours la même taille). Format binaire défini ici (pas de format auto-descriptif
+tolérant). Entiers big-endian.
 
-```
-AppMessage v1 = {
-  version   : u8 = 1
-  kind      : u8   (1 = texte, 2 = pièce jointe, 3 = modification, 4 = suppression pour tous,
-                    5 = accusé de réception, 6 = réglage éphémère, 7 = bruit/factice)
-  msg_id    : 16 octets aléatoires
-  reply_to  : 0 ou 16 octets (présence indiquée par un drapeau)
-  expire_s  : u32  (0 = pas d'expiration ; sinon 300 à 2 419 200 s)
-  payload   : selon `kind`, longueur bornée
-  padding   : jusqu'à la taille fixe du message applicatif
-}
-```
+| octets | champ |
+|---|---|
+| 0 | version (= 1) |
+| 1 | type : 1 texte, 2 pièce jointe (réservé, refusé pour l'instant), 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice |
+| 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
+| 3 | réservé (zéro) |
+| 4..20 | identifiant aléatoire du message |
+| 20..36 | `reply_to` (zéros si absent) |
+| 36..40 | expiration `expire_s` : 0 ou 300 à 2 419 200 s |
+| 40..42 | longueur de la charge utile (≤ 8 150) |
+| 42.. | charge utile puis **zéros** jusqu'à 8 192 octets |
+
+Charges utiles : texte = UTF-8 non vide ≤ 8 134 octets ; modification = cible (16 o) + texte ;
+suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé, sinon 300 s à 4 semaines) ;
+factice = vide.
+
+Règles de décodage : longueur exacte, version et type connus, bits de drapeau inconnus nuls, octet réservé
+nul, `reply_to` nul si le drapeau est absent, bornes d'expiration, longueur de charge bornée, UTF-8 valide,
+padding entièrement nul. Tout message accepté se ré-encode à l'identique (vérifié par fuzzing).
 
 - **Messages factices** (`kind = 7`) : indistinguables des vrais une fois chiffrés ; jetés à la réception.
 - **Indicateur de saisie** : n'existe pas.

@@ -28,6 +28,14 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `ContactId::random()` : identifiant local aléatoire d'un contact (jamais transmis).
 - `parse_wire` : validation stricte de l'en-tête et de la taille d'un message reçu.
 
+### Format des messages (`pm_core::message`)
+- `AppMessage::new(id, reply_to, expiration, corps)` : message validé (texte, modification, suppression
+  pour tous, accusé de réception, réglage éphémère, factice).
+- `AppMessage::encode` : encodage en exactement 8 192 octets (padding nul), effacé de la mémoire après usage.
+- `AppMessage::decode` : décodage strict ; toute violation est refusée.
+- `MessageId::random()` : identifiant aléatoire de message.
+- Les pièces jointes (type 2) sont réservées et refusées jusqu'à la tâche 15.
+
 ## Transport (`pm-transport`)
 
 - Aucune fonctionnalité pour l'instant (crate vide, documentée).

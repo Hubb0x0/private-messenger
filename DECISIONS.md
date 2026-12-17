@@ -142,3 +142,12 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
 - Bornes : texte clair ≤ 12 Kio, message filaire ≤ 16 Kio (cohérent avec `BLOCK_SIZE`, provisoire).
 - Exemption de lints dans les fichiers de **tests d'intégration** uniquement (`#![allow(clippy::unwrap_used,
   clippy::indexing_slicing, clippy::arithmetic_side_effects)]`), dans l'esprit de `clippy.toml`.
+
+## 2026-12-17 — Tâche 5 : format de message applicatif
+- Taille fixe 8 192 octets : tout texte usuel tient dans un message ; le chiffré Signal a une taille
+  constante (vérifié par test), le chiffré PreKey (premier message, ~+1,7 Kio Kyber) aussi. L'uniformisation
+  finale au niveau réseau (blocs de 16 Kio) relève de la tâche 13.
+- Format binaire maison **non cryptographique** (simple disposition d'octets), préféré à un format
+  auto-descriptif (protobuf, CBOR) : pas de champ inconnu toléré, pas de malléabilité, pas de dépendance.
+- Type « pièce jointe » réservé mais refusé tant qu'il n'est pas implémenté (règle 8 : pas de code mort).
+- Les contraintes sont vérifiées à la construction **et** au décodage (`decode` repasse par `new`).

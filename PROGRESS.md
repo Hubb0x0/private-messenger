@@ -56,7 +56,7 @@ Tous les contrôles au vert, localement et sur GitHub Actions. Risques restants 
 
 - [x] Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
 - [x] Tâche 4 — Session libsignal entre deux clients en mémoire
-- [ ] Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
+- [x] Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
 - [ ] Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
 
 ## Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
@@ -123,3 +123,32 @@ libsignal réduites à des erreurs génériques (aucun contenu ni adresse) ; ide
 DECISIONS.md et remplacé par deux tests plus forts (aucun texte falsifié possible).
 Démo : `core/tests/session.rs` — échanges ping-pong sur 50 tours, livraison dans le désordre, rejeu et
 altération rejetés (toutes positions d'octet), tiers incapable de déchiffrer, identité modifiée refusée.
+
+## Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
+Statut : terminée
+Plan :
+- `pm_core::message` : `AppMessage` (identifiant aléatoire, réponse optionnelle, expiration, corps) encodé
+  en un bloc de **taille fixe** `APP_MESSAGE_LEN = 8 192` octets (en-tête 42 o + charge utile + zéros).
+- Corps : texte (UTF-8 non vide), modification (cible + texte), suppression pour tous (cible), accusé de
+  réception (cible), réglage éphémère (durée), message factice (bruit). Le type « pièce jointe » (2) est
+  réservé et refusé tant que la tâche 15 ne l'implémente pas (pas de code mort).
+- Décodage strict : longueur exacte, version, type connu, drapeaux et octet réservé valides, `reply_to` nul
+  si absent, durée d'expiration 0 ou 300 s–4 semaines, longueur de charge bornée, UTF-8 valide, **padding
+  entièrement nul**. Encodage = inverse exact (aller-retour bit à bit).
+- Le texte clair encodé est renvoyé dans un `Zeroizing<Vec<u8>>`.
+Fichiers touchés : `core/src/message.rs`, `core/src/lib.rs`, `core/tests/message.rs`,
+`core/fuzz/fuzz_targets/app_message.rs`, docs.
+Risques sécurité : fuite de longueur (évitée : taille fixe) ; parseur permissif (ambiguïtés, malléabilité) ;
+débordements arithmétiques ; panique sur entrée hostile.
+Tests prévus : aller-retour de chaque type ; tous les messages encodés ont la même taille ; rejet de chaque
+violation (longueur, version, type, drapeaux, réservé, reply_to, expiration, longueur de charge, UTF-8,
+padding non nul, texte trop long, type pièce jointe) ; chiffrés de tailles identiques pour des textes de
+longueurs différentes (via `session`) ; fuzzing du décodeur (aller-retour exact).
+Résultat boucle : build ✅ (0 warning) tests ✅ (36) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅
+(`app_message` : 3 858 177 exécutions en 331 s, couverture 208, graines de chaque type ; propriété vérifiée :
+tout message accepté se ré-encode à l'identique) revue ✅ démo ✅
+Revue (checklist section 7) : aucune crypto ; décodage sans indexation directe (lecteur borné), longueurs
+vérifiées avant découpage, aucune arithmétique non contrôlée ; padding vérifié nul (pas de canal caché) ;
+texte clair encodé effacé (`Zeroizing`) ; taille fixe = aucune fuite de longueur.
+Démo : `core/tests/message.rs` — aller-retour de chaque type, rejet de 15 violations distinctes, et
+chiffrés Signal de taille identique pour des contenus de 1 à 8 134 octets.
