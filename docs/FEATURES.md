@@ -28,6 +28,16 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `ContactId::random()` : identifiant local aléatoire d'un contact (jamais transmis).
 - `parse_wire` : validation stricte de l'en-tête et de la taille d'un message reçu.
 
+### Vérification des clés (`pm_core::session`)
+- `Client::safety_number(contact)` : numéro de sécurité (60 chiffres) et contenu du QR de vérification,
+  identiques chez les deux contacts, calculés par libsignal (`Fingerprint` v2, 5 200 itérations).
+- `Client::verify_scanned(contact, qr)` : compare le QR scanné (temps constant) ; marque le contact vérifié.
+- `Client::trust(contact)` : `Verified` ou `Unverified`.
+- **Alerte de changement de clé** : toute nouvelle clé d'identité d'un contact connu (bundle ou message) est
+  refusée et mise en attente ; `identity_changed(contact)` signale l'alerte, `pending_identity_change`
+  donne le numéro de sécurité de la nouvelle clé, `accept_identity_change` la remplace explicitement
+  (contact repassé « non vérifié »).
+
 ### Format des messages (`pm_core::message`)
 - `AppMessage::new(id, reply_to, expiration, corps)` : message validé (texte, modification, suppression
   pour tous, accusé de réception, réglage éphémère, factice).

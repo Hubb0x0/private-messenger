@@ -79,7 +79,8 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 ### A6 — Homme du milieu lors de l'ajout d'un contact
 - **Capacités** : intercepte ou remplace une invitation (lien relayé par un canal non sûr).
 - **Protections** : invitation par QR en personne recommandée ; lien à usage unique avec expiration ;
-  numéro de sécurité / QR de vérification ; alerte visible à tout changement de clé d'identité d'un contact.
+  numéro de sécurité / QR de vérification ; alerte visible à tout changement de clé d'identité d'un contact
+  (nouvelle clé refusée tant que l'utilisateur ne l'a pas explicitement acceptée — implémenté, tâche 6).
 - **Risques résiduels** : un lien d'invitation intercepté et utilisé en premier par l'attaquant n'est détecté
   que par la vérification du numéro de sécurité (l'invitation étant à usage unique, le vrai contact verra
   toutefois un échec).

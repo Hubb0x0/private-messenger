@@ -49,10 +49,14 @@ Chaque installation génère localement, au premier lancement :
   de celle connue pour un contact est refusée.
 - La clé d'identité **n'est jamais envoyée à un relais**. Elle n'est transmise qu'aux contacts, dans le
   canal chiffré ou dans l'invitation.
-- Le **numéro de sécurité** est calculé avec le `Fingerprint` de libsignal (pas de schéma maison) à partir
-  des deux clés d'identité. Un QR de vérification encode la même empreinte.
-- **Changement de clé** : si la clé d'identité d'un contact change, la conversation est marquée « non
-  vérifiée », une alerte visible est affichée, et l'envoi exige une confirmation explicite.
+- Le **numéro de sécurité** (implémenté, tâche 6) est calculé avec le `Fingerprint` de libsignal (version 2,
+  5 200 itérations, comme Signal) à partir des deux clés d'identité ; l'identifiant passé à libsignal est la
+  constante `pm-v1` (aucun identifiant global). Le QR de vérification encode l'empreinte combinée ; la
+  comparaison est en temps constant (libsignal). Entrée scannée bornée à 1 024 octets.
+- **Changement de clé** (implémenté, tâche 6) : une clé d'identité différente reçue pour un contact connu
+  (bundle ou message PreKey) est **refusée** et mise en attente ; la conversation passe « non vérifiée »
+  avec une alerte visible. Seule une acceptation explicite de l'utilisateur remplace la clé ; l'alerte reste
+  affichée jusqu'à une nouvelle vérification.
 
 ## 3. Files (tâches 7, 8)
 

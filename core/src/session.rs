@@ -7,17 +7,18 @@
 //! `type = 1` (PreKey, premier message d'une session) ou `type = 2` (Signal). Taille totale bornée par
 //! [`MAX_WIRE_LEN`].
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsignal_protocol::{
-    CiphertextMessage, DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore,
-    InMemSignalProtocolStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle,
-    PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress, SignalMessage,
-    SignalProtocolError, SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_decrypt,
-    message_encrypt, process_prekey_bundle,
+    CiphertextMessage, DeviceId, Fingerprint, GenericSignedPreKey, IdentityKey, IdentityKeyPair,
+    IdentityKeyStore, InMemSignalProtocolStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore,
+    PreKeyBundle, PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress,
+    ScannableFingerprint, SignalMessage, SignalProtocolError, SignedPreKeyRecord,
+    SignedPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt, process_prekey_bundle,
 };
 use rand::rngs::{OsRng, StdRng};
 use rand::{Rng, SeedableRng, TryRngCore};
@@ -32,6 +33,51 @@ pub const MAX_PLAINTEXT_LEN: usize = 12 * 1024;
 const WIRE_PREKEY: u8 = 1;
 const WIRE_SIGNAL: u8 = 2;
 const CONTACT_ID_LEN: usize = 16;
+/// Paramètres du numéro de sécurité : version et itérations de Signal. L'identifiant est une constante :
+/// sans identifiant global, le numéro ne dépend que des deux clés d'identité.
+const FINGERPRINT_VERSION: u32 = 2;
+const FINGERPRINT_ITERATIONS: u32 = 5200;
+const FINGERPRINT_ID: &[u8] = b"pm-v1";
+/// Taille maximale acceptée pour le contenu d'un QR de vérification scanné.
+pub const MAX_SCANNED_LEN: usize = 1024;
+
+/// Niveau de confiance dans la clé d'identité d'un contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// Numéro de sécurité non comparé (ou clé changée depuis la dernière vérification).
+    Unverified,
+    /// Numéro de sécurité vérifié (QR scanné) pour la clé actuelle.
+    Verified,
+}
+
+/// Numéro de sécurité d'une conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafetyNumber {
+    displayable: String,
+    scannable: Vec<u8>,
+}
+
+impl SafetyNumber {
+    /// Numéro à comparer visuellement (60 chiffres), identique chez les deux contacts.
+    pub fn displayable(&self) -> &str {
+        &self.displayable
+    }
+
+    /// Contenu du QR de vérification à faire scanner par le contact.
+    pub fn scannable(&self) -> &[u8] {
+        &self.scannable
+    }
+}
+
+/// État de confiance local d'un contact.
+#[derive(Default)]
+struct ContactState {
+    verified: bool,
+    /// Alerte visible : la clé a changé (ou un changement a été refusé) depuis la dernière vérification.
+    changed: bool,
+    /// Nouvelle clé reçue et refusée, en attente d'acceptation explicite.
+    pending: Option<IdentityKey>,
+}
 
 /// Type d'un message filaire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +132,7 @@ pub struct Client {
     store: InMemSignalProtocolStore,
     local: ProtocolAddress,
     rng: StdRng,
+    contacts: HashMap<ContactId, ContactState>,
 }
 
 impl std::fmt::Debug for Client {
@@ -104,6 +151,7 @@ impl Client {
             store: InMemSignalProtocolStore::new(identity, registration_id).map_err(map_err)?,
             local: ProtocolAddress::new("local".to_owned(), device_id()?),
             rng,
+            contacts: HashMap::new(),
         })
     }
 
@@ -166,7 +214,7 @@ impl Client {
     pub fn start_session(&mut self, contact: &ContactId, bundle: &PreKeyBundle) -> Result<()> {
         let remote = contact.address()?;
         let now = SystemTime::now();
-        run(process_prekey_bundle(
+        let result = run(process_prekey_bundle(
             &remote,
             &self.local,
             &mut self.store.session_store,
@@ -175,7 +223,19 @@ impl Client {
             now,
             &mut self.rng,
         ))?
-        .map_err(map_err)
+        .map_err(map_err);
+        match result {
+            Ok(()) => {
+                self.contacts.entry(contact.clone()).or_default();
+                Ok(())
+            }
+            Err(Error::IdentityChanged) => {
+                let key = *bundle.identity_key().map_err(|_| Error::Malformed)?;
+                self.record_identity_change(contact, key);
+                Err(Error::IdentityChanged)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Chiffre un message pour le contact.
@@ -220,8 +280,12 @@ impl Client {
                 SignalMessage::try_from(body).map_err(|_| Error::Malformed)?,
             ),
         };
+        let offered_identity = match &msg {
+            CiphertextMessage::PreKeySignalMessage(m) => Some(*m.identity_key()),
+            _ => None,
+        };
         let remote = contact.address()?;
-        run(message_decrypt(
+        let result = run(message_decrypt(
             &msg,
             &remote,
             &self.local,
@@ -235,6 +299,117 @@ impl Client {
         .map_err(|e| match map_err(e) {
             Error::IdentityChanged => Error::IdentityChanged,
             _ => Error::Decryption,
+        });
+        match (result, offered_identity) {
+            (Ok(plain), _) => {
+                self.contacts.entry(contact.clone()).or_default();
+                Ok(plain)
+            }
+            (Err(Error::IdentityChanged), Some(key)) => {
+                self.record_identity_change(contact, key);
+                Err(Error::IdentityChanged)
+            }
+            (Err(e), _) => Err(e),
+        }
+    }
+
+    /// Numéro de sécurité de la conversation, pour la clé d'identité **actuellement de confiance**.
+    pub fn safety_number(&self, contact: &ContactId) -> Result<SafetyNumber> {
+        let remote = self.trusted_identity(contact)?;
+        self.fingerprint(&remote)
+    }
+
+    /// Compare le QR scanné chez le contact (en temps constant, via libsignal). En cas d'égalité, le
+    /// contact devient vérifié et l'alerte de changement est levée.
+    pub fn verify_scanned(&mut self, contact: &ContactId, scanned: &[u8]) -> Result<bool> {
+        if scanned.len() > MAX_SCANNED_LEN {
+            return Err(Error::Malformed);
+        }
+        // Validation du format avant le calcul coûteux de l'empreinte (2 × 5 200 SHA-512).
+        ScannableFingerprint::deserialize(scanned).map_err(|_| Error::Malformed)?;
+        let remote = self.trusted_identity(contact)?;
+        let ours = self.fingerprint_raw(&remote)?;
+        let same = ours
+            .scannable
+            .compare(scanned)
+            .map_err(|_| Error::Malformed)?;
+        if same {
+            let state = self.contacts.entry(contact.clone()).or_default();
+            state.verified = true;
+            state.changed = false;
+        }
+        Ok(same)
+    }
+
+    /// Niveau de confiance dans la clé du contact.
+    pub fn trust(&self, contact: &ContactId) -> Result<Trust> {
+        self.trusted_identity(contact)?;
+        Ok(match self.contacts.get(contact) {
+            Some(s) if s.verified => Trust::Verified,
+            _ => Trust::Unverified,
+        })
+    }
+
+    /// Vrai si la clé du contact a changé (ou si un changement a été refusé) depuis la dernière
+    /// vérification : l'application doit afficher une alerte visible.
+    pub fn identity_changed(&self, contact: &ContactId) -> Result<bool> {
+        self.trusted_identity(contact)?;
+        Ok(self.contacts.get(contact).is_some_and(|s| s.changed))
+    }
+
+    /// Numéro de sécurité qu'aurait la conversation avec la nouvelle clé en attente, s'il y en a une.
+    pub fn pending_identity_change(&self, contact: &ContactId) -> Result<Option<SafetyNumber>> {
+        self.trusted_identity(contact)?;
+        match self.contacts.get(contact).and_then(|s| s.pending) {
+            Some(key) => Ok(Some(self.fingerprint(&key)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Accepte explicitement la nouvelle clé en attente : elle remplace l'ancienne, le contact redevient
+    /// « non vérifié » et l'alerte reste levée jusqu'à une nouvelle vérification.
+    pub fn accept_identity_change(&mut self, contact: &ContactId) -> Result<()> {
+        let state = self.contacts.get_mut(contact).ok_or(Error::NoSession)?;
+        let key = state.pending.take().ok_or(Error::NoPendingChange)?;
+        state.verified = false;
+        state.changed = true;
+        let remote = contact.address()?;
+        run(self.store.identity_store.save_identity(&remote, &key))?.map_err(map_err)?;
+        Ok(())
+    }
+
+    fn record_identity_change(&mut self, contact: &ContactId, key: IdentityKey) {
+        let state = self.contacts.entry(contact.clone()).or_default();
+        state.pending = Some(key);
+        state.verified = false;
+        state.changed = true;
+    }
+
+    fn trusted_identity(&self, contact: &ContactId) -> Result<IdentityKey> {
+        let remote = contact.address()?;
+        run(self.store.identity_store.get_identity(&remote))?
+            .map_err(map_err)?
+            .ok_or(Error::NoSession)
+    }
+
+    fn fingerprint_raw(&self, remote: &IdentityKey) -> Result<Fingerprint> {
+        let local = run(self.store.get_identity_key_pair())?.map_err(map_err)?;
+        Fingerprint::new(
+            FINGERPRINT_VERSION,
+            FINGERPRINT_ITERATIONS,
+            FINGERPRINT_ID,
+            local.identity_key(),
+            FINGERPRINT_ID,
+            remote,
+        )
+        .map_err(|_| Error::Crypto)
+    }
+
+    fn fingerprint(&self, remote: &IdentityKey) -> Result<SafetyNumber> {
+        let f = self.fingerprint_raw(remote)?;
+        Ok(SafetyNumber {
+            displayable: f.display_string().map_err(|_| Error::Crypto)?,
+            scannable: f.scannable.serialize().map_err(|_| Error::Crypto)?,
         })
     }
 }

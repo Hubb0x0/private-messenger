@@ -7,10 +7,13 @@ toute diffusion publique.
 
 | Protection (THREAT_MODEL) | État |
 |---|---|
-| Chiffrement de bout en bout (libsignal / MLS) | non implémenté (Phases 1 et 4) |
+| Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté en mémoire** (tâche 4) ; persistance des sessions : Phase 2 |
+| Groupes (MLS) | non implémenté (Phase 4) |
+| Vérification des clés, alerte de changement | **implémenté** dans le cœur (tâche 6) ; affichage : Phase 5 |
+| Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact | non implémenté (Phase 2) |
 | Tor, padding, bruit de trafic | non implémenté (Phase 3) |
-| Stockage local chiffré | non implémenté (Phase 1) |
+| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; keystore matériel réel : Phase 5 |
 | Builds reproductibles, mises à jour signées | non implémenté (Phase 6) |
 | Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) |
 
@@ -32,3 +35,28 @@ protocole v0, politique de divulgation.
 4. Une exemption semgrep ciblée existe (`args-os`, `relay/src/main.rs`), justifiée dans `DECISIONS.md`.
 5. Le signalement privé de vulnérabilités GitHub doit être activé dans les réglages du dépôt (action du
    propriétaire).
+
+## Revue de phase 1 — Cœur crypto sans réseau (2026-12-17)
+
+**Livré** : coffre local chiffré à deux facteurs, identité libsignal, sessions PQXDH + Double Ratchet,
+format de message strict de taille fixe, numéro de sécurité, vérification par QR et alerte de changement de
+clé. 4 cibles de fuzzing (`vault_params`, `session_wire`, `app_message`, `scanned_fingerprint`), chacune
+lancée ≥ 5 minutes sans crash.
+
+**Résultats** : tous les contrôles au vert (voir `PROGRESS.md`), CI GitHub verte.
+
+**Risques restants / points d'attention**
+1. **Sessions en mémoire** : l'état libsignal (sessions, pré-clés, identités des contacts) et l'état de
+   confiance ne sont pas encore persistés dans le coffre ; un redémarrage perd les conversations. À traiter
+   en Phase 2 (implémentation des traits de magasin libsignal sur SQLCipher).
+2. **Secret d'appareil** : fourni par l'appelant ; tant que le keystore matériel n'est pas intégré
+   (Phase 5), la protection contre le vol d'appareil repose sur la seule phrase de passe.
+3. **Pré-clés** : un bundle par invitation ; pas encore de nettoyage des pré-clés inutilisées ni de
+   rotation de la pré-clé signée (à prévoir avec l'expiration des invitations, tâche 8).
+4. **Effacement mémoire** : nos types sensibles sont effacés (`zeroize`) ; l'effacement interne des clés
+   libsignal et du texte clair renvoyé (`Vec<u8>`) dépend de libsignal et de l'appelant.
+5. **Messages PreKey** : une fois la session établie, les champs d'établissement d'un message PreKey ne sont
+   pas authentifiés par le destinataire (comportement de libsignal, sans impact sur l'authenticité du texte ;
+   voir DECISIONS.md, tâche 4).
+6. **Dépendance git** à libsignal (tag figé) ; exception `RUSTSEC-2026-0173` (macro de compilation) à
+   réévaluer à chaque mise à jour.

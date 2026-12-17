@@ -37,3 +37,10 @@ path = "fuzz_targets/app_message.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "scanned_fingerprint"
+path = "fuzz_targets/scanned_fingerprint.rs"
+test = false
+doc = false
+bench = false

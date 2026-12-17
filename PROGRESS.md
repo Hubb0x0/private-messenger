@@ -57,7 +57,7 @@ Tous les contrôles au vert, localement et sur GitHub Actions. Risques restants 
 - [x] Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
 - [x] Tâche 4 — Session libsignal entre deux clients en mémoire
 - [x] Tâche 5 — Format de message (sérialisation stricte, versionnée, padding) + fuzzing
-- [ ] Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
+- [x] Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
 
 ## Tâche 3 — Génération et stockage des identités (SQLCipher + Argon2id)
 Statut : terminée
@@ -152,3 +152,38 @@ vérifiées avant découpage, aucune arithmétique non contrôlée ; padding vé
 texte clair encodé effacé (`Zeroizing`) ; taille fixe = aucune fuite de longueur.
 Démo : `core/tests/message.rs` — aller-retour de chaque type, rejet de 15 violations distinctes, et
 chiffrés Signal de taille identique pour des contenus de 1 à 8 134 octets.
+
+## Tâche 6 — Vérification des clés / numéro de sécurité + alerte de changement
+Statut : terminée
+Plan :
+- `Client::safety_number(contact)` : `Fingerprint` de libsignal (version 2, 5 200 itérations, comme Signal),
+  identifiant constant `pm-v1` (pas d'identifiant global : le numéro ne dépend que des deux clés
+  d'identité). Renvoie le numéro affichable (60 chiffres) et le contenu du QR.
+- `Client::verify_scanned(contact, qr)` : comparaison en temps constant (libsignal) ; si égal, le contact
+  devient « vérifié ».
+- Suivi de confiance par contact : `Unverified`, `Verified`. Toute clé d'identité différente reçue
+  (bundle ou message PreKey) est **refusée** (`IdentityChanged`) et conservée comme changement en attente ;
+  l'application affiche l'alerte (numéro de sécurité de la nouvelle clé disponible) ; seule une acceptation
+  explicite (`accept_identity_change`) remplace la clé, remet le contact à « non vérifié » et lève le
+  drapeau « clé changée » jusqu'à une nouvelle vérification.
+Fichiers touchés : `core/src/session.rs`, `core/tests/verify.rs`, `core/fuzz/fuzz_targets/scanned_fingerprint.rs`, docs.
+Risques sécurité : acceptation silencieuse d'une nouvelle clé (MITM) ; comparaison non constante ;
+analyse du QR (entrée externe) ; statut « vérifié » conservé après un changement de clé.
+Tests prévus : numéros identiques des deux côtés, 60 chiffres, différents entre paires ; QR correct →
+vérifié, QR d'un autre contact ou illisible → non vérifié sans panique ; changement de clé via bundle et via
+message PreKey → refus + alerte + numéro de la nouvelle clé ; acceptation → non vérifié + drapeau, session
+de nouveau possible ; statut vérifié perdu après changement ; fuzzing du QR.
+Résultat boucle : build ✅ (0 warning) tests ✅ (43) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅
+(`scanned_fingerprint` : 1 706 780 exécutions en 331 s, couverture 624, aucun crash ni vérification forgée)
+revue ✅ démo ✅
+Revue (checklist section 7) : empreintes et comparaison en temps constant par libsignal ; QR borné
+(1 024 o) et validé avant tout calcul coûteux ; nouvelle clé jamais acceptée implicitement ; statut
+« vérifié » perdu à tout changement ; aucune donnée dans les erreurs.
+Amélioration trouvée au fuzzing : le QR était analysé après le calcul de l'empreinte (138 exéc./s, coût
+exploitable pour un déni de service local) → validation préalable du format (5 156 exéc./s).
+Démo : `core/tests/verify.rs` — numéros identiques des deux côtés, vérification par QR, refus d'un QR
+étranger ou illisible, changement de clé (réinstallation, imposteur) refusé avec alerte puis accepté
+explicitement, nouvelle vérification.
+
+## Revue de phase 1
+Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue de phase 1).

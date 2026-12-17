@@ -151,3 +151,12 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   auto-descriptif (protobuf, CBOR) : pas de champ inconnu toléré, pas de malléabilité, pas de dépendance.
 - Type « pièce jointe » réservé mais refusé tant qu'il n'est pas implémenté (règle 8 : pas de code mort).
 - Les contraintes sont vérifiées à la construction **et** au décodage (`decode` repasse par `new`).
+
+## 2026-12-17 — Tâche 6 : numéro de sécurité et changement de clé
+- `Fingerprint` de libsignal, version 2 et 5 200 itérations (valeurs de Signal) ; identifiant constant
+  `pm-v1` à la place de l'identifiant de compte de Signal (il n'existe pas d'identifiant global ici).
+- Politique de changement de clé : **refus par défaut**, mise en attente, alerte persistante, acceptation
+  explicite uniquement. Alternative écartée : acceptation automatique avec simple avertissement (modèle
+  « trust on first use » de nombreuses messageries), jugée trop permissive face à l'adversaire A6.
+- L'état de confiance (vérifié / alerte / clé en attente) est en mémoire, comme les sessions ; sa
+  persistance suivra celle des sessions (Phase 2).

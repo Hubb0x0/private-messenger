@@ -43,6 +43,9 @@ pub enum Error {
     /// La clé d'identité d'un contact connu a changé : l'opération est refusée.
     #[error("la clé d'identité du contact a changé")]
     IdentityChanged,
+    /// Aucun changement de clé d'identité en attente pour ce contact.
+    #[error("aucun changement de clé en attente")]
+    NoPendingChange,
 }
 
 impl From<std::io::Error> for Error {
