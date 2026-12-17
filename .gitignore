@@ -1,0 +1,13 @@
+/target/
+**/*.rs.bk
+.DS_Store
+.idea/
+*.iml
+.gradle/
+local.properties
+build/
+xcuserdata/
+DerivedData/
+.env
+*.keystore
+*.jks
