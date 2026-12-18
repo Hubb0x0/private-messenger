@@ -4,3 +4,6 @@ target/
 # Sorties de build Gradle (liaisons générées, ressources compilées).
 build/
 .gradle/
+# Code tiers vendu tel quel (crates.io), comme les autres dépendances jamais analysées par semgrep ;
+# son intégrité (crate officiel + correctif unique) est vérifiée par scripts/check-vendored.sh en CI.
+third_party/

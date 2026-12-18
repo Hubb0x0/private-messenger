@@ -96,6 +96,8 @@ public final class AppModel {
     @ObservationIgnored private var lastInteraction: Double = 0
     @ObservationIgnored private var backgroundSince: Double?
     @ObservationIgnored private let push: PushPlatform?
+    /// Jeton APNs inscrit (iOS peut redonner le même : rien à refaire).
+    @ObservationIgnored private var wakeToken: Data?
 
     /// Seul texte jamais affiché dans une notification de message.
     nonisolated public static let messageText = "Nouveau message"
@@ -371,6 +373,7 @@ public final class AppModel {
     /// Jeton APNs fourni par iOS (activation, ou renouvellement : nouvelle inscription, nouvelle adresse).
     public func onPushToken(_ token: Data) async {
         guard let b = backend, settings.wake || settings.wakePending else { return }
+        if settings.wake, let current = wakeToken, Self.constantTimeEqual(current, token) { return }
         let s = settings
         let sandbox = push?.sandbox ?? false
         do {
@@ -379,6 +382,7 @@ public final class AppModel {
                                  cover: s.wakeCover, defaultRelay: s.relay)
             }
             guard backend === b else { return }
+            wakeToken = token
             settings.wake = true
             settings.wakePending = false
             notice = "Réveils activés."

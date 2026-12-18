@@ -204,6 +204,8 @@ jobs:
           for f in rs kt swift; do
             semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
           done
+      - name: Code tiers vendu = crate crates.io + correctif documenté
+        run: scripts/check-vendored.sh
       - name: Analyse (télémétrie désactivée)
         run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config .semgrep/ios.yml --config p/rust --config p/kotlin --config p/swift --config p/dockerfile --config p/docker-compose .
 

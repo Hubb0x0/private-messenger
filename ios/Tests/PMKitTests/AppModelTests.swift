@@ -229,6 +229,14 @@ final class WakeTests: XCTestCase {
         XCTAssertEqual(w.cover, .low)
         XCTAssertTrue(model.settings.wake)
         XCTAssertEqual(push.registered, 1)
+        // Même jeton redonné par iOS : aucune nouvelle inscription ; jeton changé : nouvelle inscription.
+        factory.state.calls = []
+        await model.onPushToken(token)
+        XCTAssertTrue(factory.state.calls.isEmpty)
+        let other = Data(repeating: 0xcd, count: 32)
+        await model.onPushToken(other)
+        XCTAssertEqual(factory.state.calls, ["enableWake"])
+        XCTAssertEqual(factory.state.wake?.service, .apns(token: other, sandbox: true))
 
         await model.accept(link: "pm1:invitation", name: "Alice")
         let alice = factory.state.contacts.first { $0.name == "Alice" }!.id

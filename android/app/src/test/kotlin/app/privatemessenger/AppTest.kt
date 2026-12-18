@@ -408,12 +408,21 @@ class AppTest {
         val alice = addContact()
         rule.runOnUiThread { model.back() }
         val token = enableWakesThroughTheScreen()
-        val (relay, service, cover) = requireNotNull(state.wake)
+        val (relay, first, cover) = requireNotNull(state.wake)
         assertEquals(WAKE_RELAY, relay)
-        assertEquals(uniffi.pm_ffi.PushService.UnifiedPush("https://push.example/up/abc"), service)
+        assertEquals(uniffi.pm_ffi.PushService.UnifiedPush("https://push.example/up/abc"), first)
         assertEquals(uniffi.pm_ffi.CoverWakes.LOW, cover)
         assertTrue(model.settings.wake)
         assertEquals("ack org.example.distributor $token e1", app.distributors.sent.last())
+        // Même point de terminaison renvoyé (distributeur redémarré) : aucune nouvelle inscription.
+        state.calls.clear()
+        deliver(UnifiedPush.ACTION_NEW_ENDPOINT, token) { putExtra(UnifiedPush.EXTRA_ENDPOINT, "https://push.example/up/abc") }
+        assertTrue(state.calls.isEmpty())
+        // Point de terminaison changé : nouvelle inscription (nouvelle adresse de réveil).
+        deliver(UnifiedPush.ACTION_NEW_ENDPOINT, token) { putExtra(UnifiedPush.EXTRA_ENDPOINT, "https://push.example/up/new") }
+        assertEquals(listOf("enableWake"), state.calls)
+        assertEquals(uniffi.pm_ffi.PushService.UnifiedPush("https://push.example/up/new"), state.wake?.second)
+        val service = state.wake!!.second
 
         // Un réveil, quel que soit son contenu (absent, texte, octets arbitraires), = une relève, rien d'autre.
         state.calls.clear()

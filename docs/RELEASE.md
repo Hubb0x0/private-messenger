@@ -26,6 +26,8 @@ pm-release-log v1 <n°> <version> <sha256 du SHA256SUMS> <sha256 de la ligne pr�
    vérifier que le job « App iOS (xcframework, simulateur) » est vert (xcframework, tests du paquet
    Swift sur simulateur, compilation de l'application). Pas de release si ce job n'a pas réussi sur ce
    commit précis. Les autres jobs (Rust, Android, Tor réel, semgrep, OSV) doivent aussi être verts.
+   À chaque montée de version d'arti : vérifier si son `sysinfo` compile pour iOS sans correctif et,
+   si oui, retirer `third_party/sysinfo-0.38.4` et le `[patch.crates-io]` (DECISIONS.md, « sysinfo iOS »).
 1. Une fois : `pm-release keygen release.key transparency/release-key.pub` sur une machine hors ligne
    (fichier secret en `0600`, jamais copié ailleurs que sur un support hors ligne de secours) ; la clé
    publique est versionnée.

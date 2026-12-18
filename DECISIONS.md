@@ -842,3 +842,34 @@ Crates transitives nouvelles : `h2` 0.4.21, `tokio-rustls` 0.26.6, `atomic-waker
 `tower-service`, `try-lock`, `want`, `openssl-probe`, `openssl-macros`, `foreign-types(-shared)`, et,
 selon la plateforme, `security-framework(-sys)`, `core-foundation` et `schannel` (racines de confiance).
 `openssl-sys` et `openssl-src` étaient déjà présentes (SQLCipher). `cargo audit` et `cargo deny check` : aucune alerte.
+
+## 2026-12-18 — Tâche 22 : `sysinfo` 0.38.4 corrigé pour iOS (copie vendue)
+
+**Constat.** Premier lancement du job CI iOS (macOS) : `cargo build -p pm-ffi --target aarch64-apple-ios`
+échoue dans `sysinfo` 0.38.4 (`proc_pidinfo`, `PROC_PIDLISTFDS`, `proc_fdinfo` introuvables). Chaîne :
+pm-ffi → pm-transport → arti-client 0.49 → tor-memquota 0.49 → sysinfo `^0.38.4` (non optionnel).
+Cause : `libc` 0.2.191 ne déclare plus ces symboles que pour macOS, alors que sysinfo 0.38.4 compile
+`ProcessInner::open_files` aussi pour iOS. Reproduit localement (`cargo check -p sysinfo --target aarch64-apple-ios`).
+
+**Alternatives écartées.**
+- Rétrograder `libc` à 0.2.189 : impose en cascade `getrandom` 0.4.3 et `mio` 1.2.4 (et sans doute
+  d'autres), figeant des briques réseau et aléa ; cassé au prochain `cargo update`.
+- sysinfo 0.40 (corrigé) : incompatible avec l'exigence `^0.38.4` de tor-memquota ; aucune version
+  d'arti plus récente que 0.49 n'existe.
+- Retirer arti de la build iOS : supprimerait Tor, exclu (règle 5.5).
+
+**Choix.** `[patch.crates-io]` vers `third_party/sysinfo-0.38.4` : copie exacte du crate publié
+(même version, licence MIT) avec **un seul** correctif (`third_party/sysinfo-0.38.4-ios.patch`) :
+sur iOS, `open_files()` renvoie `None` (valeur déjà utilisée par sysinfo sur les plates-formes non
+prises en charge) ; macOS et Linux inchangés. tor-memquota n'utilise que la mémoire totale
+(`config.rs`), jamais `open_files` : aucun effet fonctionnel.
+
+**Garde-fous.**
+- `scripts/check-vendored.sh` (job CI semgrep) télécharge le crate officiel, vérifie son SHA-256
+  (`92ab6a2f…a52f`, celui du Cargo.lock d'avant le correctif), applique le correctif et exige une
+  identité exacte avec la copie vendue.
+- `third_party/` est exclu de semgrep comme toute dépendance tierce (`~/.cargo` n'est jamais analysé) ;
+  le code du projet reste analysé intégralement (0 alerte). `cargo deny`/`cargo audit` couvrent toujours
+  sysinfo (même nom et version dans le Cargo.lock).
+- À retirer dès qu'arti dépendra d'un sysinfo corrigé (vérifié à chaque montée de version d'arti, cf.
+  docs/RELEASE.md).

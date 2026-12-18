@@ -75,6 +75,8 @@ data class Settings(
     val wakeDistributor: String = "",
     /** Jeton d'inscription UnifiedPush (seule authentification des intentions du distributeur). */
     val wakeToken: String = "",
+    /** Point de terminaison inscrit (un même point renvoyé par le distributeur ne change rien). */
+    val wakeEndpoint: String = "",
 ) {
     companion object {
         /** Délai de verrouillage par défaut après passage en arrière-plan. */
@@ -523,7 +525,13 @@ class AppModel(
             if (s.wakeDistributor.isNotEmpty() && s.wakeToken.isNotEmpty()) {
                 distributors?.unregister(s.wakeDistributor, s.wakeToken)
             }
-            settings = settings.copy(wake = false, wakePending = false, wakeDistributor = "", wakeToken = "")
+            settings = settings.copy(
+                wake = false,
+                wakePending = false,
+                wakeDistributor = "",
+                wakeToken = "",
+                wakeEndpoint = "",
+            )
         }
     }
 
@@ -540,10 +548,19 @@ class AppModel(
         when (signal) {
             is PushSignal.NewEndpoint -> if (mine(signal.token)) {
                 signal.ack?.let { distributors?.ack(s.wakeDistributor, token, it) }
+                // Point inchangé (distributeur redémarré) : pas de nouvelle inscription ni d'adresse.
+                if (s.wake && MessageDigest.isEqual(signal.endpoint.toByteArray(), s.wakeEndpoint.toByteArray())) {
+                    return
+                }
                 quietly(b, {
                     it.enableWake(s.wakeRelay, PushService.UnifiedPush(signal.endpoint), s.wakeCover, s.relay)
+                    it.setPreference(PREF_WAKE_ENDPOINT, signal.endpoint)
                 }) { ok ->
-                    settings = settings.copy(wake = ok, wakePending = false)
+                    settings = settings.copy(
+                        wake = ok,
+                        wakePending = false,
+                        wakeEndpoint = if (ok) signal.endpoint else settings.wakeEndpoint,
+                    )
                     if (!uiLocked) {
                         if (ok) notice = "Réveils activés." else error = "Le relais de réveil a refusé l'inscription."
                     }
@@ -567,7 +584,13 @@ class AppModel(
 
     /** Oubli local des réveils (inscription perdue ou retirée par le distributeur). */
     private fun forgetWake(b: Backend) {
-        settings = settings.copy(wake = false, wakePending = false, wakeDistributor = "", wakeToken = "")
+        settings = settings.copy(
+            wake = false,
+            wakePending = false,
+            wakeDistributor = "",
+            wakeToken = "",
+            wakeEndpoint = "",
+        )
         quietly(b, {
             it.disableWake()
             WAKE_PREFS.forEach { name -> it.setPreference(name, null) }
@@ -742,6 +765,7 @@ class AppModel(
             ?: CoverWakes.OFF,
         wakeDistributor = b.preference(PREF_WAKE_DISTRIBUTOR).orEmpty(),
         wakeToken = b.preference(PREF_WAKE_TOKEN).orEmpty(),
+        wakeEndpoint = b.preference(PREF_WAKE_ENDPOINT).orEmpty(),
     )
 
     companion object {
@@ -766,7 +790,8 @@ class AppModel(
         private const val PREF_WAKE_COVER = "wake_cover"
         private const val PREF_WAKE_DISTRIBUTOR = "wake_distributor"
         private const val PREF_WAKE_TOKEN = "wake_token"
-        private val WAKE_PREFS = listOf(PREF_WAKE_COVER, PREF_WAKE_DISTRIBUTOR, PREF_WAKE_TOKEN)
+        private const val PREF_WAKE_ENDPOINT = "wake_endpoint"
+        private val WAKE_PREFS = listOf(PREF_WAKE_COVER, PREF_WAKE_DISTRIBUTOR, PREF_WAKE_TOKEN, PREF_WAKE_ENDPOINT)
 
         /** Message d'erreur affichable : jamais de détail technique ni de donnée. */
         fun describe(e: Throwable): String = when (e) {

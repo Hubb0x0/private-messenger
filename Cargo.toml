@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["core", "proto", "transport", "relay", "wake", "tests", "ffi", "ffi/bindgen", "release"]
-exclude = ["core/fuzz", "relay/fuzz", "release/fuzz", "wake/fuzz"]
+exclude = ["core/fuzz", "relay/fuzz", "release/fuzz", "wake/fuzz", "third_party/sysinfo-0.38.4"]
 
 [workspace.package]
 version = "0.0.1"
@@ -38,3 +38,8 @@ lto = true
 panic = "abort"
 strip = "symbols"
 debug = false
+
+# sysinfo 0.38.4 (via arti-client → tor-memquota) ne compile pas pour iOS avec libc >= 0.2.191 :
+# copie vendue avec un seul correctif limité à iOS. Voir DECISIONS.md (« sysinfo iOS »).
+[patch.crates-io]
+sysinfo = { path = "third_party/sysinfo-0.38.4" }
