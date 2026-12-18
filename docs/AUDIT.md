@@ -8,15 +8,16 @@ toute diffusion publique.
 | Protection (THREAT_MODEL) | État |
 |---|---|
 | Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté** (tâche 4), état persistant dans le coffre (tâche 19) |
-| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18) ; interface des applications : à faire |
+| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; interface des applications : **à faire** |
 | Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans les applications (tâches 20, 22) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
 | Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9) |
 | Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut |
-| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel (Android, tâche 20) et Secure Enclave (iOS, tâche 22, non vérifié sur appareil) |
-| Builds reproductibles, mises à jour signées | non implémenté (Phase 6) |
-| Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) |
+| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel (Android, tâche 20) et Secure Enclave (iOS, tâche 22, compilé en CI macOS, non vérifié sur appareil) |
+| Notifications | **implémenté** : connexion persistante optionnelle (Android, tâche 21) ; réveils groupés UnifiedPush / APNs via relais de réveil séparé, désactivés par défaut (tâches 21/22 bis) |
+| Builds reproductibles, mises à jour signées | **implémenté** : relais et APK non signé reproductibles, vérifiés en CI (tâche 23) ; `pm-release` et journal de transparence signé et chaîné (tâche 24). Image Docker et iOS non reproductibles (documenté) ; clé de release à générer hors ligne par le propriétaire |
+| Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) ; dépendances Android contre OSV (tâche 25) ; code tiers vendu vérifié contre le crate officiel (tâche 22) ; job iOS macOS manuel, obligatoire avant release |
 
 ## Règles anti-compromission (CLAUDE.md §1 bis) — état
 
@@ -34,7 +35,7 @@ toute diffusion publique.
 | C10 groupes MLS uniquement | `pm_core::group` (OpenMLS), aucune clé de groupe distribuée | tests de groupe de la tâche 18 |
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
-| D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règles semgrep `android.yml`, `ios.yml` (aucun réseau depuis Kotlin/Swift) ; test dédié : Phase 6 |
+| D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règles semgrep `android.yml`, `ios.yml` (aucun réseau depuis Kotlin/Swift) ; `only_the_network_and_camera_permissions_are_requested` (aucune permission d'installation de paquets) ; le journal de transparence n'est lu par aucune application (tâche 24) |
 | D14 clés de release hors ligne, journal | `pm-release` : clé générée hors ligne, journal signé et chaîné ; builds reproductibles (tâche 23) | `release/tests/{log,cli}.rs` (falsification, réécriture, version absente, artefact piégé) ; job CI `reproducible` ; fuzzing `release_log` |
 | E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
 | E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker + service onion) | test e2e à deux relais (tâche 10) ; via Tor sur deux relais de déploiements différents (tâche 14) |

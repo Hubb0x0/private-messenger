@@ -8,6 +8,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "macOS requis" >&2; exit 1; }
 
+# Même version minimale pour Rust et pour le code C des dépendances (SQLCipher, OpenSSL, zstd, lzma) :
+# sans elle, `cc` compile pour la version du SDK et rustc lie pour iOS 10, d'où des symboles
+# introuvables (`___chkstk_darwin`). Valeurs = `deploymentTarget` de project.yml et Package.swift.
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export MACOSX_DEPLOYMENT_TARGET=14.0
+
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 cargo build -p pm-ffi --release --locked --target aarch64-apple-ios
 cargo build -p pm-ffi --release --locked --target aarch64-apple-ios-sim
