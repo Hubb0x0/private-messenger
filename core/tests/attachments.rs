@@ -97,7 +97,6 @@ fn outgoing<'a>(kind: AttachmentKind, mime: &'a str, data: &'a [u8]) -> Outgoing
         name: None,
         data,
         reply_to: None,
-        expire_secs: 0,
     }
 }
 

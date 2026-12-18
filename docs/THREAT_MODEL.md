@@ -62,7 +62,8 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 - **Capacités** : accès physique à l'appareil verrouillé ; extraction du stockage.
 - **Protections** : base SQLCipher dont la clé dépend d'une phrase de passe (Argon2id) **et** du keystore
   matériel (StrongBox / Secure Enclave) ; verrouillage de l'app, verrouillage automatique ; aucune sauvegarde
-  cloud ; messages éphémères ; expiration de l'identité côté relais.
+  cloud ; messages éphémères (effacés du coffre à l'échéance, pièces jointes comprises, avec
+  `secure_delete`) ; expiration de l'identité côté relais.
 - **Risques résiduels** : appareil déverrouillé saisi pendant l'usage ; phrase de passe faible (le keystore
   matériel limite les attaques hors ligne mais pas les attaques sur l'appareil lui-même si le keystore est
   contourné).
@@ -162,3 +163,17 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 
 Chaque protection ci-dessus est associée à une tâche de `CLAUDE.md` (section 8). L'état réel (implémentée,
 testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
+
+## Messages éphémères (tâche 16) — limites
+
+- Le réglage d'une conversation peut être changé par l'un ou l'autre contact (comme dans les messageries
+  courantes) : le changement est toujours affiché dans l'historique, ne vaut que pour les messages
+  suivants et n'est pas une commande à distance (il ne lit, n'envoie ni n'efface rien d'autre).
+- L'échéance d'un message est celle choisie par son expéditeur (portée par le message) : un client
+  modifié peut ignorer l'effacement ou garder une copie, comme un contact qui fait une capture d'écran
+  (hors périmètre). L'éphémère protège contre la saisie **ultérieure** d'un appareil honnête.
+- Effacement logique et `secure_delete` de SQLite : les pages libérées sont réécrites par des zéros, mais
+  la mémoire flash (nivellement d'usure) peut conserver d'anciennes copies **chiffrées** de pages ; elles
+  restent protégées par la clé du coffre.
+- L'instant de référence est l'horloge locale ; une horloge reculée retarde l'effacement (l'application
+  purge aussi à l'ouverture).

@@ -218,7 +218,8 @@ réponse (règle A3).
 **Aucune commande à distance** (règle A4) : hors des trois étapes ci-dessus, dans l'ordre et une seule
 fois, un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
 réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
-sécurité : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
+sécurité (le réglage éphémère est une préférence partagée de la conversation, §6, affichée dans
+l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
 d'identité diffère de celle du contact produit l'événement local `IdentityChanged` (alerte) et bloque
 l'envoi vers ce contact (§2).
 
@@ -286,8 +287,17 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
 - **Messages factices** (`kind = 7`) : indistinguables des vrais une fois chiffrés ; jetés à la réception.
 - **Indicateur de saisie** : n'existe pas.
 - **Accusés de réception** : désactivés par défaut.
-- **Éphémère** : `expire_s` est appliqué par chaque appareil participant à partir de la réception ;
-  suppression de la base et des fichiers locaux.
+- **Éphémère** (implémenté, tâche 16) : chaque conversation a une durée (0 = désactivé, sinon 300 s à
+  4 semaines), désactivée par défaut. `Messenger::set_ephemeral` envoie un message de type 6
+  (`expire_s = 0`) puis applique la durée localement ; à la réception, le contact l'applique à son tour
+  et l'événement apparaît dans l'historique. Tout message de contenu (texte, modification, en-tête et blocs
+  de pièce jointe) porte la durée de la conversation (`Messenger::compose`) ; `Messenger::send` refuse,
+  avant tout envoi, un contenu dont `expire_s` diffère du réglage (`InvalidParams`). Les messages de
+  contrôle (suppression, accusé, réglage, factice) ne sont pas concernés.
+  L'échéance d'un message est fixée par le message lui-même (`AppMessage::expires_at`) : `expire_s`
+  secondes après l'envoi chez l'expéditeur, après la réception chez le destinataire. Le coffre
+  (`Store::messages`) ne rend jamais un message échu, et `Store::purge_expired` l'efface avec sa pièce
+  jointe (`PRAGMA secure_delete = ON` : pages réécrites par des zéros).
 
 ## 7. Pièces jointes (implémenté, tâche 15 : `Messenger::send_attachment`, `pm_core::media`)
 
@@ -353,7 +363,7 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
 
 | Mécanisme | Où | Défaut |
 |---|---|---|
-| Messages éphémères | appareils | désactivé ; 5 min → 4 semaines |
+| Messages éphémères | appareils (§6, implémenté) | désactivé ; 5 min → 4 semaines |
 | Contacts inactifs | appareil | désactivé *(provisoire)* ; avertissement local avant suppression |
 | Identité | relais (files sans activité) | désactivable ; délai à fixer |
 | Blobs non récupérés | relais | 14 jours max |

@@ -142,8 +142,6 @@ pub struct OutgoingAttachment<'a> {
     pub data: &'a [u8],
     /// Message auquel la pièce jointe répond.
     pub reply_to: Option<MessageId>,
-    /// Expiration en secondes (0 = aucune), comme pour un message.
-    pub expire_secs: u32,
 }
 
 /// Nombre de dépôts d'une pièce jointe de `parts` messages (en-tête + blocs) : la puissance de deux
@@ -201,6 +199,8 @@ struct Contact {
     send: Option<SendQueue>,
     /// Pièces jointes en cours de réception, de la plus ancienne à la plus récente.
     incoming: Vec<Incoming>,
+    /// Durée des messages éphémères de la conversation (0 = désactivé).
+    ephemeral: u32,
 }
 
 /// Messagerie : session libsignal, contacts et leurs files.
@@ -290,6 +290,7 @@ impl Messenger {
                 recv,
                 send: None,
                 incoming: Vec::new(),
+                ephemeral: 0,
             },
         );
         Ok(invitation)
@@ -336,6 +337,7 @@ impl Messenger {
                         recv: recv.0,
                         send: Some(send),
                         incoming: Vec::new(),
+                        ephemeral: 0,
                     },
                 );
                 Ok(contact)
@@ -396,8 +398,59 @@ impl Messenger {
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
         }
+        // Un contenu porte toujours la durée de la conversation : un bogue de l'application ne doit pas
+        // rendre durable un message que les deux parties croient éphémère (ni l'inverse).
+        if message.is_content() && message.expire_secs() != c.ephemeral {
+            return Err(Error::InvalidParams);
+        }
         let plain = message.encode()?;
         self.send_plain(link, contact, &plain)
+    }
+
+    /// Durée des messages éphémères de la conversation (0 = désactivé).
+    pub fn ephemeral(&self, contact: &ContactId) -> Result<u32> {
+        Ok(self.contacts.get(contact).ok_or(Error::NotFound)?.ephemeral)
+    }
+
+    /// Règle la durée des messages éphémères de la conversation : 0, ou de
+    /// [`MIN_EXPIRY_SECS`](crate::message::MIN_EXPIRY_SECS) à
+    /// [`MAX_EXPIRY_SECS`](crate::message::MAX_EXPIRY_SECS). Le changement est envoyé au contact
+    /// (`Body::SetEphemeral`), puis appliqué localement. Valeur hors bornes : [`Error::InvalidParams`],
+    /// rien n'est envoyé. Renvoie le message envoyé, à conserver dans l'historique.
+    pub fn set_ephemeral(
+        &mut self,
+        link: &mut dyn RelayLink,
+        contact: &ContactId,
+        seconds: u32,
+    ) -> Result<AppMessage> {
+        let change = AppMessage::new(
+            MessageId::random()?,
+            None,
+            0,
+            Body::SetEphemeral { seconds },
+        )
+        .map_err(|_| Error::InvalidParams)?;
+        self.send(link, contact, &change)?;
+        self.contacts
+            .get_mut(contact)
+            .ok_or(Error::NotFound)?
+            .ephemeral = seconds;
+        Ok(change)
+    }
+
+    /// Compose un message de contenu qui porte la durée éphémère de la conversation.
+    pub fn compose(
+        &self,
+        contact: &ContactId,
+        body: Body,
+        reply_to: Option<MessageId>,
+    ) -> Result<AppMessage> {
+        AppMessage::new(
+            MessageId::random()?,
+            reply_to,
+            self.ephemeral(contact)?,
+            body,
+        )
     }
 
     /// Envoie une pièce jointe : métadonnées retirées (toute image JPEG ou PNG, quel que soit le genre
@@ -415,6 +468,7 @@ impl Messenger {
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
         }
+        let expire_secs = c.ephemeral;
         let clean = media::sanitize(out.data)?;
         let mime = match (out.kind, media::detect(&clean)) {
             (AttachmentKind::Image, MediaKind::Other) => return Err(Error::InvalidParams),
@@ -428,7 +482,7 @@ impl Messenger {
         let header = AppMessage::new(
             MessageId::random()?,
             out.reply_to,
-            out.expire_secs,
+            expire_secs,
             Body::Attachment(info),
         )?;
         // Tous les messages sont construits (et validés) avant le premier envoi.
@@ -437,7 +491,7 @@ impl Messenger {
             parts.push(AppMessage::new(
                 MessageId::random()?,
                 None,
-                out.expire_secs,
+                expire_secs,
                 Body::Chunk {
                     attachment: header.id(),
                     index: u16::try_from(index).map_err(|_| Error::InvalidParams)?,
@@ -667,6 +721,17 @@ impl Messenger {
             return Ok(match message.body() {
                 Body::Noise => None,
                 Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
+                // Étape de protocole prévue (PROTOCOL §6) : ne modifie que le réglage local de cette
+                // conversation, toujours visible par l'utilisateur dans l'historique.
+                Body::SetEphemeral { seconds } => {
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        c.ephemeral = *seconds;
+                    }
+                    Some(Event::Message {
+                        contact: id.clone(),
+                        message,
+                    })
+                }
                 _ => Some(Event::Message {
                     contact: id.clone(),
                     message,
@@ -869,6 +934,7 @@ mod tests {
                     key: QueueKey::random().unwrap(),
                 }),
                 incoming: Vec::new(),
+                ephemeral: 0,
             },
         );
         (alice, b, bob, a)

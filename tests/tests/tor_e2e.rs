@@ -240,7 +240,6 @@ fn full_conversation_through_tor_on_two_onion_relays() {
         name: Some("photo.jpg"),
         data: photo,
         reply_to: None,
-        expire_secs: 0,
     };
     let id = alice
         .messenger

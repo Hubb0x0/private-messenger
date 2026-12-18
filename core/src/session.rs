@@ -36,7 +36,8 @@ pub const MAX_PLAINTEXT_LEN: usize = 12 * 1024;
 
 const WIRE_PREKEY: u8 = 1;
 const WIRE_SIGNAL: u8 = 2;
-const CONTACT_ID_LEN: usize = 16;
+/// Taille d'un [`ContactId`].
+pub const CONTACT_ID_LEN: usize = 16;
 /// Paramètres du numéro de sécurité : version et itérations de Signal. L'identifiant est une constante :
 /// sans identifiant global, le numéro ne dépend que des deux clés d'identité.
 const FINGERPRINT_VERSION: u32 = 2;
@@ -102,6 +103,16 @@ impl ContactId {
         let mut id = [0u8; CONTACT_ID_LEN];
         OsRng.try_fill_bytes(&mut id).map_err(|_| Error::Crypto)?;
         Ok(Self(id))
+    }
+
+    /// Octets de l'identifiant (pour le coffre local uniquement ; jamais transmis).
+    pub fn as_bytes(&self) -> &[u8; CONTACT_ID_LEN] {
+        &self.0
+    }
+
+    /// Reconstruit un identifiant lu dans le coffre local.
+    pub fn from_bytes(bytes: [u8; CONTACT_ID_LEN]) -> Self {
+        Self(bytes)
     }
 
     fn address(&self) -> Result<ProtocolAddress> {

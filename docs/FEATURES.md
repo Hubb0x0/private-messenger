@@ -55,6 +55,11 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `Store::open(dossier, phrase_de_passe, secret_appareil)` : ouvre le coffre ; erreur unique
   `WrongCredentials` si l'un des deux facteurs est faux.
 - `Store::identity()` : relit l'identité de l'utilisateur (type secret, octets jamais exposés).
+- Historique des conversations (schéma v2, tâche 16) : `Store::save_message(&StoredMessage)` (contact,
+  sens, instant, échéance, message, pièce jointe ≤ 1 Mio) ; `Store::messages(contact, maintenant)` (ordre
+  d'insertion, messages échus jamais rendus) ; `Store::purge_expired(maintenant)` (efface les messages
+  et pièces jointes échus) ; `Store::delete_conversation(contact)`. Effacement avec
+  `secure_delete = ON`. Un coffre de schéma v1 (prototype) est refusé (`Corrupted`).
 - Journalisation interne de SQLCipher désactivée (`cipher_log_level = NONE`).
 - `derive_storage_key` : dérivation Argon2id + HKDF de la clé de la base (deux facteurs).
 - `VaultParams::parse` / `to_bytes` : lecture et écriture strictes de l'en-tête du coffre.
@@ -90,7 +95,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `AppMessage::encode` : encodage en exactement 8 192 octets (padding nul), effacé de la mémoire après usage.
 - `AppMessage::decode` : décodage strict ; toute violation est refusée.
 - `MessageId::random()` : identifiant aléatoire de message.
-- Les pièces jointes (type 2) sont réservées et refusées jusqu'à la tâche 15.
+- `AppMessage::expires_at(instant)` : échéance d'effacement local d'un message éphémère ;
+  `AppMessage::is_content()` : vrai pour les messages gouvernés par le réglage éphémère.
 
 ### Files et chiffrement de file (`pm_core::queue`)
 - `seal_blob(clé, send_id, message)` / `open_blob` : chiffrement XChaCha20-Poly1305 avec padding vers un
@@ -163,6 +169,20 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   cohérente ; au plus `MAX_INCOMING_ATTACHMENTS` (2) inachevées par contact ;
   `Messenger::incoming_attachments()` (nombre en cours).
 - Non retiré : les métadonnées des autres formats (PDF, documents, audio) — l'interface devra le signaler.
+
+## Messages éphémères (tâche 16)
+
+- `Messenger::ephemeral(contact)` : durée de la conversation (0 = désactivé, valeur par défaut).
+- `Messenger::set_ephemeral(link, contact, secondes)` : 0 ou 5 min à 4 semaines ; envoie le réglage au
+  contact (message de type 6) et l'applique ; valeur hors bornes refusée sans envoi. Le message renvoyé
+  est à afficher dans l'historique.
+- Réception d'un réglage : appliqué à la conversation et rendu comme `Event::Message` (visible).
+- `Messenger::compose(contact, corps, réponse)` : message de contenu à la durée de la conversation ;
+  `Messenger::send` refuse un contenu d'une autre durée ; les pièces jointes prennent la durée de la
+  conversation (`OutgoingAttachment` n'a plus de champ d'expiration).
+- Effacement : `AppMessage::expires_at(instant)` (envoi ou réception), puis `Store::messages` /
+  `Store::purge_expired` (voir Coffre local). L'application appelle `purge_expired` à l'ouverture et
+  périodiquement (phase 5).
 
 ## Bruit de trafic (`pm_core::noise`, tâche 13)
 

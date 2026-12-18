@@ -498,7 +498,7 @@ aucune connexion hors Tor.
 # Phase 4 — Fonctionnalités de messagerie
 
 - [x] Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
-- [ ] Tâche 16 — Messages éphémères
+- [x] Tâche 16 — Messages éphémères
 - [ ] Tâche 17 — Expiration des contacts inactifs et de l'identité
 - [ ] Tâche 18 — Groupes OpenMLS
 
@@ -533,3 +533,30 @@ Revue (checklist §7) : aucune crypto ajoutée (blocs chiffrés par la session l
 validées (en-tête, blocs, images) ; aucun `unwrap` ; aucune nouvelle connexion ; nouvelle métadonnée
 (ordre de grandeur de la taille) justifiée dans THREAT_MODEL et atténuée ; aucun message réseau ne déclenche
 d'action (réassemblage local seulement) ; aucun destinataire caché ; aucun code dynamique.
+
+## Tâche 16 — Messages éphémères
+Statut : terminée
+Plan : réglage éphémère par conversation (`Messenger::ephemeral` / `set_ephemeral`, propagé au contact par
+le type 6) ; durée imposée aux contenus à l'envoi (`compose`, refus dans `send`, pièces jointes) ;
+échéance portée par le message (`AppMessage::expires_at`) ; historique chiffré dans le coffre (schéma v2 :
+`save_message`, `messages`, `purge_expired`, `delete_conversation`).
+Fichiers touchés : `core/src/{message,messenger,session,store}.rs`, `core/tests/{ephemeral,attachments}.rs`,
+`tests/tests/tor_e2e.rs`, docs.
+Risques sécurité : message cru éphémère mais conservé (durée non imposée, bogue d'interface) ; message
+échu encore affiché avant purge ; restes en clair dans le fichier de base ; réglage changé à distance
+utilisé comme commande ; données du coffre lues sans borne.
+Tests : `ephemeral.rs` (4 : réglage partagé et appliqué chez le contact, contenu d'une autre durée refusé
+sans envoi, pièces jointes à la durée de la conversation, valeurs hors bornes refusées sans envoi ;
+échéance portée par le message, saturée ; messages et pièce jointe échus jamais rendus puis effacés,
+effacement définitif après réouverture, autres conversations intactes, aucun contenu en clair dans
+`vault.db` ; historiques d'Alice et de Bob effacés à partir de l'envoi et de la réception).
+Démo : scénario `outgoing_and_incoming_ephemeral_history_disappears_on_both_devices` (deux appareils,
+coffres réels) ; e2e Tor mis à jour (pièce jointe sans durée explicite).
+Résultat boucle : build ✅ (0 warning) tests ✅ (tous verts, 0 ignoré) clippy ✅ fmt ✅ audit ✅ deny ✅
+semgrep ✅ fuzz n.a. (aucun nouveau parseur : l'historique relit le format `AppMessage` déjà fuzzé, avec
+bornes) revue ✅ démo ✅.
+Revue (checklist §7) : aucune crypto ajoutée (SQLCipher existant) ; données relues du coffre bornées
+(pièce jointe ≤ 1 Mio, message décodé strictement) ; aucun `unwrap` ; aucun secret journalisé ; aucune
+connexion ni métadonnée nouvelle (la durée voyage chiffrée dans le message de taille fixe) ; réglage reçu
+limité à la conversation et visible (DECISIONS) ; aucun destinataire caché ; aucun code dynamique.
+Limite : l'état du `Messenger` n'est pas encore persisté (tâche 19).

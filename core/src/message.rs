@@ -297,6 +297,22 @@ impl AppMessage {
         &self.body
     }
 
+    /// Échéance d'effacement local du message, décomptée à partir de `now` (instant d'envoi chez
+    /// l'expéditeur, de réception chez le destinataire) : `None` si le message n'expire pas.
+    /// Saturée à `u64::MAX`.
+    pub fn expires_at(&self, now: u64) -> Option<u64> {
+        (self.expire_secs != 0).then(|| now.saturating_add(u64::from(self.expire_secs)))
+    }
+
+    /// Vrai pour les messages qui portent un contenu de conversation (texte, modification, pièce
+    /// jointe et ses blocs) : ce sont eux que le réglage éphémère de la conversation gouverne.
+    pub fn is_content(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Text(_) | Body::Edit { .. } | Body::Attachment(_) | Body::Chunk { .. }
+        )
+    }
+
     /// Encode le message en exactement [`APP_MESSAGE_LEN`] octets (effacés à la destruction).
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut payload = Zeroizing::new(Vec::new());

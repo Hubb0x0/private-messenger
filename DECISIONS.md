@@ -412,3 +412,28 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
 - **Réception** : blocs dans l'ordre uniquement (une file est FIFO) ; toute incohérence abandonne la pièce
   jointe ; 2 inachevées au plus par contact (la plus ancienne cède) — un contact hostile ne peut gêner que
   ses propres envois. La mémoire n'est allouée qu'à l'arrivée des blocs.
+
+## 2026-12-18 — Tâche 16 : messages éphémères
+- **Réglage par conversation, partagé** : chaque contact peut le changer ; le changement est un message de
+  type 6 affiché dans l'historique (pas de « propriétaire » du réglage, comme dans Signal). Considéré comme
+  une étape de protocole prévue et non comme une commande à distance (règle A4) : il ne modifie que la
+  durée des **messages suivants** de cette conversation, n'envoie, n'efface ni ne révèle rien.
+- **Échéance portée par le message** (et non « le plus strict du message et du réglage local ») : la durée
+  est imposée à l'envoi (`Messenger::send` refuse un contenu dont la durée diffère du réglage), donc
+  message et réglage concordent chez un expéditeur honnête ; un expéditeur malhonnête peut de toute façon
+  conserver ses propres messages. Le destinataire décompte à partir de la réception (les horloges ne sont
+  pas comparées : l'instant d'envoi n'est pas transmis, pour ne pas ajouter de métadonnée). Une première
+  version du test (règle 6) attendait le minimum des deux durées ; elle a été remplacée avant toute
+  implémentation car elle aurait fait dépendre l'effacement d'un réglage local que l'expéditeur ne voit pas.
+- **Imposition à l'envoi** : un bogue d'interface ne doit pas rendre durable un message que les deux
+  parties croient éphémère ; `InvalidParams` avant tout dépôt. `OutgoingAttachment` perd son champ
+  `expire_secs` (les pièces jointes prennent la durée de la conversation).
+- **Historique dans le coffre** (schéma v2, table `messages`) : message encodé (8 192 o, format strict déjà
+  fuzzé) et pièce jointe éventuelle (≤ 1 Mio, vérifié à l'écriture et à la lecture) ; un message échu
+  n'est jamais rendu même avant purge ; purge par `DELETE` avec `secure_delete = ON` (déjà actif). Instants
+  stockés en entier signé, saturés à `i64::MAX`.
+- **Pas de migration du schéma v1** : prototype jamais diffusé, la v1 ne contenait que l'identité ; un coffre
+  v1 est refusé (`Corrupted`). Toute migration future sera écrite et testée avant la première diffusion.
+- **Limite connue** : l'état du `Messenger` (contacts, réglages) n'est pas encore persisté dans le coffre ;
+  ce sera fait avec les liaisons (tâche 19), réglage éphémère compris.
+- Aucune nouvelle dépendance.

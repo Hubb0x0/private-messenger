@@ -27,6 +27,11 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::keys::{KdfParams, SALT_LEN, derive_storage_key};
+use crate::message::AppMessage;
+use crate::session::{CONTACT_ID_LEN, ContactId};
+
+// Le schéma fixe la taille des identifiants stockés.
+const _: () = assert!(CONTACT_ID_LEN == 16);
 use crate::secrets::{DeviceSecret, Identity, Passphrase, StorageKey};
 
 /// Nom du fichier d'en-tête du coffre.
@@ -37,7 +42,7 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const PRAGMA_KEY_CAPACITY: usize = 96;
 
 /// En-tête du coffre : paramètres de dérivation et sel.
@@ -89,6 +94,27 @@ impl VaultParams {
         })
     }
 }
+
+/// Message de l'historique local d'une conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMessage {
+    /// Contact de la conversation.
+    pub contact: ContactId,
+    /// Vrai si le message a été envoyé par l'utilisateur.
+    pub outgoing: bool,
+    /// Instant local (secondes Unix) de l'envoi ou de la réception.
+    pub at: u64,
+    /// Échéance d'effacement (voir [`AppMessage::expires_at`]) ; `None` pour un message durable.
+    pub expires_at: Option<u64>,
+    /// Message.
+    pub message: AppMessage,
+    /// Contenu d'une pièce jointe reçue ou envoyée.
+    pub attachment: Option<Vec<u8>>,
+}
+
+/// Taille maximale d'une pièce jointe conservée (garde-fou de lecture).
+const MAX_STORED_ATTACHMENT: usize = 1 << 20;
+const _: () = assert!(crate::message::MAX_ATTACHMENT_LEN == 1 << 20);
 
 /// Coffre local ouvert.
 pub struct Store {
@@ -169,6 +195,89 @@ impl Store {
         Identity::from_serialized(&blob)
     }
 
+    /// Ajoute un message à l'historique (ordre d'insertion conservé).
+    pub fn save_message(&self, m: &StoredMessage) -> Result<()> {
+        if m.attachment
+            .as_ref()
+            .is_some_and(|a| a.len() > MAX_STORED_ATTACHMENT)
+        {
+            return Err(Error::InvalidParams);
+        }
+        let body = m.message.encode()?;
+        self.conn.execute(
+            "INSERT INTO messages (contact, id, outgoing, at, expires_at, body, attachment)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                &m.contact.as_bytes()[..],
+                &m.message.id().as_bytes()[..],
+                m.outgoing,
+                to_sql_time(m.at),
+                m.expires_at.map(to_sql_time),
+                &body[..],
+                m.attachment.as_deref(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Historique d'une conversation, dans l'ordre d'insertion. Un message échu à `now` n'est jamais
+    /// rendu, même s'il n'a pas encore été purgé.
+    pub fn messages(&self, contact: &ContactId, now: u64) -> Result<Vec<StoredMessage>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT outgoing, at, expires_at, body, attachment FROM messages
+             WHERE contact = ?1 AND (expires_at IS NULL OR expires_at > ?2)
+             ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![&contact.as_bytes()[..], to_sql_time(now)],
+            |r| {
+                Ok((
+                    r.get::<_, bool>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    Zeroizing::new(r.get::<_, Vec<u8>>(3)?),
+                    r.get::<_, Option<Vec<u8>>>(4)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (outgoing, at, expires_at, body, attachment) = row?;
+            if attachment
+                .as_ref()
+                .is_some_and(|a| a.len() > MAX_STORED_ATTACHMENT)
+            {
+                return Err(Error::Corrupted);
+            }
+            out.push(StoredMessage {
+                contact: contact.clone(),
+                outgoing,
+                at: from_sql_time(at)?,
+                expires_at: expires_at.map(from_sql_time).transpose()?,
+                message: AppMessage::decode(&body).map_err(|_| Error::Corrupted)?,
+                attachment,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Efface définitivement (`secure_delete`) les messages et pièces jointes échus à `now`. Renvoie le
+    /// nombre de messages effacés.
+    pub fn purge_expired(&self, now: u64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+            [to_sql_time(now)],
+        )?)
+    }
+
+    /// Efface tout l'historique d'une conversation. Renvoie le nombre de messages effacés.
+    pub fn delete_conversation(&self, contact: &ContactId) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM messages WHERE contact = ?1",
+            [&contact.as_bytes()[..]],
+        )?)
+    }
+
     fn init_schema(&self) -> Result<()> {
         self.conn.execute_batch(
             "BEGIN;
@@ -176,7 +285,19 @@ impl Store {
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  key_pair BLOB NOT NULL
              );
-             PRAGMA user_version = 1;
+             CREATE TABLE messages (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 contact BLOB NOT NULL CHECK (length(contact) = 16),
+                 id BLOB NOT NULL CHECK (length(id) = 16),
+                 outgoing INTEGER NOT NULL,
+                 at INTEGER NOT NULL,
+                 expires_at INTEGER,
+                 body BLOB NOT NULL,
+                 attachment BLOB
+             );
+             CREATE INDEX messages_contact ON messages (contact, seq);
+             CREATE INDEX messages_expiry ON messages (expires_at) WHERE expires_at IS NOT NULL;
+             PRAGMA user_version = 2;
              COMMIT;",
         )?;
         Ok(())
@@ -223,6 +344,15 @@ fn open_encrypted(path: &Path, key: &StorageKey) -> Result<Connection> {
         }
         Err(_) => Err(Error::Storage),
     }
+}
+
+/// Instants stockés en entier signé SQLite : saturés à `i64::MAX` (au-delà de toute échéance réelle).
+fn to_sql_time(t: u64) -> i64 {
+    i64::try_from(t).unwrap_or(i64::MAX)
+}
+
+fn from_sql_time(t: i64) -> Result<u64> {
+    u64::try_from(t).map_err(|_| Error::Corrupted)
 }
 
 fn push_hex(s: &mut String, b: u8) {
