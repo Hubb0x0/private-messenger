@@ -438,7 +438,8 @@ transmis) démo ✅ : job CI `tor`, réseau Tor réel — amorçage d'Arti 17,1 
 conversation complète (invitation, connexion, messages dans les deux sens) : 2 tests verts en 72 s.
 
 ## Tâche 12 — Relais accessible en service onion
-Statut : terminée sous réserve du job CI `tor` (déploiement Docker réel + réseau Tor réel) — voir plus bas
+Statut : terminée (job CI `tor` vert : déploiement Docker vérifié, test Tor réel à travers lui, déploiement
+fautif refusé — run 50235575603)
 Plan : déploiement `relay/compose.yml` : `pm-relay` sur un réseau Docker interne (aucun port publié, aucune
 route vers Internet), conteneur `tor` (`relay/tor/`, Debian trixie épinglée, paquet `tor`) qui le publie en
 service onion v3 ; script de vérification du déploiement ; job CI qui déploie, vérifie, puis lance le test
@@ -476,7 +477,8 @@ aucune nouvelle métadonnée (le bruit en retire) ; aucun journal ; aucun code d
 qu'aux vrais contacts (aucun destinataire caché).
 
 ## Tâche 14 — Test e2e complet via Tor
-Statut : terminée sous réserve du job CI `tor` (réseau Tor réel)
+Statut : terminée (job CI `tor` vert, run 50238222060 : scénario complet via Tor en 258 s, amorçage d'Arti
+et première requête en 22 s)
 Plan : `tests/tests/tor_e2e.rs` (fonctionnalité `tor-network-tests` de `pm-e2e`) ; job CI `tor` étendu
 d'un second relais (binaire seul + démon `tor`) ; Alice sur le relais A (Docker), Bob sur le relais B.
 Fichiers touchés : `tests/{Cargo.toml,tests/tor_e2e.rs}`, `.github/workflows/ci.yml`, docs.
@@ -489,6 +491,7 @@ messages arrivent, dans l'ordre), suppression de contact (écriture refusée ens
 Échec CI n° 1 : le coffre était créé dans un sous-dossier inexistant (`Store::create` attend un dossier
 existant) ; corrigé, et la mise en place du test vérifiée en local jusqu'à l'étape réseau.
 Résultat boucle (local) : build ✅ (0 warning) tests ✅ (138, 0 ignoré) clippy ✅ (y compris
-`--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo : job CI `tor`.
+`--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ : job CI `tor`.
 Revue (checklist §7) : aucun code de production modifié ; aucun secret affiché (seules des durées) ;
 aucune connexion hors Tor.
+

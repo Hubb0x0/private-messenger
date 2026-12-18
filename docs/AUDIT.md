@@ -13,7 +13,7 @@ toute diffusion publique.
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
 | Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9) |
-| Tor, padding, bruit de trafic | non implémenté (Phase 3) |
+| Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut |
 | Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; keystore matériel réel : Phase 5 |
 | Builds reproductibles, mises à jour signées | non implémenté (Phase 6) |
 | Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) |
@@ -37,7 +37,7 @@ toute diffusion publique.
 | D13 pas de canal de mise à jour propre | aucun code de mise à jour dans l'application | à vérifier par test en Phase 5/6 |
 | D14 clés de release hors ligne, journal | à faire | tâches 23–24 |
 | E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
-| E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker) | test e2e à deux relais (tâche 10) |
+| E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker + service onion) | test e2e à deux relais (tâche 10) ; via Tor sur deux relais de déploiements différents (tâche 14) |
 | F17 correctif de sécurité de l'OS | à faire | Phase 5 (Android) |
 | F18 aucun identifiant d'appareil au relais | commandes limitées à des identifiants de file et clés jetables | `relay_never_receives_a_device_identifier` |
 | F19 README honnête | section protège / ne protège pas | `tests/tests/readme.rs` |
@@ -170,3 +170,33 @@ sans plantage.
 8. **Homme du milieu à l'ajout de contact** : quiconque intercepte l'invitation peut l'utiliser en premier ;
    seule la comparaison des numéros de sécurité le détecte. L'interface (Phase 5) devra inciter fortement à
    la vérification, et le QR en personne reste le mode recommandé.
+
+## Revue de phase 3 — Transport anonyme (2026-12-18)
+
+**Livré** : transport `pm-transport` (client Arti embarqué, uniquement des adresses `.onion`, un circuit
+isolé par connexion, une connexion par file, aucun journal) ; relais déployable en service onion
+(`relay/compose.yml` : relais sans port publié sur un réseau interne, conteneur Tor durci) avec script de
+vérification du déploiement ; uniformité des blocs vérifiée au niveau des octets du flux ; bruit de trafic
+(messages factices chiffrés, délais de Poisson, trois niveaux, désactivé par défaut) ; test de bout en bout
+complet sur le **vrai réseau Tor** en CI, à travers deux relais onion de déploiements différents.
+
+**Défaut trouvé grâce au test réel** : la session de blocs ne vidait pas le flux (`flush`) ; en TCP cela
+passait, avec Arti la dernière cellule partielle restait en attente et toute requête expirait. Corrigé,
+avec un test de régression sur un flux tamponné.
+
+**Risques restants / points d'attention**
+1. **TLS du lien vers le garde Tor non post-quantique** (fournisseur `ring`, dérogation `#[allow(deprecated)]`
+   limitée à une ligne, décision du propriétaire) ; à réexaminer en Phase 5 (`aws-lc-rs`). Les circuits Tor
+   eux-mêmes ne sont pas post-quantiques ; les messages le sont (PQXDH).
+2. **Hébergement du service onion par Tor C** (Debian) : un démon et une image de plus, mis à jour par
+   reconstruction de l'image ; Arti à réévaluer pour l'hébergement.
+3. **Bruit désactivé par défaut** : sans lui, un relais commun aux deux interlocuteurs peut relier dépôt et
+   relève par leurs instants ; avec lui, le volume total par file reste visible (PROTOCOL §5.1, §12 q. 5).
+4. **Empreinte de trafic** : un observateur réseau voit l'usage de Tor ; les ponts (bridges, transports
+   enfichables) ne sont pas encore proposés.
+5. **Clé du service onion** : sa copie permet d'usurper l'adresse d'un relais (au pire un relais
+   malveillant, cas A1 déjà couvert) ; sa perte oblige à réinviter les contacts.
+6. **Dépendances** : Arti ajoute environ 350 crates ; exceptions d'advisories analysées dans
+   `DECISIONS.md` / `deny.toml`, à revoir à chaque mise à jour.
+7. **Restent de la phase 2** : persistance des sessions et contacts (points 2, 3, 7), reprise d'une
+   poignée de main interrompue (point 4), déni de service par calcul (point 5).
