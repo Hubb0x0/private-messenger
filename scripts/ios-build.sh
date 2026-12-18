@@ -17,6 +17,7 @@ gen=target/swift-bindings
 rm -rf "$gen"
 cargo run -q -p pm-ffi-bindgen -- generate --library target/debug/libpm_ffi.dylib \
     --language swift --no-format --out-dir "$gen"
+mkdir -p ios/Sources/pm_ffiFFI/include  # dossier vide, absent du dépôt (en-tête généré)
 cp "$gen/pm_ffi.swift" ios/Sources/PmFFI/pm_ffi.swift
 cp "$gen/pm_ffiFFI.h" ios/Sources/pm_ffiFFI/include/pm_ffiFFI.h
 

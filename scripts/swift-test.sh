@@ -14,6 +14,7 @@ ext=so
 [ "$(uname)" = Darwin ] && ext=dylib
 cargo run -q -p pm-ffi-bindgen -- generate --library "$lib/libpm_ffi.$ext" \
     --language swift --no-format --out-dir "$gen"
+mkdir -p ios/Sources/pm_ffiFFI/include  # dossier vide, absent du dépôt (en-tête généré)
 cp "$gen/pm_ffi.swift" ios/Sources/PmFFI/pm_ffi.swift
 cp "$gen/pm_ffiFFI.h" ios/Sources/pm_ffiFFI/include/pm_ffiFFI.h
 
