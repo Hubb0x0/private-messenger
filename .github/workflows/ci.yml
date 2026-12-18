@@ -16,11 +16,17 @@ jobs:
   rust:
     name: fmt, clippy, build, test
     runs-on: ubuntu-24.04
+    env:
+      # Deux jeux de fonctionnalités (workspace, puis pm-ffi seul) : informations de débogage réduites
+      # pour tenir dans le disque du runner (épuisé à la tâche 19).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       # Actions figées par empreinte SHA (protection de la chaîne d'approvisionnement).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Libérer de l'espace disque (SDK préinstallés inutiles ici)
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
       - name: Toolchain (version figée par rust-toolchain.toml)
         run: rustup toolchain install
       - name: protoc (requis par le build de libsignal)
