@@ -136,7 +136,7 @@ jobs:
       - name: Libérer de l'espace disque (le SDK Android préinstallé est conservé)
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
       - name: Toolchain (version figée par rust-toolchain.toml) et cible Android
-        run: (cd a && rustup toolchain install) && rustup target add aarch64-linux-android
+        run: cd a && rustup toolchain install && rustup target add aarch64-linux-android
       - name: protoc (requis par le build de libsignal)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
