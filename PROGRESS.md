@@ -841,3 +841,66 @@ GHSA-xxph-c9ww-hj94, tirée par une dépendance transitive) corrigée par contra
 0 restante. 96 alertes sur les seuls outils de build (netty, bouncycastle, protobuf…), non livrées.
 Contre-épreuve : l'ancien arbre fait échouer le script. Build Android complet (tests, lint) ✅.
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅.
+
+## Tâche 21/22 bis — Réveils groupés (notifications, option c)
+Statut : terminée (job iOS macOS à lancer : tâche 22)
+Décision du propriétaire (règle 10) : option (c), une seule file de réveil par appareil, **désactivée
+par défaut** ; par défaut Android garde la connexion persistante et iOS n'a pas de notification
+application fermée.
+Plan :
+- Protocole (`pm-proto`) : commandes `WREG` (enregistrement signé par une clé propre au réveil, preuve
+  de travail), `WAKE` (non signée, preuve de travail, sans contenu), `WTOUCH`, `WDEL` ; cible de push
+  (UnifiedPush : URL https ; APNs : jeton) ; classes de réveils factices (aucun, faible, fort).
+- Relais de réveil (`wake/`, binaire `pm-wake`, distinct de `pm-relay` qui refuse ces commandes et ne
+  fait aucune connexion sortante) : délai aléatoire avant chaque push, regroupement des réveils proches,
+  plafond horaire, réveils factices tirés au hasard, expiration des inscriptions, aucune journalisation ;
+  push sans information (UnifiedPush : corps RFC 8291 chiffrant un octet constant, exigence de la
+  spécification, voir DECISIONS ; APNs : `{"aps":{"content-available":1}}` seul).
+- Cœur : inscription via Tor, refus si le relais de réveil est l'un de nos relais de messages ;
+  adresse de réveil partagée avec les contacts par message chiffré (`Body::WakeAddress`, `WakeClear`) ;
+  après chaque dépôt chez un contact, `WAKE` best effort ; réception d'un réveil = relève normale
+  (`poll`), rien d'autre ; rotation de l'adresse.
+- FFI, Android (UnifiedPush sans bibliothèque tierce si possible), iOS (APNs) ; écran d'activation qui
+  explique ce que le réveil révèle et ne révèle pas.
+Fichiers touchés : `proto/src/{lib,wake}.rs`, `relay/src/state.rs`, `wake/**` (nouveau),
+`transport/src/lib.rs`, `core/src/{messenger,message,wake}.rs`, `ffi/**`, `android/**`, `ios/**`,
+`tests/**`, docs, DECISIONS.
+Risques sécurité : fuite vers le service de push (horaires de réveil : documentée, masquée par délai,
+regroupement et réveils factices) ; relais de réveil et relais de messages complices (corrélation
+temporelle dépôt → réveil : relais distincts, délai, documenté) ; ancien contact qui réveille en boucle
+(preuve de travail, plafond horaire, rotation) ; réveil qui déclencherait une action (A4) ; cible de
+push ou identifiant de réveil dans les logs (règle 5) ; parseurs nouveaux (fuzz).
+Tests prévus : décodage strict des nouvelles commandes ; relais de messages qui refuse les commandes
+de réveil et inversement ; délai, regroupement, plafond, réveils factices, expiration, existence non
+révélée ; requête push sans contenu (octet constant chiffré / JSON fixe) contre un vrai serveur HTTP local ; cœur :
+réveil = exactement la même trace de commandes qu'une relève, adresse partagée et oubliée, refus du
+relais de messages comme relais de réveil ; bout en bout : 2 clients, relais, relais de réveil, puits
+de push local ; Kotlin : le récepteur ne lit pas la charge utile.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ revue ✅ démo ✅
+Notes :
+- Tests : 257 Rust (`cargo test --all`) dont proto (14, décodage strict, graines de fuzz valides), relais
+  de messages qui refuse les réveils, `pm-wake` (état 13, serveur TCP, push WebPush/APNs contre un vrai
+  serveur HTTP local, configuration), cœur (12 : réveil = même trace qu'une relève, désactivé par défaut,
+  refus du relais de messages, rotation, perte, prolongation quotidienne, clés neuves), liaison FFI,
+  bout en bout `tests/tests/wake_e2e.rs` (2 coffres réels, 2 relais, vrai `pm-wake`, puits de push) ;
+  Android 25 (Robolectric : désactivé par défaut, activation par l'écran, réveil = `handleWake` seul quel
+  que soit le corps, jeton forgé ignoré, coffre fermé ignoré, désactivation par l'utilisateur, le
+  distributeur ou le mode arrière-plan ; analyse stricte des intentions) ; Swift 12 sur Linux (3 de
+  réveil). Vues SwiftUI et délégué APNs : compilés seulement par le job macOS (tâche 22).
+- Corrections de tests justifiées dans DECISIONS (règle 6) : clair constant de `ece` (refus du clair
+  vide) ; version d'instantané « inconnue » devenue valide.
+- Fuzz (331 s chacun, aucun plantage) : `wake_state` 92 602 exécutions (chemin de clé P-256 valide
+  ajouté), `blocks` 2 063 768 (nouvelle graine d'inscription UnifiedPush), `app_message` 4 863 792
+  (types 13 et 14), `snapshot` 22 492 692 (version 2).
+- Revue (checklist §7) : aucune crypto maison (`ece`, `p256`, rustls) ; entrées réseau bornées (cible
+  ≤ 1000 o, jeton 16–128 o, décodage strict, point P-256 validé) ; aucun `unwrap` sur donnée externe ;
+  clé APNs et cibles jamais dans un `Debug` ni un log (aucune journalisation) ; comparaisons de jeton
+  en temps constant (Android) ; le relais de messages ne fait toujours aucune connexion sortante ; seul
+  `pm-wake` contacte les services de push (HTTPS direct, justifié dans THREAT_MODEL) ; nouvelles
+  métadonnées (instants de réveil) documentées et désactivées par défaut ; un réveil ne déclenche
+  qu'une relève (A4, testé à chaque niveau) ; aucun destinataire caché (l'adresse de réveil ne va
+  qu'aux contacts dont la clé est validée).
+- Avertissement lint Android `ExportedReceiver` conservé et justifié (DECISIONS).
+- Limites ouvertes (AUDIT) : messages de groupe sans réveil ; iOS : réveil sans effet téléphone
+  verrouillé tant que la protection de données « complète » est gardée (décision du propriétaire).
+

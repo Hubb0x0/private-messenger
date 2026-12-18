@@ -21,6 +21,11 @@ pm-release-log v1 <n°> <version> <sha256 du SHA256SUMS> <sha256 de la ligne pr�
 
 ## Publier (propriétaire, machine hors ligne)
 
+0. **Obligatoire avant chaque release : job CI iOS** (macOS, manuel car facturé) sur le commit à
+   étiqueter : `gh workflow run ci.yml --ref <branche>` (ou « Run workflow » dans l'onglet Actions), puis
+   vérifier que le job « App iOS (xcframework, simulateur) » est vert (xcframework, tests du paquet
+   Swift sur simulateur, compilation de l'application). Pas de release si ce job n'a pas réussi sur ce
+   commit précis. Les autres jobs (Rust, Android, Tor réel, semgrep, OSV) doivent aussi être verts.
 1. Une fois : `pm-release keygen release.key transparency/release-key.pub` sur une machine hors ligne
    (fichier secret en `0600`, jamais copié ailleurs que sur un support hors ligne de secours) ; la clé
    publique est versionnée.

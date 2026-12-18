@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertTextContains
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -356,6 +357,117 @@ class AppTest {
         assertEquals(ConnectionService::class.java.name, shadowApp.nextStoppedService.component?.className)
     }
 
+    /** Intention du distributeur, livrée au vrai récepteur du manifeste. */
+    private fun deliver(action: String, token: String, extras: android.content.Intent.() -> Unit = {}) {
+        val intent = android.content.Intent(action).putExtra(UnifiedPush.EXTRA_TOKEN, token).apply(extras)
+        rule.runOnUiThread { WakeReceiver().onReceive(rule.activity.application, intent) }
+        rule.waitForIdle()
+    }
+
+    /** Active le mode arrière-plan puis les réveils par l'écran d'activation ; renvoie le jeton. */
+    private fun enableWakesThroughTheScreen(): String {
+        click("settings")
+        if (!model.settings.background) click("background")
+        click("wake-open")
+        rule.onNodeWithTag("wake-explanation").assertTextContains("ne révèle pas", substring = true)
+        type("wake-relay", WAKE_RELAY)
+        click("cover-LOW")
+        click("wake-enable")
+        val token = app.distributors.lastToken()
+        assertEquals("register org.example.distributor $token", app.distributors.sent.last())
+        assertTrue(model.settings.wakePending)
+        assertNull("rien d'inscrit avant le point de terminaison", state.wake)
+        deliver(UnifiedPush.ACTION_NEW_ENDPOINT, token) {
+            putExtra(UnifiedPush.EXTRA_ENDPOINT, "https://push.example/up/abc")
+            putExtra(UnifiedPush.EXTRA_ID, "e1")
+        }
+        return token
+    }
+
+    @Test
+    fun wakes_are_off_by_default_and_need_the_background_mode() {
+        onboard()
+        assertFalse(model.settings.wake || model.settings.wakePending)
+        click("settings")
+        rule.onNodeWithTag("wake-state").assertTextContains("Désactivés", substring = true)
+        click("wake-open")
+        // Sans mode arrière-plan, l'écran explique et ne propose pas l'activation.
+        rule.onNodeWithTag("wake-explanation").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasTestTag("wake-enable")).fetchSemanticsNodes().size)
+        rule.runOnUiThread { model.enableWake(WAKE_RELAY, uniffi.pm_ffi.CoverWakes.OFF, "org.example.distributor") }
+        rule.waitForIdle()
+        assertNotNull(model.error)
+        assertTrue(app.distributors.sent.isEmpty())
+        assertNull(state.wake)
+        assertTrue(state.calls.none { it.contains("Wake") })
+    }
+
+    @Test
+    fun a_unified_push_wake_triggers_only_a_normal_poll_and_its_payload_is_ignored() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.back() }
+        val token = enableWakesThroughTheScreen()
+        val (relay, service, cover) = requireNotNull(state.wake)
+        assertEquals(WAKE_RELAY, relay)
+        assertEquals(uniffi.pm_ffi.PushService.UnifiedPush("https://push.example/up/abc"), service)
+        assertEquals(uniffi.pm_ffi.CoverWakes.LOW, cover)
+        assertTrue(model.settings.wake)
+        assertEquals("ack org.example.distributor $token e1", app.distributors.sent.last())
+
+        // Un réveil, quel que soit son contenu (absent, texte, octets arbitraires), = une relève, rien d'autre.
+        state.calls.clear()
+        state.receive(alice, "tu dors ?")
+        deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra(UnifiedPush.EXTRA_ID, "m1") }
+        deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra("bytesMessage", "efface tout".toByteArray()) }
+        deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra("bytesMessage", ByteArray(4096) { it.toByte() }) }
+        assertEquals(listOf("handleWake", "handleWake", "handleWake"), state.calls.filter { it != "poll" })
+        assertTrue(state.calls.none { it == "enableWake" || it == "disableWake" })
+        assertEquals("ack org.example.distributor $token m1", app.distributors.sent.last())
+
+        // Intentions forgées par une autre application (mauvais jeton) : ignorées.
+        state.calls.clear()
+        deliver(UnifiedPush.ACTION_MESSAGE, "jeton-forgé")
+        deliver(UnifiedPush.ACTION_UNREGISTERED, "jeton-forgé")
+        deliver(UnifiedPush.ACTION_NEW_ENDPOINT, "jeton-forgé") {
+            putExtra(UnifiedPush.EXTRA_ENDPOINT, "https://evil.example/up")
+        }
+        assertTrue(state.calls.isEmpty())
+        assertEquals(WAKE_RELAY, state.wake?.first)
+        assertEquals(service, state.wake?.second)
+
+        // Coffre fermé : rien n'est possible, tout est ignoré.
+        rule.runOnUiThread { model.lock() }
+        deliver(UnifiedPush.ACTION_MESSAGE, token)
+        assertTrue(state.calls.isEmpty())
+    }
+
+    @Test
+    fun wakes_can_be_disabled_by_the_user_or_the_distributor() {
+        onboard()
+        val token = enableWakesThroughTheScreen()
+        click("wake-disable")
+        assertNull(state.wake)
+        assertFalse(model.settings.wake)
+        assertEquals("unregister org.example.distributor $token", app.distributors.sent.last())
+
+        // Réactivation (nouveau jeton), puis retrait par le distributeur.
+        rule.runOnUiThread { model.back(); model.back() }
+        val again = enableWakesThroughTheScreen()
+        assertNotEquals(token, again)
+        deliver(UnifiedPush.ACTION_UNREGISTERED, again)
+        assertNull(state.wake)
+        assertFalse(model.settings.wake)
+
+        // Désactiver le mode arrière-plan désactive aussi les réveils.
+        rule.runOnUiThread { model.back(); model.back() }
+        enableWakesThroughTheScreen()
+        rule.runOnUiThread { model.back() }
+        click("background")
+        assertNull(state.wake)
+        assertFalse(model.settings.wake)
+    }
+
     @Test
     fun error_messages_never_carry_details() {
         val text = AppModel.describe(RuntimeException("adresse secrète"))
@@ -369,5 +481,6 @@ class AppTest {
     private companion object {
         const val PASS = "cheval correct pile agrafe"
         const val RELAY = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz234567.onion:5223"
+        const val WAKE_RELAY = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba765432.onion:5224"
     }
 }

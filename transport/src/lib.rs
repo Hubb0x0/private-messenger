@@ -49,10 +49,11 @@ impl std::fmt::Debug for IsolationKey {
 }
 
 impl IsolationKey {
-    /// Clé d'une commande : identifiant de la file visée, ou clé aléatoire jetable pour `NEW`.
+    /// Clé d'une commande : identifiant de la file (ou de la file de réveil) visée, ou clé aléatoire
+    /// jetable pour `NEW` et l'inscription d'un réveil.
     pub fn for_command(command: &Command) -> pm_core::Result<(Self, bool)> {
         let id = match command {
-            Command::New { .. } => {
+            Command::New { .. } | Command::WakeRegister { .. } => {
                 let mut k = [0u8; 32];
                 OsRng.try_fill_bytes(&mut k).map_err(|_| Error::Crypto)?;
                 return Ok((Self(k), false));
@@ -62,6 +63,9 @@ impl IsolationKey {
             | Command::Recv { recv_id }
             | Command::Ack { recv_id, .. }
             | Command::Del { recv_id } => *recv_id.as_bytes(),
+            Command::Wake { wake_id }
+            | Command::WakeTouch { wake_id }
+            | Command::WakeDel { wake_id } => *wake_id.as_bytes(),
         };
         Ok((Self(id), true))
     }

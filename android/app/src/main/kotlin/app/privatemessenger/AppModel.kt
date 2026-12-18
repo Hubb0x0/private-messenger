@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -19,9 +20,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.MessengerEvent
 import uniffi.pm_ffi.MessengerException
+import uniffi.pm_ffi.PushService
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.SafetyNumberView
 
@@ -50,6 +53,9 @@ sealed interface Screen {
 
     /** Réglages. */
     data object Settings : Screen
+
+    /** Réveils UnifiedPush : explication et activation (tâches 21/22 bis). */
+    data object Wake : Screen
 }
 
 /** Réglages de l'application, conservés chiffrés dans le coffre. */
@@ -60,6 +66,15 @@ data class Settings(
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
     val background: Boolean = false,
+    /** Réveils actifs (inscription auprès d'un relais de réveil, désactivés par défaut). */
+    val wake: Boolean = false,
+    /** Inscription demandée au distributeur, point de terminaison pas encore reçu. */
+    val wakePending: Boolean = false,
+    val wakeRelay: String = "",
+    val wakeCover: CoverWakes = CoverWakes.OFF,
+    val wakeDistributor: String = "",
+    /** Jeton d'inscription UnifiedPush (seule authentification des intentions du distributeur). */
+    val wakeToken: String = "",
 ) {
     companion object {
         /** Délai de verrouillage par défaut après passage en arrière-plan. */
@@ -71,6 +86,8 @@ data class Settings(
 data class Timing(
     val pollMs: Long = 10_000,
     val backgroundPollMs: Long = 30_000,
+    /** Relève de secours en arrière-plan quand les réveils sont actifs (messages de groupe, réveil perdu). */
+    val wakeBackgroundPollMs: Long = 900_000,
     val idleCheckMs: Long = 15_000,
     val noiseMinMs: Long = 30_000,
     val noiseMaxMs: Long = 300_000,
@@ -86,6 +103,7 @@ class AppModel(
     private val clock: () -> Long,
     private val timing: Timing = Timing(),
     private val notifier: Notifier? = null,
+    private val distributors: PushDistributors? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -323,6 +341,7 @@ class AppModel(
     fun back(): Boolean = when (val s = screen) {
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
         is Screen.Invite, Screen.Accept, is Screen.Conversation, Screen.Settings -> show(Screen.Contacts).let { true }
+        Screen.Wake -> show(Screen.Settings).let { true }
         else -> false
     }
 
@@ -428,9 +447,13 @@ class AppModel(
      * Mode « connecté en arrière-plan » (tâche 21) : service de premier plan, relève continue et
      * notifications sans contenu ; le verrouillage automatique ne verrouille alors que l'interface.
      */
-    fun setBackground(on: Boolean) = saveSetting(PREF_BACKGROUND, if (on) "1" else "0") {
-        notifier?.keepConnected(on)
-        copy(background = on)
+    fun setBackground(on: Boolean) {
+        // Sans coffre ouvert en arrière-plan, un réveil ne peut rien relever : les réveils partent avec.
+        if (!on && (settings.wake || settings.wakePending)) disableWake()
+        saveSetting(PREF_BACKGROUND, if (on) "1" else "0") {
+            notifier?.keepConnected(on)
+            copy(background = on)
+        }
     }
 
     /** Bruit de trafic (messages factices à intervalles aléatoires). */
@@ -447,6 +470,125 @@ class AppModel(
         it.setPreference(PREF_QUEUE_EXPIRY, expiry.name)
     }) { settings = settings.copy(queueExpiry = expiry) }
 
+    // --- Réveils UnifiedPush (tâches 21/22 bis, désactivés par défaut) ---
+
+    /** Distributeurs UnifiedPush installés sur l'appareil. */
+    fun distributors(): List<String> = distributors?.available().orEmpty()
+
+    /**
+     * Active les réveils : demande un point de terminaison au distributeur choisi ; l'inscription auprès
+     * du relais de réveil suit sa réception ([onPush]). Exige le mode « connecté en arrière-plan » : un
+     * réveil ne peut relever que si le coffre est ouvert.
+     */
+    fun enableWake(wakeRelay: String, cover: CoverWakes, distributor: String) {
+        val d = distributors ?: return
+        val relay = wakeRelay.trim()
+        val problem = when {
+            !settings.background -> "Activez d'abord « Rester connecté en arrière-plan »."
+            relay.isBlank() -> "Indiquez l'adresse du relais de réveil."
+            relay == settings.relay -> "Le relais de réveil doit être différent du relais de messages."
+            distributor !in d.available() -> "Distributeur UnifiedPush introuvable."
+            else -> null
+        }
+        if (problem != null) {
+            error = problem
+            return
+        }
+        val token = UUID.randomUUID().toString()
+        act({
+            it.setPreference(PREF_WAKE_RELAY, relay)
+            it.setPreference(PREF_WAKE_COVER, cover.name)
+            it.setPreference(PREF_WAKE_DISTRIBUTOR, distributor)
+            it.setPreference(PREF_WAKE_TOKEN, token)
+        }) {
+            settings = settings.copy(
+                wakePending = true,
+                wakeRelay = relay,
+                wakeCover = cover,
+                wakeDistributor = distributor,
+                wakeToken = token,
+            )
+            d.register(distributor, token)
+            notice = "Inscription demandée au distributeur UnifiedPush."
+        }
+    }
+
+    /** Désactive les réveils : supprime l'inscription, prévient les contacts, retire le distributeur. */
+    fun disableWake() {
+        val s = settings
+        act({
+            it.disableWake()
+            WAKE_PREFS.forEach { name -> it.setPreference(name, null) }
+        }) {
+            if (s.wakeDistributor.isNotEmpty() && s.wakeToken.isNotEmpty()) {
+                distributors?.unregister(s.wakeDistributor, s.wakeToken)
+            }
+            settings = settings.copy(wake = false, wakePending = false, wakeDistributor = "", wakeToken = "")
+        }
+    }
+
+    /**
+     * Intention du distributeur UnifiedPush. Coffre fermé : ignorée (rien n'est possible sans la phrase de
+     * passe). Jeton différent : ignorée (intention forgée par une autre application). Un réveil ne fait
+     * qu'une relève ordinaire (règle A4) ; son contenu n'est jamais lu.
+     */
+    fun onPush(signal: PushSignal) {
+        val b = backend ?: return
+        val s = settings
+        val token = s.wakeToken.takeIf { it.isNotEmpty() } ?: return
+        fun mine(t: String) = MessageDigest.isEqual(t.toByteArray(), token.toByteArray())
+        when (signal) {
+            is PushSignal.NewEndpoint -> if (mine(signal.token)) {
+                signal.ack?.let { distributors?.ack(s.wakeDistributor, token, it) }
+                quietly(b, {
+                    it.enableWake(s.wakeRelay, PushService.UnifiedPush(signal.endpoint), s.wakeCover, s.relay)
+                }) { ok ->
+                    settings = settings.copy(wake = ok, wakePending = false)
+                    if (!uiLocked) {
+                        if (ok) notice = "Réveils activés." else error = "Le relais de réveil a refusé l'inscription."
+                    }
+                }
+            }
+            is PushSignal.Wake -> if (mine(signal.token)) {
+                signal.ack?.let { distributors?.ack(s.wakeDistributor, token, it) }
+                scope.launch { pollOnce(wake = true) }
+            }
+            is PushSignal.Failed -> if (mine(signal.token)) {
+                forgetWake(b)
+                if (!uiLocked) error = "Le distributeur UnifiedPush a refusé l'inscription."
+            }
+            is PushSignal.Unregistered -> if (mine(signal.token)) {
+                forgetWake(b)
+                if (!uiLocked) notice = "Réveils désactivés par le distributeur UnifiedPush."
+            }
+            PushSignal.Ignored -> Unit
+        }
+    }
+
+    /** Oubli local des réveils (inscription perdue ou retirée par le distributeur). */
+    private fun forgetWake(b: Backend) {
+        settings = settings.copy(wake = false, wakePending = false, wakeDistributor = "", wakeToken = "")
+        quietly(b, {
+            it.disableWake()
+            WAKE_PREFS.forEach { name -> it.setPreference(name, null) }
+        }) {}
+    }
+
+    /** Appel au cœur sans exiger l'interface déverrouillée (intentions reçues en arrière-plan). */
+    private fun quietly(b: Backend, op: (Backend) -> Unit, done: (Boolean) -> Unit) {
+        scope.launch {
+            val ok = try {
+                withContext(io) { op(b) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (backend === b) done(ok)
+        }
+    }
+
     private fun saveSetting(name: String, value: String, update: Settings.() -> Settings) =
         act({ it.setPreference(name, value) }) { settings = settings.update() }
 
@@ -458,11 +600,11 @@ class AppModel(
         scope.launch { pollOnce() }
     }
 
-    /** Relève les files une fois. */
-    suspend fun pollOnce() {
+    /** Relève les files une fois (`wake` : à la suite d'un réveil, même relève). */
+    suspend fun pollOnce(wake: Boolean = false) {
         val b = backend ?: return
         val events = try {
-            withContext(io) { b.poll() }
+            withContext(io) { if (wake) b.handleWake() else b.poll() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -476,6 +618,13 @@ class AppModel(
                 it is MessengerEvent.ContactRequested || it is MessengerEvent.GroupMessage
         }
         if (incoming && (uiLocked || backgroundSince != null)) notifier?.newMessages()
+        if (events.any { it is MessengerEvent.WakeLost }) {
+            // Inscription perdue côté relais de réveil : le cœur l'a oubliée et a prévenu les contacts.
+            val s = settings
+            if (s.wakeDistributor.isNotEmpty()) distributors?.unregister(s.wakeDistributor, s.wakeToken)
+            forgetWake(b)
+            if (!uiLocked) notice = "Réveils perdus (relais de réveil) : réactivez-les dans les réglages."
+        }
         if (uiLocked) return
         for (event in events) {
             when (event) {
@@ -496,7 +645,13 @@ class AppModel(
             jobs += scope.launch {
                 while (isActive && backend === b) {
                     pollOnce()
-                    delay(if (backgroundSince != null) timing.backgroundPollMs else timing.pollMs)
+                    delay(
+                        when {
+                            backgroundSince == null -> timing.pollMs
+                            settings.wake -> timing.wakeBackgroundPollMs
+                            else -> timing.backgroundPollMs
+                        },
+                    )
                 }
             }
         }
@@ -579,6 +734,14 @@ class AppModel(
             ?: QueueExpiry.RELAY,
         noise = b.preference(PREF_NOISE) == "1",
         background = b.preference(PREF_BACKGROUND) == "1",
+        wake = b.wakeRelay() != null,
+        wakePending = b.wakeRelay() == null && !b.preference(PREF_WAKE_TOKEN).isNullOrEmpty(),
+        wakeRelay = b.preference(PREF_WAKE_RELAY).orEmpty(),
+        wakeCover = b.preference(PREF_WAKE_COVER)
+            ?.let { name -> CoverWakes.entries.firstOrNull { it.name == name } }
+            ?: CoverWakes.OFF,
+        wakeDistributor = b.preference(PREF_WAKE_DISTRIBUTOR).orEmpty(),
+        wakeToken = b.preference(PREF_WAKE_TOKEN).orEmpty(),
     )
 
     companion object {
@@ -599,6 +762,11 @@ class AppModel(
         private const val PREF_NOISE = "noise"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
         private const val PREF_BACKGROUND = "background"
+        private const val PREF_WAKE_RELAY = "wake_relay"
+        private const val PREF_WAKE_COVER = "wake_cover"
+        private const val PREF_WAKE_DISTRIBUTOR = "wake_distributor"
+        private const val PREF_WAKE_TOKEN = "wake_token"
+        private val WAKE_PREFS = listOf(PREF_WAKE_COVER, PREF_WAKE_DISTRIBUTOR, PREF_WAKE_TOKEN)
 
         /** Message d'erreur affichable : jamais de détail technique ni de donnée. */
         fun describe(e: Throwable): String = when (e) {

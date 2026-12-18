@@ -8,8 +8,8 @@
 )]
 
 use pm_proto::{
-    AuthKey, BLOB_LEN, Blob, BlobId, Command, ErrorCode, QueueLifetime, RecvId, Response, SendId,
-    SessionNonce, SignedCommand,
+    AuthKey, BLOB_LEN, Blob, BlobId, Command, CoverRate, ErrorCode, PushTarget, QueueLifetime,
+    RecvId, Response, SendId, SessionNonce, SignedCommand, WakeId,
 };
 use pm_relay::state::{Limits, RelayState};
 
@@ -640,4 +640,27 @@ fn queue_lifetime_chosen_by_the_recipient_never_exceeds_the_relay_limit() {
     new_queue_for(&mut st, QueueLifetime::Relay);
     st.sweep(H + 7 * 24);
     assert_eq!(st.queue_count(), 1);
+}
+
+#[test]
+fn message_relay_refuses_every_wake_command() {
+    // Les réveils vivent sur un relais distinct (`pm-wake`) : un relais de messages ne les accepte pas,
+    // même avec une preuve de travail valide, et son état ne change pas.
+    let mut st = state();
+    let id = WakeId::from_bytes([3; 32]);
+    for cmd in [
+        Command::WakeRegister {
+            owner_pub: rk().public(),
+            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            cover: CoverRate::Off,
+        },
+        Command::Wake { wake_id: id },
+        Command::WakeTouch { wake_id: id },
+        Command::WakeDel { wake_id: id },
+    ] {
+        assert_eq!(run(&mut st, cmd.clone(), &rk(), H), REFUSED);
+        let unsigned = SignedCommand::unsigned(cmd);
+        assert_eq!(st.handle(&unsigned, &nonce(), H), REFUSED);
+    }
+    assert_eq!(st.queue_count(), 0);
 }

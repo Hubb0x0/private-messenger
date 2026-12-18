@@ -215,6 +215,12 @@ impl RelayState {
                 self.remove_queue(recv_id);
                 Response::Ok
             }
+            // Le relais de messages ne gère pas les réveils : ils vivent sur un relais distinct
+            // (`pm-wake`), et ce relais-ci n'ouvre jamais de connexion sortante.
+            Command::WakeRegister { .. }
+            | Command::Wake { .. }
+            | Command::WakeTouch { .. }
+            | Command::WakeDel { .. } => REFUSED,
         }
     }
 

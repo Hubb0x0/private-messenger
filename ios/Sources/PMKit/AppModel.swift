@@ -6,6 +6,8 @@ import PmFFI
 /// Écran affiché.
 public enum Screen: Equatable {
     case onboarding, unlock, contacts, accept, settings
+    /// Réveils APNs : explication et activation (tâches 21/22 bis).
+    case wake
     case invite(String)
     case conversation(String)
     case safety(String)
@@ -18,6 +20,26 @@ public struct Settings: Equatable {
     public var inactivityDays: UInt32?
     public var queueExpiry: QueueExpiry = .relay
     public var noise = false
+    /// Réveils actifs (inscription auprès d'un relais de réveil ; désactivés par défaut).
+    public var wake = false
+    /// Jeton APNs demandé à iOS, inscription pas encore faite.
+    public var wakePending = false
+    public var wakeRelay = ""
+    public var wakeCover: CoverWakes = .off
+}
+
+/// Ce que le modèle demande au système pour les réveils APNs ; remplacé dans les tests.
+@MainActor
+public protocol PushPlatform: AnyObject {
+    /// Environnement de développement d'Apple (build de débogage).
+    var sandbox: Bool { get }
+    /// Demande l'autorisation d'afficher « Nouveau message » puis un jeton APNs ; iOS répond par
+    /// `AppModel.onPushToken` ou `AppModel.onPushTokenFailed`.
+    func register() async
+    /// Renonce aux notifications distantes.
+    func unregister()
+    /// Notification locale sans contenu ni nom (« Nouveau message »).
+    func notifyNewMessages()
 }
 
 /// Cadence des tâches de fond (0 = désactivée, pour les tests).
@@ -73,11 +95,17 @@ public final class AppModel {
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
     @ObservationIgnored private var lastInteraction: Double = 0
     @ObservationIgnored private var backgroundSince: Double?
+    @ObservationIgnored private let push: PushPlatform?
 
-    public init(factory: BackendFactory, clock: @escaping () -> Double, timing: Timing = Timing()) {
+    /// Seul texte jamais affiché dans une notification de message.
+    nonisolated public static let messageText = "Nouveau message"
+
+    public init(factory: BackendFactory, clock: @escaping () -> Double, timing: Timing = Timing(),
+                push: PushPlatform? = nil) {
         self.factory = factory
         self.clock = clock
         self.timing = timing
+        self.push = push
         screen = factory.exists() ? .unlock : .onboarding
     }
 
@@ -204,6 +232,7 @@ public final class AppModel {
         switch screen {
         case let .safety(contact): await show(.conversation(contact))
         case .invite, .accept, .conversation, .settings: await show(.contacts)
+        case .wake: await show(.settings)
         default: break
         }
     }
@@ -313,25 +342,109 @@ public final class AppModel {
         }) { self.settings.queueExpiry = expiry }
     }
 
+    // MARK: Réveils APNs (tâches 21/22 bis, désactivés par défaut)
+
+    /// Active les réveils : demande un jeton APNs ; l'inscription auprès du relais de réveil suit sa
+    /// réception ([onPushToken]).
+    public func enableWake(relay: String, cover: CoverWakes) async {
+        guard let push, backend != nil else { return }
+        let relay = relay.trimmingCharacters(in: .whitespacesAndNewlines)
+        if relay.isEmpty {
+            error = "Indiquez l'adresse du relais de réveil."
+            return
+        }
+        if relay == settings.relay {
+            error = "Le relais de réveil doit être différent du relais de messages."
+            return
+        }
+        await act({
+            try $0.setPreference(name: Pref.wakeRelay, value: relay)
+            try $0.setPreference(name: Pref.wakeCover, value: Self.name(of: cover))
+        }) {
+            self.settings.wakeRelay = relay
+            self.settings.wakeCover = cover
+            self.settings.wakePending = true
+        }
+        if settings.wakePending { await push.register() }
+    }
+
+    /// Jeton APNs fourni par iOS (activation, ou renouvellement : nouvelle inscription, nouvelle adresse).
+    public func onPushToken(_ token: Data) async {
+        guard let b = backend, settings.wake || settings.wakePending else { return }
+        let s = settings
+        let sandbox = push?.sandbox ?? false
+        do {
+            try await worker.run {
+                try b.enableWake(wakeRelay: s.wakeRelay, service: .apns(token: token, sandbox: sandbox),
+                                 cover: s.wakeCover, defaultRelay: s.relay)
+            }
+            guard backend === b else { return }
+            settings.wake = true
+            settings.wakePending = false
+            notice = "Réveils activés."
+        } catch {
+            guard backend === b else { return }
+            settings.wakePending = false
+            self.error = "Le relais de réveil a refusé l'inscription."
+        }
+    }
+
+    /// iOS n'a pas fourni de jeton.
+    public func onPushTokenFailed() {
+        guard settings.wakePending else { return }
+        settings.wakePending = false
+        error = "iOS n'a pas fourni de jeton de notification."
+    }
+
+    /// Désactive les réveils : supprime l'inscription et prévient les contacts.
+    public func disableWake() async {
+        await act({ try $0.disableWake() }) {
+            self.settings.wake = false
+            self.settings.wakePending = false
+            self.push?.unregister()
+        }
+    }
+
+    /// Notification distante reçue : une relève ordinaire, rien d'autre (règle A4) ; son contenu n'est
+    /// jamais lu. Coffre fermé : rien n'est possible. Vrai si de nouveaux messages sont arrivés.
+    @discardableResult
+    public func handleWake() async -> Bool {
+        await pollOnce(wake: true)
+    }
+
     private func save(_ name: String, _ value: String, _ update: @escaping (inout Settings) -> Void) async {
         await act({ try $0.setPreference(name: name, value: value) }) { update(&self.settings) }
     }
 
     // MARK: Relève
 
-    public func pollOnce() async {
-        guard let b = backend else { return }
+    /// Relève les files une fois (`wake` : à la suite d'un réveil, même relève). Vrai si de nouveaux
+    /// messages sont arrivés.
+    @discardableResult
+    public func pollOnce(wake: Bool = false) async -> Bool {
+        guard let b = backend else { return false }
         let events: [MessengerEvent]
         do {
-            events = try await worker.run { try b.poll() }
+            events = try await worker.run { try wake ? b.handleWake() : b.poll() }
         } catch {
             if backend === b { online = false }
-            return
+            return false
         }
-        guard backend === b else { return }
+        guard backend === b else { return false }
         online = true
+        let incoming = events.contains {
+            switch $0 {
+            case .message, .contactConnected, .contactRequested, .groupMessage: return true
+            default: return false
+            }
+        }
+        if incoming && backgroundSince != nil { push?.notifyNewMessages() }
         for event in events {
             switch event {
+            case .wakeLost:
+                settings.wake = false
+                push?.unregister()
+                notice = "Réveils perdus (relais de réveil) : réactivez-les dans les réglages."
             case .identityChanged:
                 notice = "La clé d'un contact a changé : envoi bloqué jusqu'à votre vérification."
             case .inactivityWarning:
@@ -343,6 +456,7 @@ public final class AppModel {
             }
         }
         if !events.isEmpty { await refresh(b) }
+        return incoming
     }
 
     private func startLoops(_ b: Backend) {
@@ -420,6 +534,16 @@ public final class AppModel {
         static let lock = "lock_secs"
         static let noise = "noise"
         static let queueExpiry = "queue_expiry"
+        static let wakeRelay = "wake_relay"
+        static let wakeCover = "wake_cover"
+    }
+
+    nonisolated private static func name(of cover: CoverWakes) -> String {
+        switch cover {
+        case .off: return "OFF"
+        case .low: return "LOW"
+        case .high: return "HIGH"
+        }
     }
 
     nonisolated private static func name(of expiry: QueueExpiry) -> String {
@@ -438,6 +562,10 @@ public final class AppModel {
         let stored = try b.preference(name: Pref.queueExpiry)
         s.queueExpiry = [QueueExpiry.relay, .week, .month].first { name(of: $0) == stored } ?? .relay
         s.noise = try b.preference(name: Pref.noise) == "1"
+        s.wake = try b.wakeRelay() != nil
+        s.wakeRelay = try b.preference(name: Pref.wakeRelay) ?? ""
+        let cover = try b.preference(name: Pref.wakeCover)
+        s.wakeCover = [CoverWakes.off, .low, .high].first { name(of: $0) == cover } ?? .off
         return s
     }
 

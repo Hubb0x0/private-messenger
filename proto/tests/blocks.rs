@@ -7,8 +7,14 @@
 )]
 
 use pm_proto::{
-    AuthKey, BLOB_LEN, BLOCK_LEN, Blob, BlobId, Command, ErrorCode, ProtoError, QueueLifetime,
-    RecvId, Response, SendId, SessionNonce, SignedCommand,
+    AuthKey, BLOB_LEN, BLOCK_LEN, Blob, BlobId, Command, CoverRate, ErrorCode, ProtoError,
+    PushTarget, QueueLifetime, RecvId, Response, SendId, SessionNonce, SignedCommand, WakeId,
+};
+
+const P256DH: [u8; 65] = {
+    let mut k = [1u8; 65];
+    k[0] = 0x04;
+    k
 };
 
 fn key(b: u8) -> AuthKey {
@@ -38,6 +44,26 @@ fn commands() -> Vec<Command> {
         },
         Command::Del {
             recv_id: RecvId::from_bytes([9; 32]),
+        },
+        Command::WakeRegister {
+            owner_pub: key(10).public(),
+            target: PushTarget::unified_push("https://push.example/up/abc?x=1", P256DH, [2; 16])
+                .unwrap(),
+            cover: CoverRate::Low,
+        },
+        Command::WakeRegister {
+            owner_pub: key(10).public(),
+            target: PushTarget::apns(&[0xAB; 32], true).unwrap(),
+            cover: CoverRate::High,
+        },
+        Command::Wake {
+            wake_id: WakeId::from_bytes([11; 32]),
+        },
+        Command::WakeTouch {
+            wake_id: WakeId::from_bytes([12; 32]),
+        },
+        Command::WakeDel {
+            wake_id: WakeId::from_bytes([13; 32]),
         },
     ]
 }
@@ -75,6 +101,9 @@ fn every_response_roundtrips_in_a_fixed_size_block() {
         Response::Err(ErrorCode::Refused),
         Response::Err(ErrorCode::Malformed),
         Response::Err(ErrorCode::Quota),
+        Response::WakeId {
+            wake_id: WakeId::from_bytes([6; 32]),
+        },
     ];
     for r in responses {
         let block = r.encode();
@@ -236,4 +265,151 @@ fn queue_lifetime_roundtrips_and_unknown_classes_are_rejected() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn push_targets_are_validated() {
+    for ok in ["https://a", "https://ntfy.example.org/upABC?up=1"] {
+        assert!(
+            PushTarget::unified_push(ok, P256DH, [2; 16]).is_ok(),
+            "{ok}"
+        );
+    }
+    let long = format!("https://a/{}", "x".repeat(1000));
+    for bad in [
+        "http://push.example/x",
+        "https://",
+        "https:///x",
+        "https://a b",
+        "https://é",
+        "ftp://a",
+        "",
+        long.as_str(),
+    ] {
+        assert!(
+            PushTarget::unified_push(bad, P256DH, [2; 16]).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(PushTarget::apns(&[1; 16], false).is_ok());
+    assert!(PushTarget::apns(&[1; 128], false).is_ok());
+    assert!(PushTarget::apns(&[1; 15], false).is_err());
+    assert!(PushTarget::apns(&[1; 129], false).is_err());
+}
+
+fn up(url: &[u8]) -> Vec<u8> {
+    let mut b = P256DH.to_vec();
+    b.extend_from_slice(&[2; 16]);
+    b.extend_from_slice(url);
+    b
+}
+
+fn register_block(kind: u8, target: &[u8], cover: u8, declared_len: Option<u16>) -> Vec<u8> {
+    let mut body = key(1).public().to_vec();
+    body.push(cover);
+    body.push(kind);
+    let len = declared_len.unwrap_or(u16::try_from(target.len()).unwrap());
+    body.extend_from_slice(&len.to_be_bytes());
+    body.extend_from_slice(target);
+    body.extend_from_slice(&[0; 64 + 8]);
+    let mut block = vec![1u8, 0x10];
+    block.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
+    block.extend_from_slice(&body);
+    block.resize(BLOCK_LEN, 0);
+    block
+}
+
+#[test]
+fn wake_registration_decoding_is_strict() {
+    let url = b"https://push.example/x";
+    assert!(SignedCommand::decode(&register_block(1, &up(url), 0, None)).is_ok());
+    // Type de cible inconnu, classe inconnue, longueur annoncée fausse, URL non https, jeton trop court.
+    assert!(SignedCommand::decode(&register_block(4, &up(url), 0, None)).is_err());
+    assert!(SignedCommand::decode(&register_block(0, &up(url), 0, None)).is_err());
+    // Cible UnifiedPush sans clés WebPush, ou clé tronquée : refusée.
+    assert!(SignedCommand::decode(&register_block(1, url, 0, None)).is_err());
+    assert!(SignedCommand::decode(&register_block(1, &up(b"")[..70], 0, None)).is_err());
+    assert!(SignedCommand::decode(&register_block(1, &up(url), 3, None)).is_err());
+    assert!(SignedCommand::decode(&register_block(1, &up(url), 0, Some(5))).is_err());
+    assert!(SignedCommand::decode(&register_block(1, &up(url), 0, Some(500))).is_err());
+    assert!(
+        SignedCommand::decode(&register_block(1, &up(b"http://push.example/x"), 0, None)).is_err()
+    );
+    assert!(SignedCommand::decode(&register_block(2, &[7; 8], 0, None)).is_err());
+    assert!(SignedCommand::decode(&register_block(2, &[7; 32], 0, None)).is_ok());
+    assert!(SignedCommand::decode(&register_block(3, &[7; 32], 0, None)).is_ok());
+}
+
+#[test]
+fn wake_commands_that_anyone_can_send_need_a_proof_of_work() {
+    let nonce = SessionNonce::from_bytes([1; 32]);
+    let id = WakeId::from_bytes([2; 32]);
+    let wake = SignedCommand::unsigned(Command::Wake { wake_id: id });
+    assert!(wake.needs_pow());
+    let reg = SignedCommand::sign(
+        Command::WakeRegister {
+            owner_pub: key(1).public(),
+            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            cover: CoverRate::Off,
+        },
+        &key(1),
+        &nonce,
+    );
+    assert!(reg.needs_pow());
+    for owner_only in [
+        Command::WakeTouch { wake_id: id },
+        Command::WakeDel { wake_id: id },
+    ] {
+        assert!(!SignedCommand::sign(owner_only, &key(1), &nonce).needs_pow());
+    }
+}
+
+#[test]
+fn wake_debug_output_hides_targets_and_ids() {
+    let up =
+        PushTarget::unified_push("https://push.example/secret-endpoint", P256DH, [2; 16]).unwrap();
+    let mut compressed = P256DH;
+    compressed[0] = 0x02;
+    assert!(PushTarget::unified_push("https://a", compressed, [2; 16]).is_err());
+    let apns = PushTarget::apns(&[0xAB; 32], false).unwrap();
+    let id = WakeId::from_bytes([0xCD; 32]);
+    let all = format!("{up:?} {apns:?} {id:?}");
+    assert!(!all.contains("secret") && !all.contains("171") && !all.contains("205"));
+    assert!(!all.to_lowercase().contains("ab, ") && !all.contains("cd"));
+}
+
+#[test]
+fn cover_rates_roundtrip_through_registration() {
+    for cover in [CoverRate::Off, CoverRate::Low, CoverRate::High] {
+        let cmd = Command::WakeRegister {
+            owner_pub: key(1).public(),
+            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            cover,
+        };
+        let block = SignedCommand::unsigned(cmd.clone()).encode();
+        assert_eq!(SignedCommand::decode(&block[..]).unwrap().command(), &cmd);
+    }
+    assert_eq!(CoverRate::Off.per_day(), 0);
+    assert!(CoverRate::Low.per_day() < CoverRate::High.per_day());
+}
+
+/// Les graines de fuzzing des commandes de réveil restent des blocs valides : un changement de format
+/// qui les rendrait caduques (le fuzzer ne partirait plus d'entrées acceptées) fait échouer ce test.
+#[test]
+fn wake_fuzz_seeds_are_valid_blocks() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay/fuzz/seeds/blocks");
+    let mut seen = 0;
+    for name in [
+        "wake.bin",
+        "wake_touch.bin",
+        "wake_register_up.bin",
+        "wake_register_apns.bin",
+        "wake_id_resp.bin",
+    ] {
+        let seed = std::fs::read(dir.join(name)).unwrap();
+        let ok = SignedCommand::decode(&seed).is_ok() || Response::decode(&seed).is_ok();
+        assert!(ok, "graine {name} invalide");
+        seen += 1;
+    }
+    assert_eq!(seen, 5);
 }

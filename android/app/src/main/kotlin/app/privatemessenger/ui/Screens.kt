@@ -70,6 +70,7 @@ import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.QueueExpiry
 
 /** Racine de l'interface. */
@@ -91,6 +92,7 @@ fun App(model: AppModel) {
                     is Screen.Conversation -> ConversationScreen(model, s.contact)
                     is Screen.Safety -> SafetyScreen(model, s.contact)
                     Screen.Settings -> SettingsScreen(model)
+                    Screen.Wake -> WakeScreen(model)
                 }
             }
         }
@@ -592,6 +594,19 @@ private fun SettingsScreen(model: AppModel) {
                 Switch(checked = s.noise, onCheckedChange = { model.setNoise(it) }, modifier = Modifier.testTag("noise"))
             }
             BackgroundSetting(model)
+            Text("Réveils UnifiedPush", fontWeight = FontWeight.Bold)
+            Text(
+                when {
+                    s.wake -> "Activés (relais de réveil : ${s.wakeRelay})."
+                    s.wakePending -> "Inscription en cours auprès du distributeur."
+                    else -> "Désactivés (par défaut)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("wake-state"),
+            )
+            OutlinedButton(onClick = { model.show(Screen.Wake) }, Modifier.testTag("wake-open")) {
+                Text("Réveils : explication et réglage")
+            }
             Text(
                 "Les groupes et l'export de sauvegarde ne sont pas encore proposés dans l'application.",
                 style = MaterialTheme.typography.bodySmall,
@@ -631,6 +646,76 @@ private fun BackgroundSetting(model: AppModel) {
             // Écran du système : l'utilisateur choisit d'exempter l'application de l'optimisation de batterie.
             context.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }) { Text("Réglages de batterie du système") }
+    }
+}
+
+/** Texte de l'écran d'activation des réveils : ce qu'ils révèlent et ce qu'ils ne révèlent pas. */
+internal const val WAKE_EXPLANATION =
+    "Sans réveils, l'application relève vos messages elle-même, par Tor, toutes les 30 secondes en " +
+        "arrière-plan (mode « Rester connecté »).\n\n" +
+        "Avec les réveils, un contact qui vous écrit demande, par Tor et sans s'identifier, à un relais de " +
+        "réveil (que vous choisissez, distinct de votre relais de messages) de réveiller votre téléphone. Le " +
+        "relais passe par votre distributeur UnifiedPush ; l'application relève alors ses messages par Tor, " +
+        "comme d'habitude. Il y a moins de trafic régulier en arrière-plan.\n\n" +
+        "Ce que cela révèle : le distributeur UnifiedPush (et son serveur) et l'opérateur du relais de " +
+        "réveil savent que ce téléphone utilise l'application et à quels moments il est réveillé (à un " +
+        "délai aléatoire près, réveils proches regroupés). S'ils s'entendent avec l'opérateur de votre " +
+        "relais de messages, ils peuvent rapprocher l'heure d'un message déposé et celle d'un réveil.\n\n" +
+        "Ce que cela ne révèle pas : ni le contenu, ni l'expéditeur, ni la conversation, ni le nombre de " +
+        "messages. Le réveil ne contient rien : il ne fait que déclencher une relève normale.\n\n" +
+        "Les réveils factices (facultatifs) brouillent les instants de réveil, au prix d'un peu de " +
+        "batterie. Les messages de groupe ne réveillent pas : ils arrivent à la relève suivante (au plus " +
+        "15 minutes en arrière-plan). Un ancien contact peut encore vous réveiller (dans la limite du " +
+        "relais, 12 fois par heure par défaut) jusqu'à ce que vous désactiviez puis réactiviez les " +
+        "réveils (nouvelle adresse)."
+
+@Composable
+private fun WakeScreen(model: AppModel) {
+    val relay = remember { FieldHandle() }
+    val s = model.settings
+    val found = remember { model.distributors() }
+    var distributor by remember { mutableStateOf(s.wakeDistributor.takeIf { it in found } ?: found.firstOrNull()) }
+    var cover by remember { mutableStateOf(s.wakeCover) }
+    Column(Modifier.fillMaxSize()) {
+        Header("Réveils", onBack = { model.back() })
+        Page {
+            Text(WAKE_EXPLANATION, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("wake-explanation"))
+            if (s.wake || s.wakePending) {
+                Text(if (s.wake) "Réveils activés." else "Inscription en cours…", fontWeight = FontWeight.Bold)
+                Button(onClick = { model.disableWake() }, Modifier.testTag("wake-disable")) { Text("Désactiver les réveils") }
+                return@Page
+            }
+            if (!s.background) {
+                Text(
+                    "Activez d'abord « Rester connecté en arrière-plan » : un réveil ne peut relever vos " +
+                        "messages que si le coffre est resté ouvert.",
+                    fontWeight = FontWeight.Bold,
+                )
+                return@Page
+            }
+            if (found.isEmpty()) {
+                Text(
+                    "Aucun distributeur UnifiedPush n'est installé (par exemple ntfy, depuis F-Droid).",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("wake-no-distributor"),
+                )
+                return@Page
+            }
+            Text("Distributeur UnifiedPush", fontWeight = FontWeight.Bold)
+            found.forEach { d -> Choice(d, distributor == d, "distributor-$d") { distributor = d } }
+            Text("Relais de réveil", fontWeight = FontWeight.Bold)
+            IncognitoField(relay, "Adresse .onion:port", "wake-relay", initial = s.wakeRelay)
+            Text("Réveils factices", fontWeight = FontWeight.Bold)
+            listOf(
+                CoverWakes.OFF to "Aucun",
+                CoverWakes.LOW to "Environ 6 par jour",
+                CoverWakes.HIGH to "Environ 24 par jour",
+            ).forEach { (c, label) -> Choice(label, cover == c, "cover-${c.name}") { cover = c } }
+            Button(
+                onClick = { distributor?.let { model.enableWake(relay.text(), cover, it) } },
+                modifier = Modifier.testTag("wake-enable"),
+            ) { Text("J'ai compris, activer les réveils") }
+        }
     }
 }
 

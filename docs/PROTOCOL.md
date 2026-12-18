@@ -283,7 +283,7 @@ tolérant). Entiers big-endian.
 | octets | champ |
 |---|---|
 | 0 | version (= 1) |
-| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe (8 à 10 : poignée de main, §4.2) |
+| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe (§8), 13 adresse de réveil, 14 oubli de l'adresse de réveil (§11) (8 à 10 : poignée de main, §4.2) |
 | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 | 3 | réservé (zéro) |
 | 4..20 | identifiant aléatoire du message |
@@ -294,7 +294,8 @@ tolérant). Entiers big-endian.
 
 Charges utiles : texte = UTF-8 non vide ≤ 8 134 octets ; modification = cible (16 o) + texte ;
 suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé, sinon 300 s à 4 semaines) ;
-factice = vide ; en-tête de pièce jointe et bloc : §7.
+factice = vide ; adresse de réveil = `wake_id`(32) ‖ longueur(1) ‖ adresse du relais de réveil ; oubli de
+l'adresse = vide (types 13 et 14 : `expire_s = 0`, sans `reply_to`) ; en-tête de pièce jointe et bloc : §7.
 
 Règles de décodage : longueur exacte, version et type connus, bits de drapeau inconnus nuls, octet réservé
 nul, `reply_to` nul si le drapeau est absent, bornes d'expiration, longueur de charge bornée, UTF-8 valide,
@@ -417,11 +418,68 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
   de plus pour un réglage rare) ; elles suivent de toute façon la limite du relais.
 | Blobs non récupérés | relais | 14 jours max |
 
-## 11. Notifications (tâches 21, 22)
+## 11. Notifications et réveils groupés (tâches 21, 22, 21/22 bis : `pm-wake`, `pm_core::wake`)
 
-- Android : UnifiedPush (distributeur choisi par l'utilisateur) ou connexion persistante via Tor.
-- iOS : notification « aveugle » sans contenu ni identifiant de conversation ; l'app relève ensuite ses files
-  via Tor.
+Par défaut : Android relève par une connexion persistante via Tor (tâche 21, réglage) ; iOS ne relève
+qu'au premier plan. Les **réveils groupés** sont une option, **désactivée par défaut**.
+
+### 11.1 Relais de réveil
+
+Binaire distinct (`pm-wake`), joint par Tor, même cadre de blocs (§5) et même session (`HELLO`, nonce,
+signature sur `"pm-relay-v1" ‖ nonce ‖ cmd ‖ corps`, preuve de travail §9) que le relais de messages. Le
+relais de messages répond `ERR refusé` à toute commande de réveil ; le relais de réveil répond `ERR
+refusé` à toute commande de file. Le client refuse un relais de réveil qui héberge l'une de ses files ou
+qui est son relais par défaut.
+
+| Cmd | Corps | Signée par | Réponse | Effet |
+|---|---|---|---|---|
+| `WAKE_REG` 0x10 | `owner_pub`(32) ‖ classe de réveils factices(1 : 0 aucun, 1 six par jour, 2 vingt-quatre par jour) ‖ cible ‖ sig ‖ pow | clé de propriétaire (jetable, propre à l'inscription) + preuve de travail | `WAKE_ID` 0x86 (`wake_id` 32 o) | crée l'inscription |
+| `WAKE` 0x11 | `wake_id` ‖ sig nulle ‖ pow | personne (preuve de travail) | **toujours** `OK` | planifie un push (s'il n'y en a pas déjà un) |
+| `WAKE_TOUCH` 0x12 | `wake_id` ‖ sig | propriétaire | `OK` / `ERR refusé` | prolonge l'inscription |
+| `WAKE_DEL` 0x13 | `wake_id` ‖ sig | propriétaire | `OK` / `ERR refusé` | supprime l'inscription |
+
+Cible : `type(1) ‖ longueur(u16) ‖ octets`, décodage strict :
+- type 1, **UnifiedPush** : `p256dh`(65, point P-256 non compressé, `0x04 ‖ x ‖ y`, validé sur la courbe
+  par le relais) ‖ `auth`(16) ‖ URL `https://` du point de terminaison (ASCII imprimable sans espace,
+  ≤ 1000 octets) ;
+- type 2, **APNs** (3 : environnement de développement d'Apple) : jeton d'appareil, 16 à 128 octets ;
+  refusé si le relais n'a pas de clé APNs.
+
+Ordonnancement (`WakeState::due`) : à un `WAKE`, si aucun push n'est prévu, un push est prévu après un
+délai uniforme dans [`min_delay_secs`, `max_delay_secs`] (défaut 5–60 s, plafond 900 s) ; sinon rien
+(regroupement). Réveils factices : prochain à un intervalle uniforme sur [0, 2 × 86 400 / taux], puis
+même délai que les vrais. Plafond de `max_pushes_per_hour` (défaut 12, factices compris) sur une fenêtre
+glissante d'une heure ; au-delà, un seul push reporté à la sortie de la fenêtre. Inscription effacée
+après `registration_ttl_days` (défaut 30) sans `WAKE_TOUCH`, ou dès que le service de push répond 404/410.
+
+Push envoyé (HTTPS direct, rustls) :
+- **UnifiedPush** : `POST` vers le point de terminaison, en-têtes `Content-Encoding: aes128gcm`,
+  `Content-Type: application/octet-stream`, `TTL: 86400`, aucun autre ; corps RFC 8291 (`aes128gcm`,
+  bibliothèque `ece`) dont le clair est l'octet constant `0x00`, identique pour tous les réveils ; pas de
+  VAPID.
+- **APNs** : `POST https://api(.sandbox).push.apple.com/3/device/<jeton hexadécimal>`, en-têtes
+  `apns-push-type: background`, `apns-priority: 5`, `apns-topic`, `authorization: bearer <JWT ES256>` ;
+  corps `{"aps":{"content-available":1}}`.
+
+### 11.2 Appareil (`Messenger::enable_wake`, `disable_wake`, `handle_wake`)
+
+1. **Activation** (choix explicite de l'utilisateur, après l'écran d'explication) : Android obtient un
+   point de terminaison de son distributeur UnifiedPush ; le cœur génère `p256dh` et `auth`
+   (`pm_core::wake::unified_push_target`) et **jette la clé privée**. iOS obtient un jeton APNs.
+2. L'appareil tire une clé de propriétaire, envoie `WAKE_REG` (circuit Tor isolé jetable), garde
+   l'inscription dans l'état chiffré, supprime l'éventuelle inscription précédente (`WAKE_DEL`), puis
+   envoie à chaque contact dont la clé n'est pas en attente de validation un message de type 13 (adresse
+   de réveil). Réactiver = nouvelle inscription, nouvelle adresse (rotation).
+3. **Contact** : à la réception d'un type 13, il enregistre l'adresse (aucun événement) ; un type 14
+   l'efface. Après chaque dépôt 1-à-1 réussi, il envoie `WAKE` (non signé, preuve de travail, circuit
+   isolé par `wake_id`), au mieux : un échec n'affecte pas l'envoi du message.
+4. **Réveil reçu** : l'application appelle `handle_wake`, qui fait **exactement** une relève ordinaire
+   (`poll`) ; le contenu du push n'est jamais lu. Une relève se termine par l'entretien de l'inscription :
+   `WAKE_TOUCH` au plus une fois par jour ; si le relais répond « refusé », l'inscription est oubliée,
+   `WakeClear` est envoyé aux contacts et l'événement `WakeLost` est émis.
+5. **Désactivation** : `WAKE_DEL`, puis type 14 à chaque contact.
+
+Les messages de groupe ne déclenchent pas de réveil (limite, THREAT_MODEL « Réveils »).
 
 ## 12. Questions ouvertes (à trancher avant implémentation)
 

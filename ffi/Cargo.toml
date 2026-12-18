@@ -21,6 +21,7 @@ thiserror = "2.0.18"
 uniffi = "=0.33.0"
 # Fonctionnalité `in-process-relay` uniquement (tests des liaisons, jamais dans une application).
 pm-relay = { path = "../relay", optional = true }
+pm-wake = { path = "../wake", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -28,7 +29,7 @@ pm-relay = { path = "../relay" }
 
 [features]
 # Relais en mémoire pour tester les liaisons sans réseau (voir src/in_process.rs). Désactivée par défaut.
-in-process-relay = ["dep:pm-relay"]
+in-process-relay = ["dep:pm-relay", "dep:pm-wake"]
 
 [lints]
 workspace = true

@@ -1,0 +1,3 @@
+# Configuration utilisée par l'image Docker : écoute sur toutes les interfaces du conteneur, pour que le
+# conteneur Tor (service onion) puisse l'atteindre. Ne pas publier ce port sur l'hôte.
+listen = "0.0.0.0:5224"

@@ -25,7 +25,7 @@ use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress, Rel
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
 use pm_core::store::{Store, StoredMessage};
-use pm_proto::QueueLifetime;
+use pm_proto::{CoverRate, PushTarget, QueueLifetime};
 use zeroize::Zeroizing;
 
 #[cfg(feature = "in-process-relay")]
@@ -115,6 +115,41 @@ pub enum QueueExpiry {
     Week,
     /// 30 jours sans relève.
     Month,
+}
+
+/// Service de push qui réveille l'appareil (réveils groupés, désactivés par défaut).
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PushService {
+    /// Point de terminaison UnifiedPush (`https://…`) donné par le distributeur choisi (Android).
+    UnifiedPush {
+        /// URL du point de terminaison.
+        endpoint: String,
+    },
+    /// Jeton APNs donné par iOS.
+    Apns {
+        /// Jeton d'appareil.
+        token: Vec<u8>,
+        /// Environnement de développement d'Apple.
+        sandbox: bool,
+    },
+}
+
+impl std::fmt::Debug for PushService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Identifie l'appareil auprès du service de push : jamais affiché (règle 5).
+        f.write_str("PushService(<masqué>)")
+    }
+}
+
+/// Réveils factices envoyés par le relais de réveil pour masquer le rythme des vrais.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CoverWakes {
+    /// Aucun.
+    Off,
+    /// 6 par jour en moyenne.
+    Low,
+    /// 24 par jour en moyenne.
+    High,
 }
 
 /// Genre de pièce jointe.
@@ -310,6 +345,8 @@ pub enum MessengerEvent {
         /// Groupe.
         group: String,
     },
+    /// Le relais de réveil a oublié l'inscription : réveils désactivés (à réactiver si souhaité).
+    WakeLost,
 }
 
 /// Messagerie d'un utilisateur : coffre chiffré, état, lien vers les relais.
@@ -455,6 +492,18 @@ impl PrivateMessenger {
 }
 
 impl Inner {
+    /// Traduit les événements d'une relève, tient l'historique à jour et purge les messages expirés.
+    fn record_all(&mut self, events: Vec<Event>, at: u64) -> Result<Vec<MessengerEvent>> {
+        let mut out = Vec::new();
+        for e in events {
+            if let Some(e) = self.record(e, at)? {
+                out.push(e);
+            }
+        }
+        self.store.purge_expired(at)?;
+        Ok(out)
+    }
+
     /// Envoie un message à un contact et l'ajoute à l'historique.
     fn send_and_record(&mut self, contact: &ContactId, message: &AppMessage) -> Result<()> {
         self.messenger.send(self.link.as_mut(), contact, message)?;
@@ -583,6 +632,7 @@ impl Inner {
             Event::GroupRemoved { group } => MessengerEvent::GroupRemoved {
                 group: hex(group.as_bytes()),
             },
+            Event::WakeLost => MessengerEvent::WakeLost,
             // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
             #[allow(unreachable_patterns)]
             _ => return Ok(None),
@@ -677,15 +727,68 @@ impl PrivateMessenger {
         self.run(|i| {
             let at = now();
             let events = i.messenger.poll(i.link.as_mut(), at)?;
-            let mut out = Vec::new();
-            for e in events {
-                if let Some(e) = i.record(e, at)? {
-                    out.push(e);
-                }
-            }
-            i.store.purge_expired(at)?;
-            Ok(out)
+            i.record_all(events, at)
         })
+    }
+
+    /// Un réveil (push UnifiedPush ou APNs) est arrivé : **relève normale, rien d'autre** (règle A4).
+    /// Aucun paramètre : la charge utile du push n'est jamais transmise au cœur.
+    pub fn handle_wake(&self) -> Result<Vec<MessengerEvent>> {
+        self.run(|i| {
+            let at = now();
+            let events = i.messenger.handle_wake(i.link.as_mut(), at)?;
+            i.record_all(events, at)
+        })
+    }
+
+    /// Active (ou renouvelle, avec une nouvelle adresse) les réveils groupés : inscription via Tor sur
+    /// `wake_relay`, qui doit être distinct de `default_relay` et de tous les relais de messages
+    /// (`InvalidInput` sinon), puis envoi de l'adresse aux contacts.
+    pub fn enable_wake(
+        &self,
+        wake_relay: String,
+        service: PushService,
+        cover: CoverWakes,
+        default_relay: String,
+    ) -> Result<()> {
+        let wake = relay(&wake_relay)?;
+        let default = relay(&default_relay)?;
+        let target = match service {
+            PushService::UnifiedPush { endpoint } => pm_core::wake::unified_push_target(&endpoint)
+                .map_err(|_| pm_proto::ProtoError::Malformed),
+            PushService::Apns { token, sandbox } => PushTarget::apns(&token, sandbox),
+        }
+        .map_err(|_| MessengerError::InvalidInput)?;
+        let cover = match cover {
+            CoverWakes::Off => CoverRate::Off,
+            CoverWakes::Low => CoverRate::Low,
+            CoverWakes::High => CoverRate::High,
+        };
+        self.run(|i| {
+            i.messenger
+                .enable_wake(i.link.as_mut(), &wake, target, cover, &[default], now())
+                .map_err(|e| match e {
+                    pm_core::Error::InvalidParams => MessengerError::InvalidInput,
+                    e => e.into(),
+                })
+        })
+    }
+
+    /// Désactive les réveils groupés (inscription supprimée, contacts prévenus).
+    pub fn disable_wake(&self) -> Result<()> {
+        self.run(|i| {
+            i.messenger.disable_wake(i.link.as_mut());
+            Ok(())
+        })
+    }
+
+    /// Relais de réveil utilisé (`None` : réveils désactivés, le défaut).
+    pub fn wake_relay(&self) -> Result<Option<String>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .messenger
+            .wake_address()
+            .map(|a| a.relay().as_str().to_owned()))
     }
 
     /// Envoie un texte (durée éphémère de la conversation appliquée). Renvoie son identifiant.

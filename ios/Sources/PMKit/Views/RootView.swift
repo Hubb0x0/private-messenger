@@ -56,6 +56,7 @@ public struct RootView: View {
         case let .conversation(contact): ConversationView(model: model, contact: contact)
         case let .safety(contact): SafetyView(model: model, contact: contact)
         case .settings: SettingsView(model: model)
+        case .wake: WakeView(model: model)
         }
     }
 }

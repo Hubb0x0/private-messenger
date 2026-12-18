@@ -4,3 +4,5 @@
 /Sources/PmFFI/pm_ffi.swift
 /Sources/pm_ffiFFI/include/pm_ffiFFI.h
 /*.xcodeproj
+/App/Info.plist
+/App/PrivateMessenger.entitlements

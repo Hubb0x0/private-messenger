@@ -7,13 +7,18 @@ use std::sync::{Arc, Mutex};
 use pm_core::messenger::{RelayAddress, RelayLink};
 use pm_proto::{AuthKey, Command, Response, SignedCommand};
 use pm_relay::state::{Limits, RelayState};
+use pm_wake::state::{WakeLimits, WakeState};
 
 use crate::{MessengerError, PrivateMessenger, Result, now};
 use zeroize::Zeroizing;
 
-/// Relais partagé par les messageries d'un même test.
+/// Relais partagé par les messageries d'un même test : un relais de messages et un relais de réveil
+/// (les commandes de réveil vont au second, comme sur un relais distinct).
 #[derive(uniffi::Object)]
-pub struct InProcessRelay(Arc<Mutex<RelayState>>);
+pub struct InProcessRelay {
+    messages: Arc<Mutex<RelayState>>,
+    wake: Arc<Mutex<WakeState>>,
+}
 
 impl std::fmt::Debug for InProcessRelay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -31,11 +36,51 @@ impl InProcessRelay {
             ..Limits::default()
         })
         .map_err(|_| MessengerError::Internal)?;
-        Ok(Arc::new(Self(Arc::new(Mutex::new(state)))))
+        let wake = WakeState::new(WakeLimits {
+            pow_bits: 4,
+            ..WakeLimits::default()
+        })
+        .map_err(|_| MessengerError::Internal)?;
+        Ok(Arc::new(Self {
+            messages: Arc::new(Mutex::new(state)),
+            wake: Arc::new(Mutex::new(wake)),
+        }))
+    }
+
+    /// Nombre de pushs vides que le relais de réveil enverrait dans l'heure (tests : vérifie qu'un
+    /// message a bien déclenché un réveil, et un seul pour des messages proches).
+    pub fn pushes_within_an_hour(&self) -> Result<u32> {
+        let mut wake = self.wake.lock().map_err(|_| MessengerError::Internal)?;
+        let start = now();
+        let mut n = 0u32;
+        for t in start..start.saturating_add(3600) {
+            n = n.saturating_add(u32::try_from(wake.due(t).len()).unwrap_or(u32::MAX));
+        }
+        Ok(n)
     }
 }
 
-struct Link(Arc<Mutex<RelayState>>);
+struct Link {
+    messages: Arc<Mutex<RelayState>>,
+    wake: Arc<Mutex<WakeState>>,
+}
+
+fn sign(
+    command: Command,
+    key: Option<&AuthKey>,
+    nonce: &pm_proto::SessionNonce,
+    bits: u8,
+) -> pm_core::Result<SignedCommand> {
+    let signed = match key {
+        Some(k) => SignedCommand::sign(command, k, nonce),
+        None => SignedCommand::unsigned(command),
+    };
+    if signed.needs_pow() {
+        signed.solve_pow(nonce, bits).ok_or(pm_core::Error::Crypto)
+    } else {
+        Ok(signed)
+    }
+}
 
 impl RelayLink for Link {
     fn request(
@@ -44,19 +89,31 @@ impl RelayLink for Link {
         command: Command,
         key: Option<&AuthKey>,
     ) -> pm_core::Result<Response> {
-        let mut state = self.0.lock().map_err(|_| pm_core::Error::Network)?;
-        let nonce = state.session_nonce();
-        let mut signed = match key {
-            Some(k) => SignedCommand::sign(command, k, &nonce),
-            None => SignedCommand::unsigned(command),
-        };
-        if signed.needs_pow() {
-            signed = signed
-                .solve_pow(&nonce, state.pow_bits())
-                .ok_or(pm_core::Error::Crypto)?;
+        let is_wake = matches!(
+            command,
+            Command::WakeRegister { .. }
+                | Command::Wake { .. }
+                | Command::WakeTouch { .. }
+                | Command::WakeDel { .. }
+        );
+        if is_wake {
+            let mut state = self.wake.lock().map_err(|_| pm_core::Error::Network)?;
+            let nonce = state.session_nonce();
+            let signed = sign(command, key, &nonce, state.pow_bits())?;
+            return Ok(state.handle(&signed, &nonce, now()));
         }
+        let mut state = self.messages.lock().map_err(|_| pm_core::Error::Network)?;
+        let nonce = state.session_nonce();
+        let signed = sign(command, key, &nonce, state.pow_bits())?;
         Ok(state.handle(&signed, &nonce, now() / 3600))
     }
+}
+
+fn link(relay: &InProcessRelay) -> Box<Link> {
+    Box::new(Link {
+        messages: Arc::clone(&relay.messages),
+        wake: Arc::clone(&relay.wake),
+    })
 }
 
 #[uniffi::export]
@@ -73,7 +130,7 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))), vault_dir)
+        Self::with_link(store, link(&relay), vault_dir)
     }
 
     /// Rouvre un coffre relié au relais en mémoire (tests des liaisons uniquement).
@@ -88,6 +145,6 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))), vault_dir)
+        Self::with_link(store, link(&relay), vault_dir)
     }
 }

@@ -298,3 +298,75 @@ fn groups_through_the_binding() {
     assert!(carol.groups().unwrap().is_empty());
     assert_eq!(alice.groups().unwrap(), vec![g]);
 }
+
+#[test]
+fn wakes_through_the_binding() {
+    use pm_ffi::{CoverWakes, PushService};
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    let (b, _a) = connect(&alice, &bob);
+    // Désactivés par défaut : aucun réveil.
+    assert_eq!(bob.wake_relay().unwrap(), None);
+    alice.send_text(b.clone(), "un".into(), None).unwrap();
+    assert_eq!(relay.pushes_within_an_hour().unwrap(), 0);
+    bob.poll().unwrap();
+
+    let service = PushService::UnifiedPush {
+        endpoint: "https://push.example/up/bob".into(),
+    };
+    // Le relais de messages ne peut pas servir de relais de réveil.
+    assert!(matches!(
+        bob.enable_wake(RELAY.into(), service.clone(), CoverWakes::Off, RELAY.into()),
+        Err(MessengerError::InvalidInput)
+    ));
+    assert!(matches!(
+        bob.enable_wake(
+            "reveil.test:5224".into(),
+            PushService::UnifiedPush {
+                endpoint: "http://pas-https.example".into()
+            },
+            CoverWakes::Off,
+            RELAY.into()
+        ),
+        Err(MessengerError::InvalidInput)
+    ));
+    bob.enable_wake(
+        "reveil.test:5224".into(),
+        service,
+        CoverWakes::Off,
+        RELAY.into(),
+    )
+    .unwrap();
+    assert_eq!(
+        bob.wake_relay().unwrap().as_deref(),
+        Some("reveil.test:5224")
+    );
+    assert!(
+        alice.poll().unwrap().is_empty(),
+        "l'adresse n'est pas un message"
+    );
+
+    // Deux messages proches : un seul push, sans contenu ; le réveil = une relève normale.
+    alice.send_text(b.clone(), "deux".into(), None).unwrap();
+    alice.send_text(b.clone(), "trois".into(), None).unwrap();
+    assert_eq!(relay.pushes_within_an_hour().unwrap(), 1);
+    let events = bob.handle_wake().unwrap();
+    let texts: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            MessengerEvent::Message { message, .. } => Some(text(&message.content).to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["deux", "trois"]);
+    // Un réveil sans message (factice) : relève vide, rien d'autre.
+    assert!(bob.handle_wake().unwrap().is_empty());
+
+    bob.disable_wake().unwrap();
+    assert_eq!(bob.wake_relay().unwrap(), None);
+    alice.poll().unwrap();
+    alice.send_text(b, "quatre".into(), None).unwrap();
+    assert_eq!(relay.pushes_within_an_hour().unwrap(), 0);
+}

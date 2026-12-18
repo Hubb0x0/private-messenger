@@ -177,7 +177,8 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
 | Nombre de dépôts identiques au même moment dans plusieurs files (diffusion de groupe) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Révèle qu'elles appartiennent probablement à un même groupe et un ordre de grandeur de sa taille sur ce relais ; atténué par des boîtes sur des relais différents, Tor et le bruit de trafic ; le relais ne voit ni la liste complète ni la taille globale | Tâche 18 |
 | Rafale de blocs arrondie (taille d'un commit ou d'un Welcome) | Opérateur du relais | Puissance de deux de blocs : distingue grossièrement un changement de membres d'un message | Tâche 18 |
-| Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
+| Instants de réveil d'un appareil (si réveils activés) | Apple (APNs) ou le distributeur et le serveur UnifiedPush ; opérateur du relais de réveil | Aucun contenu, aucune conversation, aucun compteur ; délai aléatoire, regroupement, plafond horaire, réveils factices optionnels ; désactivé par défaut (voir « Réveils ») | Tâches 21/22 bis |
+| Nombre de contacts qui réveillent une inscription (en volume) | Opérateur du relais de réveil | Les `WAKE` passent par Tor, sans signature ni identité ; le relais voit un volume, pas qui | Tâches 21/22 bis |
 
 ## 6. Suivi
 
@@ -266,11 +267,8 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   voit l'écran.
 - **Android peut retarder** la relève (mode Doze) si l'application n'est pas exemptée de l'optimisation
   de batterie : notifications en retard, jamais de contournement par un service tiers.
-- **UnifiedPush non implémenté** : il exigerait que le relais connaisse, pour chaque file, une adresse
-  de notification d'un serveur de push. Le serveur de push (et en partie le relais) pourrait alors
-  relier entre elles les files d'un même appareil et dater chaque message, ce qui contredit le modèle
-  « files non reliables » (§5.1). Décision demandée à l'utilisateur (règle 10) ; la même question se pose
-  pour les notifications iOS (APNs, tâche 22).
+- **UnifiedPush** : implémenté comme option des réveils groupés (voir « Réveils », ci-dessous),
+  désactivé par défaut.
 
 ## Application iOS (tâche 22) — limites
 
@@ -281,9 +279,68 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   passe est lue en `Data` et effacée, mais le texte saisi transite par le champ système.
 - **Secret d'appareil sur simulateur** : sans Secure Enclave, le secret est protégé par le trousseau
   seulement (le simulateur n'est jamais une cible de diffusion).
-- **Pas de notifications** : rien n'est relevé quand l'application n'est pas au premier plan (iOS
-  suspend l'application). Les notifications « aveugles » par APNs donneraient à Apple les mêmes
-  métadonnées qu'un serveur UnifiedPush : question ouverte (DECISIONS, tâche 21).
+- **Notifications désactivées par défaut** : rien n'est relevé quand l'application n'est pas au premier
+  plan (iOS la suspend), sauf si l'utilisateur active les réveils APNs (voir « Réveils », ci-dessous).
 - **Non vérifié sur appareil** : les vues SwiftUI, la Secure Enclave, la caméra et le QR binaire
   (ISO-8859-1) n'ont été ni compilés ni exécutés dans l'environnement de développement (Linux) ; le job
   CI iOS (macOS) est manuel. À valider sur appareil avant toute diffusion.
+
+## Réveils (tâches 21/22 bis, option c) — ce que cela révèle et ce que cela ne révèle pas
+
+**Désactivés par défaut.** Activés, ils remplacent la relève périodique (Android) ou l'absence de
+notification (iOS) par un réveil envoyé par le service de push du système ou choisi par l'utilisateur.
+
+Ce que **le service de push** (Apple pour APNs ; le distributeur UnifiedPush et son serveur, par exemple
+ntfy, pour Android) apprend :
+- qu'**un appareil précis** (le sien : jeton APNs, compte ou point de terminaison UnifiedPush) a installé
+  l'application et activé les réveils ;
+- **à quels instants** il est réveillé, à un délai aléatoire près (5 à 60 s par défaut), avec des
+  réveils regroupés et, si activés, des réveils factices indiscernables ;
+- l'adresse IP du relais de réveil (serveur public).
+
+Ce qu'il **n'apprend pas** : ni contenu (le corps UnifiedPush est un octet constant chiffré pour une clé
+dont la partie privée a été détruite ; le corps APNs est le JSON fixe d'Apple), ni conversation, ni
+expéditeur, ni nombre de messages, ni adresse de file ou de relais de messages, ni identité de
+l'utilisateur dans l'application.
+
+Ce que **l'opérateur du relais de réveil** apprend : le jeton ou point de terminaison de push de chaque
+inscription (donc, avec la coopération d'Apple ou du serveur de push, l'appareil), les instants de
+`WAKE` reçus, lesquels sont factices (il les crée), et un volume de demandes. Il n'apprend ni qui
+demande un réveil (Tor, aucune signature, aucune identité), ni les files, ni le contenu. Il ne reçoit
+aucune donnée des relais de messages, qui refusent les commandes de réveil.
+
+Risques et atténuations :
+- **Corrélation par l'heure** : un adversaire qui voit **à la fois** les dépôts d'un relais de messages et
+  les réveils (relais de réveil et relais de messages chez le même opérateur, ou service de push et
+  relais de messages coopérants) peut relier un dépôt au réveil qui suit et donc une file à un appareil.
+  Atténuations : relais de réveil distinct imposé par le client (refus d'un relais de file), délai
+  aléatoire, regroupement, réveils factices, bruit de trafic des dépôts. Non éliminé : c'est la raison
+  du réglage désactivé par défaut et de l'écran d'explication.
+- **Ancien contact ou contact hostile** : il connaît l'adresse de réveil et peut envoyer des `WAKE` sans
+  fin (épuisement de batterie, « sonde » de présence). Atténuations : preuve de travail par `WAKE`,
+  plafond par heure (12 par défaut, regroupés), réponse toujours « OK » (il n'apprend pas si
+  l'inscription existe), rotation (réactiver les réveils change l'adresse, que les contacts supprimés ne
+  reçoivent pas). Un contact peut aussi diffuser l'adresse : tout le monde peut alors réveiller
+  l'appareil dans la limite du plafond, sans rien apprendre.
+- **Adresse de réveil choisie par un contact** : un contact peut annoncer n'importe quel relais de
+  réveil ; l'appareil qui envoie `WAKE` s'y connecte alors via Tor, sur un circuit isolé, sans aucun
+  identifiant : il ne révèle que « un contact de cet utilisateur vient de déposer quelque chose ».
+- **Le réveil ne déclenche qu'une relève** (règle A4, testé) : un réveil forgé ne peut ni exporter, ni
+  effacer, ni modifier quoi que ce soit ; il coûte une relève via Tor.
+- **Groupes** : les messages de groupe ne réveillent pas (limite) ; ils sont relevés au réveil suivant,
+  à l'ouverture ou par la connexion persistante.
+- **iOS** : Apple exige que le relais APNs détienne la clé d'authentification du titulaire de
+  l'identifiant de l'application ; les utilisateurs iOS dépendent donc du relais de réveil de l'éditeur
+  de leur build (règle E16 : les relais de messages restent interchangeables, et le réveil reste
+  facultatif). iOS limite aussi la fréquence des réveils en arrière-plan à sa discrétion.
+- **Coffre ouvert en arrière-plan** : un réveil ne peut relever que si le coffre est resté ouvert.
+  Android l'exige explicitement (mode « Rester connecté en arrière-plan ») ; sur iOS, le coffre reste
+  ouvert dans l'application suspendue jusqu'au retour au premier plan, où le délai de verrouillage
+  s'applique (comportement antérieur aux réveils, listé dans AUDIT). Application tuée ou verrouillée :
+  les réveils sont ignorés.
+- **iOS, téléphone verrouillé** : le coffre et les données de Tor sont protégés par la protection de
+  données « complète » d'iOS, illisibles quelques secondes après le verrouillage du téléphone ; un réveil
+  reçu téléphone verrouillé échoue donc sans rien relever. L'assouplir (« complète sauf si ouvert »)
+  rendrait les réveils utiles téléphone verrouillé au prix de cette seconde couche de protection :
+  décision de sécurité laissée au propriétaire (règle 10).
+

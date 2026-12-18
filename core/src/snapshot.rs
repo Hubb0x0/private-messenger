@@ -19,8 +19,8 @@ use crate::error::{Error, Result};
 const MAGIC: &[u8; 4] = b"PMST";
 const DIGEST_LEN: usize = 32;
 const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
-/// Version du format d'instantané.
-pub(crate) const VERSION: u8 = 1;
+/// Version du format d'instantané (2 : réveils groupés).
+pub(crate) const VERSION: u8 = 2;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 
@@ -231,7 +231,7 @@ mod tests {
         other[0] = b'X';
         assert!(Reader::new(&other).is_err());
         let mut version = sealed(b"").to_vec();
-        version[4] = 2;
+        version[4] = VERSION.wrapping_add(1);
         assert!(Reader::new(&version).is_err());
         // Corps modifié sans recalcul de l'empreinte.
         let mut altered = sealed(b"\x00").to_vec();

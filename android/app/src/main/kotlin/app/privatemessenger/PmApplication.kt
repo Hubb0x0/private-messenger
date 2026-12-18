@@ -16,7 +16,7 @@ open class PmApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        model = AppModel(createFactory(), ioDispatcher(), { now() }, timing(), createNotifier())
+        model = AppModel(createFactory(), ioDispatcher(), { now() }, timing(), createNotifier(), createDistributors())
     }
 
     /** Accès au cœur Rust ; remplacé dans les tests. */
@@ -25,6 +25,9 @@ open class PmApplication : Application() {
 
     /** Notifications et service de connexion. */
     protected open fun createNotifier(): Notifier = AndroidNotifier(this)
+
+    /** Distributeurs UnifiedPush (réveils, désactivés par défaut). */
+    protected open fun createDistributors(): PushDistributors = AndroidDistributors(this)
 
     /** Un seul appel au cœur à la fois, hors du fil principal. */
     @OptIn(ExperimentalCoroutinesApi::class)

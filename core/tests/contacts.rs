@@ -537,10 +537,14 @@ fn relay_never_receives_a_device_identifier() {
         match cmd {
             Command::New { recipient_pub, .. } => pubs.push(*recipient_pub),
             Command::Key { sender_pub, .. } => pubs.push(*sender_pub),
+            Command::WakeRegister { owner_pub, .. } => pubs.push(*owner_pub),
             Command::Send { .. }
             | Command::Recv { .. }
             | Command::Ack { .. }
-            | Command::Del { .. } => {}
+            | Command::Del { .. }
+            | Command::Wake { .. }
+            | Command::WakeTouch { .. }
+            | Command::WakeDel { .. } => {}
         }
     }
     // 3 contacts × (2 files créées + 2 clés d'envoi enregistrées).

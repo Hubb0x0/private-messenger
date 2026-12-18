@@ -15,6 +15,10 @@ final class FakeState: @unchecked Sendable {
     var noise = 0
     var counter = 0
     let qr = Data([7, 0, 255, 42])
+    /// Inscription de réveil (relais, service, réveils factices), comme le cœur la garde.
+    var wake: (relay: String, service: PushService, cover: CoverWakes)?
+    /// Appels au cœur qui touchent au réseau, dans l'ordre.
+    var calls: [String] = []
 
     func nextId() -> String {
         counter += 1
@@ -88,10 +92,29 @@ final class FakeBackend: Backend, @unchecked Sendable {
     func pendingInvitations() throws -> UInt32 { try open().invitations }
 
     func poll() throws -> [MessengerEvent] {
-        let events = try open().events
-        s.events = []
-        return events
+        try open().calls.append("poll")
+        defer { s.events = [] }
+        return s.events
     }
+
+    func handleWake() throws -> [MessengerEvent] {
+        try open().calls.append("handleWake")
+        defer { s.events = [] }
+        return s.events
+    }
+
+    func enableWake(wakeRelay: String, service: PushService, cover: CoverWakes, defaultRelay: String) throws {
+        guard wakeRelay.hasSuffix(":5224"), wakeRelay != defaultRelay else { throw CoreError.invalidInput.error }
+        try open().calls.append("enableWake")
+        s.wake = (wakeRelay, service, cover)
+    }
+
+    func disableWake() throws {
+        try open().calls.append("disableWake")
+        s.wake = nil
+    }
+
+    func wakeRelay() throws -> String? { try open().wake?.relay }
 
     func postponeExpiry(contact: String) throws { try open().update(contact) { _ in } }
     func rename(contact: String, name: String) throws { try open().update(contact) { $0.name = name } }

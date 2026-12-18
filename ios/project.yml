@@ -23,4 +23,13 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: "Scanner le QR code d'invitation ou de vérification d'un contact."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        # Aucune capacité réseau en arrière-plan ni notification tant que la question APNs est ouverte.
+    # Réveils APNs (tâches 21/22 bis, désactivés par défaut dans l'application) : notification distante en
+    # arrière-plan uniquement ; aucune autre capacité d'arrière-plan. Fichiers générés par XcodeGen.
+    info:
+      path: App/Info.plist
+      properties:
+        UIBackgroundModes: [remote-notification]
+    entitlements:
+      path: App/PrivateMessenger.entitlements
+      properties:
+        aps-environment: development

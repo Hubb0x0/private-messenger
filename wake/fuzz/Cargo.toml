@@ -1,0 +1,24 @@
+[package]
+name = "pm-wake-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+pm-proto = { path = "../../proto" }
+pm-wake = { path = ".." }
+
+# Crate hors workspace : compilée uniquement par `cargo fuzz` (nightly).
+[workspace]
+
+[[bin]]
+name = "wake_state"
+path = "fuzz_targets/wake_state.rs"
+test = false
+doc = false
+bench = false

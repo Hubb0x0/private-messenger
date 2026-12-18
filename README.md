@@ -39,6 +39,10 @@ Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MOD
 - **Adversaire global** capable d'observer tout Internet : Tor et le bruit de trafic atténuent la
   corrélation temporelle, sans l'éliminer.
 - **Révéler que vous utilisez Tor** ou cette application : un observateur réseau peut le deviner.
+- **Réveils (notifications), si vous les activez** (désactivés par défaut) : Apple ou votre distributeur
+  UnifiedPush, ainsi que l'opérateur du relais de réveil, apprennent que votre téléphone utilise
+  l'application et à quels moments il est réveillé (jamais le contenu, l'expéditeur ni la conversation) ;
+  s'ils s'entendent avec votre relais de messages, ils peuvent rapprocher un dépôt et un réveil.
 - **Phrase de passe faible** ou divulguée.
 - **Déni de service** : un relais peut refuser ou perdre des messages (il ne peut pas les lire).
 - **Défauts non encore découverts** : aucune garantie absolue n'existe ; ce logiciel n'est pas audité.

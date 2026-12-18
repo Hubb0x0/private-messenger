@@ -5,11 +5,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.MessengerEvent
 import uniffi.pm_ffi.MessengerException
+import uniffi.pm_ffi.PushService
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.SafetyNumberView
 
@@ -25,6 +27,12 @@ class FakeState {
     var noise = 0
     var counter = 0
     val qr = byteArrayOf(7, 0, -1, 42)
+
+    /** Inscription de réveil (relais, service, réveils factices), comme le cœur la garde. */
+    var wake: Triple<String, PushService, CoverWakes>? = null
+
+    /** Appels au cœur qui touchent au réseau, dans l'ordre. */
+    val calls = mutableListOf<String>()
 
     fun nextId() = "%016x".format(++counter)
 
@@ -95,7 +103,28 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun pendingInvitations(): UInt = open().invitations
 
-    override fun poll(): List<MessengerEvent> = open().events.toList().also { s.events.clear() }
+    override fun poll(): List<MessengerEvent> {
+        open().calls += "poll"
+        return s.events.toList().also { s.events.clear() }
+    }
+
+    override fun handleWake(): List<MessengerEvent> {
+        open().calls += "handleWake"
+        return s.events.toList().also { s.events.clear() }
+    }
+
+    override fun enableWake(wakeRelay: String, service: PushService, cover: CoverWakes, defaultRelay: String) {
+        if (!wakeRelay.endsWith(":5224") || wakeRelay == defaultRelay) throw MessengerException.InvalidInput()
+        open().calls += "enableWake"
+        s.wake = Triple(wakeRelay, service, cover)
+    }
+
+    override fun disableWake() {
+        open().calls += "disableWake"
+        s.wake = null
+    }
+
+    override fun wakeRelay(): String? = open().wake?.first
 
     override fun postponeExpiry(contact: String) = open().update(contact) { it }
 
@@ -199,12 +228,37 @@ class FakeFactory : BackendFactory {
     }
 }
 
+/** Faux distributeurs UnifiedPush : enregistrent les demandes de l'application. */
+class FakeDistributors : PushDistributors {
+    var installed = listOf("org.example.distributor")
+    val sent = mutableListOf<String>()
+
+    override fun available(): List<String> = installed
+
+    override fun register(distributor: String, token: String) {
+        sent += "register $distributor $token"
+    }
+
+    override fun unregister(distributor: String, token: String) {
+        sent += "unregister $distributor $token"
+    }
+
+    override fun ack(distributor: String, token: String, id: String) {
+        sent += "ack $distributor $token $id"
+    }
+
+    /** Jeton de la dernière inscription demandée. */
+    fun lastToken(): String = sent.last { it.startsWith("register ") }.substringAfterLast(' ')
+}
+
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
 class TestApplication : PmApplication() {
     val factory = FakeFactory()
+    val distributors = FakeDistributors()
     var clock = 0L
 
     override fun createFactory(): BackendFactory = factory
+    override fun createDistributors(): PushDistributors = distributors
     override fun ioDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun now(): Long = clock
     override fun timing(): Timing = Timing(pollMs = 0, idleCheckMs = 0, noiseMinMs = 0, noiseMaxMs = 0)

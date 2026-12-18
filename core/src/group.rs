@@ -502,6 +502,15 @@ impl Groups {
         }
     }
 
+    /// Relais des boîtes de groupe (y compris celles en attente d'une invitation).
+    pub(crate) fn mailbox_relays(&self) -> Vec<crate::messenger::RelayAddress> {
+        self.groups
+            .values()
+            .map(|g| g.inbox.relay.clone())
+            .chain(self.pending.iter().map(|p| p.inbox.relay.clone()))
+            .collect()
+    }
+
     /// Instantané : état MLS (magasin OpenMLS), groupes, clés en attente, clés reçues.
     pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
         write_storage(w, self.provider.storage())?;

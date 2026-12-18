@@ -11,6 +11,7 @@ pub mod pow;
 pub mod secrets;
 
 pub use secrets::AuthKey;
+pub use wake::{CoverRate, PushTarget};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -20,6 +21,8 @@ pub const BLOCK_LEN: usize = 16 * 1024;
 pub const VERSION: u8 = 1;
 /// Taille des identifiants de file.
 pub const QUEUE_ID_LEN: usize = 32;
+/// Taille d'un identifiant de réveil.
+pub const WAKE_ID_LEN: usize = 32;
 /// Taille d'un identifiant de blob.
 pub const BLOB_ID_LEN: usize = 16;
 /// Taille d'une clé publique Ed25519.
@@ -44,6 +47,10 @@ const CMD_SEND: u8 = 0x03;
 const CMD_RECV: u8 = 0x04;
 const CMD_ACK: u8 = 0x05;
 const CMD_DEL: u8 = 0x06;
+const CMD_WAKE_REGISTER: u8 = 0x10;
+const CMD_WAKE: u8 = 0x11;
+const CMD_WAKE_TOUCH: u8 = 0x12;
+const CMD_WAKE_DEL: u8 = 0x13;
 
 const RESP_HELLO: u8 = 0x80;
 const RESP_OK: u8 = 0x81;
@@ -51,6 +58,7 @@ const RESP_IDS: u8 = 0x82;
 const RESP_MSG: u8 = 0x83;
 const RESP_EMPTY: u8 = 0x84;
 const RESP_ERR: u8 = 0x85;
+const RESP_WAKE_ID: u8 = 0x86;
 
 /// Erreur de protocole (volontairement sans détail).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +125,13 @@ opaque_id!(
     SessionNonce,
     NONCE_LEN
 );
+opaque_id!(
+    /// Identifiant d'une file de réveil (connu de l'appareil et de ses contacts).
+    WakeId,
+    WAKE_ID_LEN
+);
+
+pub mod wake;
 
 /// Blob chiffré de taille fixe [`BLOB_LEN`] (opaque pour le relais).
 #[derive(Clone, PartialEq, Eq)]
@@ -224,6 +239,31 @@ pub enum Command {
         /// File détruite.
         recv_id: RecvId,
     },
+    /// Inscrit une file de réveil (relais de réveil uniquement ; signée par `owner_pub`, preuve de
+    /// travail exigée).
+    WakeRegister {
+        /// Clé publique propre au réveil (aucun lien avec les clés des files de messages).
+        owner_pub: [u8; PUB_LEN],
+        /// Service de push à contacter.
+        target: PushTarget,
+        /// Réveils factices.
+        cover: CoverRate,
+    },
+    /// Demande un réveil (non signée, preuve de travail exigée ; sans contenu).
+    Wake {
+        /// File de réveil.
+        wake_id: WakeId,
+    },
+    /// Prolonge l'inscription (signée par le propriétaire).
+    WakeTouch {
+        /// File de réveil.
+        wake_id: WakeId,
+    },
+    /// Supprime l'inscription (signée par le propriétaire).
+    WakeDel {
+        /// File de réveil.
+        wake_id: WakeId,
+    },
 }
 
 impl Command {
@@ -235,6 +275,10 @@ impl Command {
             Command::Recv { .. } => CMD_RECV,
             Command::Ack { .. } => CMD_ACK,
             Command::Del { .. } => CMD_DEL,
+            Command::WakeRegister { .. } => CMD_WAKE_REGISTER,
+            Command::Wake { .. } => CMD_WAKE,
+            Command::WakeTouch { .. } => CMD_WAKE_TOUCH,
+            Command::WakeDel { .. } => CMD_WAKE_DEL,
         }
     }
 
@@ -264,6 +308,18 @@ impl Command {
                 b.extend_from_slice(&recv_id.0);
                 b.extend_from_slice(&blob_id.0);
             }
+            Command::WakeRegister {
+                owner_pub,
+                target,
+                cover,
+            } => {
+                b.extend_from_slice(owner_pub);
+                b.push(cover.code());
+                target.encode(&mut b);
+            }
+            Command::Wake { wake_id }
+            | Command::WakeTouch { wake_id }
+            | Command::WakeDel { wake_id } => b.extend_from_slice(&wake_id.0),
         }
         b
     }
@@ -292,6 +348,26 @@ impl Command {
             },
             CMD_DEL => Command::Del {
                 recv_id: RecvId(r.array()?),
+            },
+            CMD_WAKE_REGISTER => {
+                let owner_pub = r.array()?;
+                let [cover] = r.array::<1>()?;
+                let [kind] = r.array::<1>()?;
+                let len = usize::from(u16::from_be_bytes(r.array()?));
+                Command::WakeRegister {
+                    owner_pub,
+                    cover: CoverRate::from_code(cover)?,
+                    target: PushTarget::decode(kind, r.take(len)?)?,
+                }
+            }
+            CMD_WAKE => Command::Wake {
+                wake_id: WakeId(r.array()?),
+            },
+            CMD_WAKE_TOUCH => Command::WakeTouch {
+                wake_id: WakeId(r.array()?),
+            },
+            CMD_WAKE_DEL => Command::WakeDel {
+                wake_id: WakeId(r.array()?),
             },
             _ => return Err(ProtoError::Malformed),
         };
@@ -356,13 +432,18 @@ impl SignedCommand {
         self.pow
     }
 
-    /// Vrai si le relais exige une preuve de travail pour cette commande : création de file et dépôt non
-    /// signé, les seules commandes que n'importe qui peut émettre.
+    /// Vrai si le relais exige une preuve de travail pour cette commande : création de file, dépôt non
+    /// signé, inscription et demande de réveil, les seules commandes que n'importe qui peut émettre.
     pub fn needs_pow(&self) -> bool {
         match self.command {
-            Command::New { .. } => true,
+            Command::New { .. } | Command::WakeRegister { .. } | Command::Wake { .. } => true,
             Command::Send { .. } => self.is_unsigned(),
-            _ => false,
+            Command::Key { .. }
+            | Command::Recv { .. }
+            | Command::Ack { .. }
+            | Command::Del { .. }
+            | Command::WakeTouch { .. }
+            | Command::WakeDel { .. } => false,
         }
     }
 
@@ -485,6 +566,11 @@ pub enum Response {
     Empty,
     /// Erreur.
     Err(ErrorCode),
+    /// File de réveil inscrite.
+    WakeId {
+        /// Identifiant à partager avec les contacts.
+        wake_id: WakeId,
+    },
 }
 
 impl Response {
@@ -509,6 +595,10 @@ impl Response {
                 RESP_MSG
             }
             Response::Empty => RESP_EMPTY,
+            Response::WakeId { wake_id } => {
+                body.extend_from_slice(&wake_id.0);
+                RESP_WAKE_ID
+            }
             Response::Err(e) => {
                 body.push(match e {
                     ErrorCode::Refused => 1,
@@ -544,6 +634,9 @@ impl Response {
                 blob: Blob(Box::new(r.array()?)),
             },
             RESP_EMPTY => Response::Empty,
+            RESP_WAKE_ID => Response::WakeId {
+                wake_id: WakeId(r.array()?),
+            },
             RESP_ERR => Response::Err(match r.array::<1>()? {
                 [1] => ErrorCode::Refused,
                 [2] => ErrorCode::Malformed,
@@ -589,11 +682,17 @@ fn decode_block(block: &[u8]) -> Result<(u8, &[u8])> {
 /// Lecteur séquentiel borné.
 struct Reader<'a>(&'a [u8]);
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (head, rest) = self.0.split_at_checked(N).ok_or(ProtoError::Malformed)?;
         self.0 = rest;
         head.try_into().map_err(|_| ProtoError::Malformed)
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(n).ok_or(ProtoError::Malformed)?;
+        self.0 = rest;
+        Ok(head)
     }
 
     fn finish(&self) -> Result<()> {

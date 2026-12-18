@@ -28,6 +28,24 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   uniquement, durcissement, relais non root, adresse onion v3, dossier du service privé) et affiche
   l'adresse onion. Code ≠ 0 au premier écart.
 
+## Relais de réveil (`pm-wake`, tâches 21/22 bis)
+
+Facultatif : utilisé seulement par les appareils qui ont activé les réveils (désactivés par défaut).
+- `pm-wake --version` ; `pm-wake --config <fichier.toml>` (voir `wake/wake.example.toml`) : mêmes codes
+  de sortie que `pm-relay`. Clé APNs (`[apns] key_file`, facultative) lue au démarrage, bornée à 4 Kio,
+  gardée en mémoire effaçable, jamais affichée.
+- Service d'inscriptions (PROTOCOL §11.1) : `WAKE_REG`, `WAKE`, `WAKE_TOUCH`, `WAKE_DEL` ; refuse toute
+  commande de file (et le relais de messages refuse ses commandes).
+- Envoi des pushs : UnifiedPush (corps RFC 8291 chiffrant un octet constant, sans VAPID) et APNs (réveil
+  en arrière-plan, corps fixe) ; délai aléatoire, regroupement, réveils factices selon la classe choisie
+  par l'appareil, plafond horaire par inscription ; inscription oubliée sur 404/410 du service de push,
+  effacée après `registration_ttl_days` sans prolongation.
+- Connexions sortantes : HTTPS direct vers les seuls points de terminaison inscrits et les serveurs
+  d'Apple (rustls, racines du système, `https` uniquement).
+- Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
+- Image Docker : `wake/Dockerfile` (distroless, utilisateur non root, `wake/docker.toml`) ; à publier en
+  service onion comme `pm-relay`, et chez un autre opérateur que les relais de messages.
+
 ## Protocole (`pm-proto`)
 
 - Encodage et décodage stricts des blocs, commandes et réponses ; signatures Ed25519 liées à la session ;
@@ -143,6 +161,23 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `RelayLink` : interface vers les relais, implémentée par le transport ; le cœur ne fait aucune E/S.
 - `Client::forget(contact)` : efface la session libsignal (octets écrasés) et la clé d'identité mémorisée
   d'un contact (`contact_keys` : magasins qui suppriment réellement, tâche 17).
+
+## Réveils groupés (`pm_core::wake`, `Messenger::enable_wake`, tâches 21/22 bis)
+
+**Désactivés par défaut.**
+- `enable_wake(relais de réveil, cible, réveils factices)` : refuse un relais qui héberge une file de
+  l'appareil ou qui est son relais par défaut ; inscrit l'appareil (clé de propriétaire jetable), supprime
+  l'inscription précédente, partage l'adresse de réveil avec chaque contact (message chiffré de type 13),
+  sauf ceux dont la clé a changé sans validation.
+- `unified_push_target(point de terminaison)` : génère la clé WebPush (P-256) et le secret de
+  l'appareil, jette la clé privée.
+- Après chaque message 1-à-1 déposé, demande au relais de réveil du contact (s'il en a annoncé un) de le
+  réveiller ; un échec n'empêche pas l'envoi.
+- `handle_wake()` : une relève ordinaire, rien d'autre ; le contenu du push n'est jamais lu.
+- Entretien à chaque relève : prolongation quotidienne ; inscription perdue → événement `WakeLost`,
+  contacts prévenus (type 14).
+- `disable_wake()` : supprime l'inscription et prévient les contacts (type 14).
+- Les messages de groupe ne déclenchent pas de réveil.
 
 ## Expiration des contacts inactifs et de l'identité (tâche 17)
 
@@ -260,7 +295,21 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
   - bouton vers l'écran du système qui exempte l'application de l'optimisation de batterie (choix de
     l'utilisateur ; sinon Android peut retarder la relève).
   - Désactivé : aucune relève ni notification quand l'application est verrouillée (coffre fermé).
-  - UnifiedPush : **non implémenté**, en attente de décision (voir DECISIONS, tâche 21).
+- **Réveils UnifiedPush (tâches 21/22 bis)**, **désactivés par défaut**, écran « Réveils : explication et
+  réglage » (ce que cela révèle et ne révèle pas) ; exigent le mode « Rester connecté en arrière-plan »
+  (un réveil ne peut relever que si le coffre est resté ouvert) :
+  - connecteur UnifiedPush écrit dans l'application (`UnifiedPush.kt`, spécification AND_3, aucune
+    bibliothèque tierce) : liste des distributeurs installés (`<queries>`), choix de l'utilisateur,
+    inscription par jeton aléatoire (UUID), accusés de réception `MESSAGE_ACK` ;
+  - récepteur exporté `WakeReceiver` : ne lit que le jeton, le point de terminaison et l'identifiant
+    d'accusé, **jamais le corps du message** ; jeton comparé en temps constant ; coffre fermé ou jeton
+    inconnu : intention ignorée ; un réveil = `handleWake` (une relève ordinaire), puis la notification
+    « Nouveau message » habituelle s'il y a du nouveau ;
+  - point de terminaison reçu → `enableWake` (relais de réveil choisi par l'utilisateur, différent du
+    relais de messages ; réveils factices : aucun, environ 6 ou 24 par jour) ; nouveau point de
+    terminaison → nouvelle inscription ; retrait par le distributeur, refus, désactivation par
+    l'utilisateur ou du mode arrière-plan → `disableWake` ;
+  - relève de secours toutes les 15 min en arrière-plan quand les réveils sont actifs (au lieu de 30 s).
 - Pas encore dans l'application : groupes (disponibles dans le cœur et la liaison), export de sauvegarde
   chiffrée (§5.6, désactivé par défaut de toute façon), choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
@@ -294,9 +343,14 @@ identifiant d'appareil.
   expirant après 2 minutes.
 - **Correctif ancien** (F17) : avertissement si la version majeure d'iOS est antérieure à la version
   courante connue.
-- **Notifications** : **aucune** pour l'instant. Les notifications « aveugles » de §5.8 passeraient par
-  APNs et dépendent de la même décision que UnifiedPush (DECISIONS, tâche 21) ; l'application relève
-  les messages seulement au premier plan.
+- **Réveils APNs (tâches 21/22 bis)**, **désactivés par défaut**, écran « Réveils : explication et
+  réglage » : jeton APNs demandé seulement à l'activation (avec l'autorisation d'afficher des
+  notifications), inscription auprès du relais de réveil choisi (différent du relais de messages),
+  renouvelée si iOS change le jeton ; notification distante en arrière-plan (`remote-notification`, seul
+  mode d'arrière-plan) → `handleWake` (une relève ordinaire ; `userInfo` jamais lu), puis notification
+  locale « Nouveau message » (texte fixe, identifiant unique remplacé) s'il y a du nouveau ;
+  désactivation et réveils perdus (`WakeLost`) signalés. Sans réveils, l'application relève les messages
+  seulement au premier plan.
 - Construction : `scripts/swift-test.sh` (Linux ou macOS : modèle et liaisons testés contre le vrai
   cœur Rust) ; `scripts/ios-build.sh` (macOS + Xcode : xcframework, tests sur simulateur, application).
   Les vues SwiftUI et le code propre à iOS ne sont compilés que par ce second script.

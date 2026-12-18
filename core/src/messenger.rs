@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use pm_proto::{Command, QueueLifetime, RecvId, Response, SendId};
+use pm_proto::{Command, CoverRate, PushTarget, QueueLifetime, RecvId, Response, SendId, WakeId};
 
 use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
@@ -37,6 +37,7 @@ use crate::secrets::{AuthKey, AuthSeed, Identity, QueueKey};
 use crate::session::{CONTACT_ID_LEN, Client, ContactId};
 use crate::snapshot::{Reader, Writer};
 use crate::store::Store;
+use crate::wake::{TOUCH_INTERVAL_SECS, WakeAddress, WakeRegistration};
 
 /// Longueur maximale d'une adresse de relais.
 pub const MAX_RELAY_ADDRESS_LEN: usize = 255;
@@ -160,6 +161,9 @@ pub enum Event {
         /// Groupe (désormais inconnu).
         group: GroupId,
     },
+    /// Le relais de réveil ne connaît plus l'inscription (expirée ou effacée) : les réveils sont
+    /// désactivés localement et les contacts prévenus ; l'application peut les réactiver.
+    WakeLost,
     /// Pièce jointe reçue en entier (tous ses blocs, dans l'ordre, aux bonnes longueurs).
     Attachment {
         /// Expéditeur.
@@ -297,6 +301,10 @@ struct Contact {
     last_seen: u64,
     /// Avertissement d'inactivité déjà émis pour le décompte en cours.
     warned: bool,
+    /// Adresse de réveil partagée par le contact (réveils groupés).
+    wake: Option<WakeAddress>,
+    /// Notre adresse de réveil telle que le contact la connaît (`None` : aucune ou retirée).
+    wake_told: Option<WakeId>,
 }
 
 impl Stage {
@@ -380,6 +388,14 @@ impl Contact {
         w.u32(self.ephemeral);
         w.u64(self.last_seen);
         w.bool(self.warned);
+        WakeAddress::write_opt(self.wake.as_ref(), w)?;
+        match self.wake_told {
+            None => w.u8(0),
+            Some(id) => {
+                w.u8(1);
+                w.raw(id.as_bytes());
+            }
+        }
         Ok(())
     }
 
@@ -418,6 +434,12 @@ impl Contact {
             ephemeral: r.u32()?,
             last_seen: r.u64()?,
             warned: r.bool()?,
+            wake: WakeAddress::read_opt(r)?,
+            wake_told: match r.u8()? {
+                0 => None,
+                1 => Some(WakeId::from_bytes(r.array()?)),
+                _ => return Err(Error::Corrupted),
+            },
         })
     }
 }
@@ -432,6 +454,8 @@ pub struct Messenger {
     queue_lifetime: QueueLifetime,
     /// Groupes MLS (`crate::group`).
     pub(crate) groups: Groups,
+    /// Inscription aux réveils groupés (`None` : désactivés, le défaut).
+    wake: Option<WakeRegistration>,
 }
 
 impl std::fmt::Debug for Messenger {
@@ -449,6 +473,7 @@ impl Messenger {
             inactivity_limit: None,
             queue_lifetime: QueueLifetime::Relay,
             groups: Groups::new(),
+            wake: None,
         })
     }
 
@@ -480,6 +505,13 @@ impl Messenger {
             QueueLifetime::Week => 1,
             QueueLifetime::Month => 2,
         });
+        match &self.wake {
+            None => w.u8(0),
+            Some(reg) => {
+                w.u8(1);
+                reg.write(&mut w)?;
+            }
+        }
         self.groups.write(&mut w)?;
         w.finish()
     }
@@ -523,6 +555,11 @@ impl Messenger {
             2 => QueueLifetime::Month,
             _ => return Err(Error::Corrupted),
         };
+        let wake = match r.u8()? {
+            0 => None,
+            1 => Some(WakeRegistration::read(&mut r)?),
+            _ => return Err(Error::Corrupted),
+        };
         let groups = Groups::read(&mut r)?;
         r.end()?;
         Ok(Self {
@@ -531,6 +568,7 @@ impl Messenger {
             inactivity_limit,
             queue_lifetime,
             groups,
+            wake,
         })
     }
 
@@ -679,6 +717,8 @@ impl Messenger {
                 ephemeral: 0,
                 last_seen: now,
                 warned: false,
+                wake: None,
+                wake_told: None,
             },
         );
         Ok(invitation)
@@ -728,6 +768,8 @@ impl Messenger {
                         ephemeral: 0,
                         last_seen: now,
                         warned: false,
+                        wake: None,
+                        wake_told: None,
                     },
                 );
                 Ok(contact)
@@ -1014,7 +1056,24 @@ impl Messenger {
                 blob,
             },
             Some(send.auth.key()),
-        ))
+        ))?;
+        self.wake_contact(link, contact);
+        Ok(())
+    }
+
+    /// Demande au relais de réveil du contact de le réveiller (s'il a partagé une adresse). Au mieux :
+    /// un échec n'empêche pas l'envoi (le contact relèvera de toute façon à l'ouverture). Non signée :
+    /// le relais de réveil ne sait pas qui réveille.
+    fn wake_contact(&self, link: &mut dyn RelayLink, contact: &ContactId) {
+        if let Some(address) = self.contacts.get(contact).and_then(|c| c.wake.as_ref()) {
+            let _ = link.request(
+                address.relay(),
+                Command::Wake {
+                    wake_id: address.wake_id(),
+                },
+                None,
+            );
+        }
     }
 
     /// Supprime un contact : sa file de réception est détruite sur le relais, sa session et ses clés
@@ -1076,7 +1135,147 @@ impl Messenger {
         self.poll_groups(link, &mut events)?;
         // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
         events.extend(self.expire_inactive(link, now));
+        events.extend(self.maintain_wake(link, now));
         Ok(events)
+    }
+
+    /// Réception d'un réveil (push vide) : **une relève normale, rien d'autre** (règle A4). La charge
+    /// utile du push n'est ni transmise ni lue ; un réveil factice donne une relève sans résultat.
+    pub fn handle_wake(&mut self, link: &mut dyn RelayLink, now: u64) -> Result<Vec<Event>> {
+        self.poll(link, now)
+    }
+
+    /// Adresse de réveil de l'appareil (`None` : réveils désactivés).
+    pub fn wake_address(&self) -> Option<&WakeAddress> {
+        self.wake.as_ref().map(|w| &w.address)
+    }
+
+    /// Relais qui portent nos files de messages (contacts, invitations, boîtes de groupe).
+    pub fn message_relays(&self) -> Vec<RelayAddress> {
+        let mut relays: Vec<RelayAddress> = self
+            .contacts
+            .values()
+            .map(|c| c.recv.relay.clone())
+            .collect();
+        relays.extend(self.groups.mailbox_relays());
+        relays.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        relays.dedup();
+        relays
+    }
+
+    /// Active (ou remplace) les réveils groupés : inscription sur `relay` via le lien (Tor), puis envoi
+    /// de l'adresse aux contacts. `relay` doit être distinct de tous nos relais de messages, y compris
+    /// `also_excluded` (relais par défaut de l'application) : [`Error::InvalidParams`] sinon, et rien
+    /// n'est envoyé. Une inscription précédente est supprimée (au mieux) après la nouvelle.
+    pub fn enable_wake(
+        &mut self,
+        link: &mut dyn RelayLink,
+        relay: &RelayAddress,
+        target: PushTarget,
+        cover: CoverRate,
+        also_excluded: &[RelayAddress],
+        now: u64,
+    ) -> Result<()> {
+        if also_excluded.contains(relay) || self.message_relays().contains(relay) {
+            return Err(Error::InvalidParams);
+        }
+        let owner = random_auth()?;
+        let response = link.request(
+            relay,
+            Command::WakeRegister {
+                owner_pub: owner.key().public(),
+                target,
+                cover,
+            },
+            Some(owner.key()),
+        )?;
+        let Response::WakeId { wake_id } = response else {
+            return Err(Error::Relay);
+        };
+        let previous = self.wake.replace(WakeRegistration {
+            address: WakeAddress::new(relay.clone(), wake_id),
+            owner,
+            touched_at: now,
+        });
+        if let Some(old) = previous {
+            let _ = delete_wake(link, &old);
+        }
+        self.share_wake(link);
+        Ok(())
+    }
+
+    /// Désactive les réveils : inscription supprimée sur le relais de réveil (au mieux) et contacts
+    /// prévenus (`WakeClear`). L'état local est effacé même si le réseau est injoignable.
+    pub fn disable_wake(&mut self, link: &mut dyn RelayLink) {
+        if let Some(old) = self.wake.take() {
+            let _ = delete_wake(link, &old);
+        }
+        self.share_wake(link);
+    }
+
+    /// Met les contacts prêts à jour de notre adresse de réveil (envoi de `WakeAddress` ou de
+    /// `WakeClear` à ceux qui ne la connaissent pas encore). Au mieux : un échec sera repris à la
+    /// prochaine relève.
+    fn share_wake(&mut self, link: &mut dyn RelayLink) {
+        let current = self.wake.as_ref().map(|w| w.address.clone());
+        let current_id = current.as_ref().map(WakeAddress::wake_id);
+        let pending: Vec<ContactId> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| c.stage == Stage::Ready && c.wake_told != current_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in pending {
+            // Pas d'envoi à un contact dont la clé a changé sans validation (règle C9).
+            if !matches!(self.client.pending_identity_change(&id), Ok(None)) {
+                continue;
+            }
+            let body = match &current {
+                Some(a) => Body::WakeAddress(a.clone()),
+                None => Body::WakeClear,
+            };
+            let Ok(id_msg) = MessageId::random() else {
+                return;
+            };
+            let Ok(message) = AppMessage::new(id_msg, None, 0, body) else {
+                return;
+            };
+            let Ok(plain) = message.encode() else {
+                return;
+            };
+            if self.send_plain(link, &id, &plain).is_ok()
+                && let Some(c) = self.contacts.get_mut(&id)
+            {
+                c.wake_told = current_id;
+            }
+        }
+    }
+
+    /// Après une relève : partage de l'adresse avec les nouveaux contacts et prolongation quotidienne de
+    /// l'inscription. Une inscription inconnue du relais est oubliée ([`Event::WakeLost`]).
+    fn maintain_wake(&mut self, link: &mut dyn RelayLink, now: u64) -> Option<Event> {
+        let mut lost = false;
+        if let Some(reg) = &mut self.wake
+            && now.saturating_sub(reg.touched_at) >= TOUCH_INTERVAL_SECS
+        {
+            match link.request(
+                reg.address.relay(),
+                Command::WakeTouch {
+                    wake_id: reg.address.wake_id(),
+                },
+                Some(reg.owner.key()),
+            ) {
+                Ok(Response::Ok) => reg.touched_at = now,
+                Ok(Response::Err(pm_proto::ErrorCode::Refused)) => lost = true,
+                // Réseau injoignable ou autre réponse : nouvel essai à la prochaine relève.
+                _ => {}
+            }
+        }
+        if lost {
+            self.wake = None;
+        }
+        self.share_wake(link);
+        lost.then_some(Event::WakeLost)
     }
 
     fn expire_invitations(&mut self, link: &mut dyn RelayLink, now: u64) {
@@ -1134,6 +1333,20 @@ impl Messenger {
             };
             return Ok(match message.body() {
                 Body::Noise => None,
+                // Adresse de réveil du contact : conservée, rien d'autre (A4). Elle ne servira qu'après
+                // nos propres dépôts chez lui.
+                Body::WakeAddress(address) => {
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        c.wake = Some(address.clone());
+                    }
+                    None
+                }
+                Body::WakeClear => {
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        c.wake = None;
+                    }
+                    None
+                }
                 // Clé de groupe partagée par le contact : validée et conservée, rien d'autre (A4).
                 Body::GroupKey(bytes) => self.groups.on_key_package(id, bytes),
                 Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
@@ -1288,6 +1501,16 @@ pub(crate) fn delete_queue(link: &mut dyn RelayLink, q: &RecvQueue) -> Result<()
     ))
 }
 
+fn delete_wake(link: &mut dyn RelayLink, reg: &WakeRegistration) -> Result<()> {
+    expect_ok(link.request(
+        reg.address.relay(),
+        Command::WakeDel {
+            wake_id: reg.address.wake_id(),
+        },
+        Some(reg.owner.key()),
+    ))
+}
+
 pub(crate) fn expect_ok(r: Result<Response>) -> Result<()> {
     match r? {
         Response::Ok => Ok(()),
@@ -1357,6 +1580,8 @@ mod tests {
                 ephemeral: 0,
                 last_seen: 0,
                 warned: false,
+                wake: None,
+                wake_told: None,
             },
         );
         (alice, b, bob, a)

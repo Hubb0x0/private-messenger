@@ -742,3 +742,103 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   GHSA-xxph-c9ww-hj94 (allocation non bornée à la désérialisation Java). L'application n'utilise pas la
   désérialisation Java, mais la version corrigée 33.7.2-android est imposée par une contrainte Gradle
   (empreintes vérifiées sur deux miroirs). Aucune exception n'est nécessaire à ce jour.
+
+## 2026-12-18 — Tâches 21/22 bis : réveils groupés (notifications, option c, décision du propriétaire)
+
+Le propriétaire a choisi l'option (c) de la question ouverte de la tâche 21 : **une file de réveil par
+appareil, désactivée par défaut**. Par défaut, rien ne change : Android garde la connexion persistante
+(tâche 21), iOS n'a pas de notification quand l'application est fermée.
+
+- **Relais de réveil séparé** (`pm-wake`, nouveau binaire, même cadre de blocs de 16 Kio et même
+  session que `pm-relay`, joint par Tor). Le relais de messages **refuse** les quatre commandes de réveil
+  et le relais de réveil refuse toutes les commandes de file (tests des deux côtés) : le relais de
+  messages ne fait toujours aucune connexion sortante, et aucun relais ne cumule « qui dépose » et
+  « quel appareil est réveillé ». Le client refuse comme relais de réveil un relais déjà utilisé pour
+  ses files (contacts et boîtes de groupe) ou son relais par défaut (`InvalidParams`).
+- **Commandes** : `WAKE_REG` 0x10 (signée par une clé de propriétaire jetable propre à l'inscription,
+  avec preuve de travail), `WAKE` 0x11 (non signée, preuve de travail, **toujours « OK »** : pas d'oracle
+  d'existence pour un ancien contact), `WAKE_TOUCH` 0x12 et `WAKE_DEL` 0x13 (signées par le
+  propriétaire ; vérification factice pour un identifiant inconnu). Réponse `WAKE_ID` 0x86.
+- **Le réveil ne transporte rien.** Le contact apprend l'adresse de réveil (`wake_id` aléatoire de 32
+  octets + adresse du relais de réveil) par un message chiffré de la session (`Body::WakeAddress`,
+  type 13 ; `Body::WakeClear`, type 14, pour l'oublier), puis, après chaque dépôt réussi, envoie `WAKE`.
+  Le relais de réveil pousse au service de push un message **sans contenu, sans identifiant de
+  conversation, sans compteur**. À la réception, l'appareil fait **exactement une relève normale**
+  (`handle_wake` = `poll`, test de trace identique) : règle A4, aucune autre action.
+- **Délai aléatoire, regroupement, réveils factices, plafond** : chaque push part après un délai
+  uniforme dans [min, max] (défaut 5–60 s, plafond 900 s) ; un `WAKE` reçu alors qu'un push est déjà
+  prévu n'en ajoute pas (regroupement) ; réveils factices optionnels (classe `Off`/`Low` 6 par jour/
+  `High` 24 par jour, intervalle uniforme sur [0, 2 × moyenne], même délai que les vrais : indiscernables
+  pour le service de push, **pas** pour l'opérateur du relais de réveil qui les crée) ; plafond par
+  inscription (défaut 12 pushs par heure, factices compris), le surplus est regroupé à la sortie de la
+  fenêtre. L'appareil prolonge son inscription une fois par jour (`WAKE_TOUCH`) ; sans prolongation,
+  effacement après 30 jours (1 à 90).
+- **Rotation** : réactiver les réveils crée une nouvelle inscription (nouvelle clé de propriétaire,
+  nouveau `wake_id`), supprime l'ancienne et partage la nouvelle adresse ; désactiver supprime
+  l'inscription et envoie `WakeClear` aux contacts. Un contact dont la clé a changé (règle C9) ne reçoit
+  pas l'adresse tant que le changement n'est pas validé.
+- **UnifiedPush (Android)** : la spécification AND_3 impose un corps chiffré RFC 8291 (`aes128gcm`) de
+  1 à 4096 octets. L'appareil génère une paire P-256 et un secret de 16 octets (`p256`, RustCrypto) et
+  **jette aussitôt la clé privée** : personne, pas même l'appareil, ne peut déchiffrer le corps. Le relais
+  chiffre avec `ece` (Mozilla, voir dépendances). Pas de VAPID : il identifierait le relais de réveil
+  auprès du serveur de push sans rien protéger ici (le point de terminaison est déjà secret).
+- **Réveils : clair constant.** RFC 8291 encode tout clair dans un enregistrement suivi d'un délimiteur ;
+  `ece` 2.4.2 refuse néanmoins un clair vide (`Error::ZeroPlaintext`) et implémenter RFC 8291 nous-mêmes
+  est interdit (règle 1). Le clair de **tout** réveil est donc la constante `WAKE_PLAINTEXT = [0]`, la même
+  pour tous les réveils de tous les appareils : elle ne porte aucune information (ni contenu, ni
+  conversation, ni compteur), elle est chiffrée pour une clé dont la partie privée n'existe plus, et
+  l'application Android ne lit jamais le corps reçu. Correction de test (règle 6) : les deux tests de
+  `wake/tests/push.rs` qui attendaient un clair vide attendent désormais exactement cette constante,
+  ce qui reste la vérification « le réveil ne transporte rien ».
+- **APNs (iOS)** : corps fixe `{"aps":{"content-available":1}}`, `apns-push-type: background`, priorité 5,
+  jeton JWT ES256 (clé `.p8` du titulaire de l'identifiant de l'application, mise en cache 40 min,
+  jamais journalisée) ; sans section `[apns]`, les inscriptions iOS sont refusées. Apple n'accepte les
+  pushs que du titulaire de l'identifiant d'application : quiconque publie l'application iOS doit
+  exploiter (ou confier) un relais de réveil iOS. Les relais restent interchangeables pour Android.
+- **Connexions sortantes du relais de réveil** : HTTPS direct (pas via Tor) vers le service de push, avec
+  rustls (`ring`, comme la décision TLS de Tor) et les racines du système. Le relais est un serveur
+  public, son adresse n'est pas une donnée d'utilisateur ; le service de push la voit de toute façon.
+  Réponses 404/410 : inscription oubliée (le client le découvre au `WAKE_TOUCH` suivant : événement
+  `WakeLost`, l'application propose de réactiver).
+- **Isolation des circuits Tor** : une clé d'isolation jetable pour `WAKE_REG`, et le `wake_id` pour les
+  autres commandes de réveil, distincte de toutes les clés de file : le relais de réveil ne voit pas les
+  circuits des files.
+- **Groupes : pas de réveil (limite documentée).** Un message de groupe ne déclenche pas de réveil
+  (l'adresse est partagée par session 1-à-1 seulement) ; il est relevé au réveil suivant, à l'ouverture
+  ou par la connexion persistante. Étendre aux groupes demanderait de diffuser l'adresse de réveil à tous
+  les membres : reporté, listé dans AUDIT.
+- **Correction de test (règle 6)** : `snapshot::tests::bad_header_digest_booleans_and_counts_are_rejected`
+  écrivait la valeur 2 comme « mauvaise version » ; le format de l'instantané passe en version 2 (champ
+  d'inscription de réveil), la valeur devient donc valide. Le test utilise désormais `VERSION + 1`, ce
+  qui garde son intention (une version inconnue est refusée) quelle que soit la version courante.
+- **Android** : connecteur UnifiedPush écrit dans l'application (quelques intentions, spécification AND_3)
+  plutôt que la bibliothèque `org.unifiedpush.android:connector` (dépendance de plus, et elle déchiffre
+  et transmet le corps du message, que nous ne voulons pas lire). Pas d'activité de lien
+  (`unifiedpush://link`) ni de service `RAISE_TO_FOREGROUND` : le distributeur est choisi dans la liste
+  de l'application, et le service de premier plan tourne déjà. Les réveils **exigent** le mode « Rester
+  connecté en arrière-plan » (coffre ouvert) ; ils remplacent alors la relève toutes les 30 s par une
+  relève de secours toutes les 15 min (messages de groupe, réveil perdu). **Avertissement lint
+  `ExportedReceiver` conservé** (non masqué) : la spécification impose un récepteur exporté sans
+  permission (un distributeur n'en détient aucune) ; atténuations : jeton aléatoire comparé en temps
+  constant, corps jamais lu, un réveil ne fait qu'une relève (A4), coffre fermé = ignoré.
+- **iOS** : jeton APNs demandé seulement à l'activation ; seul mode d'arrière-plan
+  `remote-notification` ; notification locale « Nouveau message » au texte fixe. La protection de
+  données « complète » du coffre est **conservée** : un réveil reçu téléphone verrouillé ne peut pas lire
+  le coffre et échoue sans effet. L'assouplir est une décision de sécurité soumise au propriétaire
+  (règle 10, voir THREAT_MODEL « Réveils »).
+- **Version de l'instantané 2** : les instantanés de version 1 sont refusés (aucune version publiée,
+  prototype) ; une migration sera nécessaire à partir de la première release.
+
+| Dépendance | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `ece` (sans fonctionnalités par défaut, `backend-openssl`) | 2.4.2 | MPL-2.0 | Chiffrement RFC 8291 / RFC 8188 exigé par UnifiedPush, bibliothèque de Mozilla (Firefox, serveur autopush) | Implémentation maison (interdite, règle 1) ; `web-push` (s'appuie sur `ece` et ajoute un client HTTP) ; `http_ece` (peu utilisée) |
+| `openssl` (`vendored`) | 0.10.82 (`openssl-src` 300.6.1+3.6.3) | Apache-2.0 | Fournisseur de primitives de `ece` ; OpenSSL 3.6 déjà embarqué par SQLCipher (`rusqlite`), compilé depuis les sources pour un build identique partout | OpenSSL du système (versions variables) ; pas de backend RustCrypto dans `ece` |
+| `p256` (`arithmetic`, `std` dans le cœur ; `ecdsa`, `pkcs8`, `pem` dans `pm-wake`) | 0.13.2 | Apache-2.0 / MIT | Cœur : générer la clé WebPush de l'appareil ; relais : valider la clé à l'inscription et signer le JWT ES256 d'APNs (RustCrypto) | `ring` (pas d'import de clé PKCS#8 P-256 en dehors de son format, pas de validation de point publique) |
+| `hyper` / `hyper-util` / `http` / `http-body-util` | 1.13.1 / 0.1.22 / 1.6.0 / 0.1.5 | MIT | Client HTTP/1.1 et HTTP/2 (APNs exige HTTP/2) du relais de réveil, et serveur local des tests | `reqwest` (beaucoup plus de dépendances par défaut) |
+| `hyper-rustls` (`ring`, `native-tokio`, `tls12`) / `rustls` | 0.27.11 / 0.23.49 | Apache-2.0 / MIT / ISC | TLS du client, fournisseur `ring` (cohérent avec la décision TLS de Tor) ; racines de confiance du système (`rustls-native-certs` 0.8.5) | `native-tls` (OpenSSL du système) ; `webpki-roots` (liste figée dans le binaire) |
+| `base64` | 0.22.1 | MIT / Apache-2.0 | JWT d'APNs ; version imposée par `ece` (doublon avec la 0.23.1 déjà présente, inévitable tant que `ece` n'est pas mise à jour) | — |
+
+Crates transitives nouvelles : `h2` 0.4.21, `tokio-rustls` 0.26.6, `atomic-waker`, `http-body`,
+`tower-service`, `try-lock`, `want`, `openssl-probe`, `openssl-macros`, `foreign-types(-shared)`, et,
+selon la plateforme, `security-framework(-sys)`, `core-foundation` et `schannel` (racines de confiance).
+`openssl-sys` et `openssl-src` étaient déjà présentes (SQLCipher). `cargo audit` et `cargo deny check` : aucune alerte.

@@ -171,6 +171,102 @@ final class RealCoreTests: XCTestCase {
     }
 }
 
+/// Faux système de notifications : enregistre les demandes du modèle.
+@MainActor
+final class FakePush: PushPlatform {
+    let sandbox = true
+    var registered = 0
+    var unregistered = 0
+    var shown = 0
+
+    func register() async { registered += 1 }
+    func unregister() { unregistered += 1 }
+    func notifyNewMessages() { shown += 1 }
+}
+
+@MainActor
+final class WakeTests: XCTestCase {
+    private let pass = Data("cheval correct pile agrafe".utf8)
+    private let relay = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz234567.onion:5223"
+    private let wakeRelay = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba765432.onion:5224"
+    private let token = Data(repeating: 0xab, count: 32)
+    private var factory: FakeFactory!
+    private var push: FakePush!
+    private var model: AppModel!
+
+    override func setUp() async throws {
+        factory = FakeFactory()
+        push = FakePush()
+        model = AppModel(factory: factory, clock: { 0 },
+                         timing: Timing(pollSecs: 0, idleCheckSecs: 0, noiseMinSecs: 0, noiseMaxSecs: 0), push: push)
+        await model.createAccount(passphrase: pass, confirm: pass, relay: relay)
+    }
+
+    private func enable() async {
+        await model.enableWake(relay: wakeRelay, cover: .low)
+        XCTAssertTrue(model.settings.wakePending)
+        XCTAssertNil(factory.state.wake, "rien d'inscrit avant le jeton APNs")
+        await model.onPushToken(token)
+    }
+
+    func testWakesAreOffByDefaultAndNothingIsRegistered() async {
+        XCTAssertFalse(model.settings.wake || model.settings.wakePending)
+        XCTAssertEqual(push.registered, 0)
+        // Un jeton spontané (sans activation) n'inscrit rien ; même relais que les messages : refusé.
+        await model.onPushToken(token)
+        await model.enableWake(relay: relay, cover: .off)
+        XCTAssertNotNil(model.error)
+        XCTAssertNil(factory.state.wake)
+        XCTAssertEqual(push.registered, 0)
+        XCTAssertFalse(factory.state.calls.contains { $0.contains("Wake") })
+    }
+
+    func testAnApnsWakeTriggersOnlyANormalPollAndAContentFreeNotification() async throws {
+        await enable()
+        let w = try XCTUnwrap(factory.state.wake)
+        XCTAssertEqual(w.relay, wakeRelay)
+        XCTAssertEqual(w.service, .apns(token: token, sandbox: true))
+        XCTAssertEqual(w.cover, .low)
+        XCTAssertTrue(model.settings.wake)
+        XCTAssertEqual(push.registered, 1)
+
+        await model.accept(link: "pm1:invitation", name: "Alice")
+        let alice = factory.state.contacts.first { $0.name == "Alice" }!.id
+        factory.state.calls = []
+        model.onBackground()
+        factory.state.receive(alice, "tu dors ?")
+        let first = await model.handleWake()
+        let second = await model.handleWake()
+        XCTAssertTrue(first)
+        XCTAssertFalse(second)
+        XCTAssertEqual(factory.state.calls, ["handleWake", "handleWake"])
+        XCTAssertEqual(push.shown, 1, "une notification « Nouveau message », sans contenu")
+        XCTAssertEqual(AppModel.messageText, "Nouveau message")
+
+        // Coffre fermé : rien n'est possible.
+        model.lock()
+        factory.state.calls = []
+        let locked = await model.handleWake()
+        XCTAssertFalse(locked)
+        XCTAssertTrue(factory.state.calls.isEmpty)
+    }
+
+    func testWakesCanBeDisabledAndALostRegistrationIsReported() async {
+        await enable()
+        await model.disableWake()
+        XCTAssertNil(factory.state.wake)
+        XCTAssertFalse(model.settings.wake)
+        XCTAssertEqual(push.unregistered, 1)
+
+        await enable()
+        factory.state.events.append(.wakeLost)
+        await model.pollOnce()
+        XCTAssertFalse(model.settings.wake)
+        XCTAssertEqual(push.unregistered, 2)
+        XCTAssertNotNil(model.notice)
+    }
+}
+
 final class FormatTests: XCTestCase {
     func testDurationsAndSystemVersionWarning() {
         XCTAssertEqual(duration(300), "5 min")

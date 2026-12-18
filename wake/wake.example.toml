@@ -1,0 +1,25 @@
+# Configuration du relais de réveil pm-wake. Tous les champs sont facultatifs (valeurs par défaut
+# ci-dessous). Champs inconnus refusés. Voir docs/PROTOCOL.md §11.
+#
+# Ce relais doit être DISTINCT des relais de messages (idéalement chez un autre opérateur) : réunis, ils
+# pourraient relier par l'heure un dépôt de message au réveil qui le suit.
+
+# Adresse d'écoute. Laisser en local : le relais doit n'être joignable que par son service onion Tor.
+listen = "127.0.0.1:5224"
+
+max_registrations = 100000   # inscriptions (une par appareil qui a activé les réveils)
+min_delay_secs = 5           # délai aléatoire avant chaque push : tiré entre min et max (max ≤ 900 s)
+max_delay_secs = 60
+max_pushes_per_hour = 12     # plafond par inscription, réveils factices compris (1 à 60)
+registration_ttl_days = 30   # effacement d'une inscription que son appareil ne prolonge plus (1 à 90)
+idle_timeout_secs = 120      # fermeture des connexions inactives (1 à 3600 s)
+max_connections = 1024       # connexions simultanées
+pow_bits = 20                # preuve de travail exigée pour s'inscrire et pour demander un réveil
+
+# Réveils iOS : clé d'authentification APNs du titulaire de l'identifiant de l'application (Apple
+# n'accepte les pushs que de lui). Sans cette section, les inscriptions iOS sont refusées.
+# [apns]
+# team_id = "ABCDE12345"
+# key_id = "KEY1234567"
+# topic = "org.example.privatemessenger"
+# key_file = "/run/secrets/apns.p8"

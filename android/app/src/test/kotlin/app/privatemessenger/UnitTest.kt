@@ -56,4 +56,30 @@ class UnitTest {
         assertEquals("1 j", duration(86_400))
         assertEquals("4 sem.", duration(2_419_200))
     }
+
+    @Test
+    fun unified_push_intents_are_parsed_strictly_and_never_carry_a_payload() {
+        val t = "0f1e2d3c-4b5a-4968-8776-655443322110"
+        assertEquals(PushSignal.Wake(t, null), UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, t, null, null))
+        assertEquals(PushSignal.Wake(t, "42"), UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, t, null, "42"))
+        assertEquals(
+            PushSignal.NewEndpoint(t, "https://push.example/up", null),
+            UnifiedPush.parse(UnifiedPush.ACTION_NEW_ENDPOINT, t, "https://push.example/up", null),
+        )
+        // Point de terminaison absent, non https ou trop long : échec d'inscription.
+        assertEquals(PushSignal.Failed(t), UnifiedPush.parse(UnifiedPush.ACTION_NEW_ENDPOINT, t, null, null))
+        assertEquals(PushSignal.Failed(t), UnifiedPush.parse(UnifiedPush.ACTION_NEW_ENDPOINT, t, "http://x", null))
+        assertEquals(
+            PushSignal.Failed(t),
+            UnifiedPush.parse(UnifiedPush.ACTION_NEW_ENDPOINT, t, "https://" + "a".repeat(1000), null),
+        )
+        assertEquals(PushSignal.Unregistered(t), UnifiedPush.parse(UnifiedPush.ACTION_UNREGISTERED, t, null, null))
+        // Sans jeton, jeton trop long, action inconnue ou indisponibilité temporaire : ignorée.
+        assertEquals(PushSignal.Ignored, UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, null, null, null))
+        assertEquals(PushSignal.Ignored, UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, "x".repeat(101), null, null))
+        assertEquals(PushSignal.Ignored, UnifiedPush.parse("org.example.OTHER", t, null, null))
+        assertEquals(PushSignal.Ignored, UnifiedPush.parse(UnifiedPush.ACTION_TEMP_UNAVAILABLE, t, null, null))
+        // Identifiant d'accusé hors bornes : réveil sans accusé.
+        assertEquals(PushSignal.Wake(t, null), UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, t, null, "i".repeat(101)))
+    }
 }

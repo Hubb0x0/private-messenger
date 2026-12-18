@@ -274,3 +274,29 @@ falsification fait : build refusé) ; un test Swift a trouvé un écart de la li
    authentifié par le coffre, mais à durcir) ; campagne de fuzzing longue en tâche 25.
 7. **Restent des phases précédentes** : reprise d'une poignée de main interrompue, rotation de la
    pré-clé signée, déni de service par calcul ; points 2–4 de la revue de phase 4 (groupes, horloge).
+
+## Réveils groupés — notifications, option (c) (2026-12-18)
+
+**Livré** (désactivé par défaut) : relais de réveil séparé `pm-wake`, commandes de réveil refusées par
+le relais de messages, adresse de réveil partagée par session chiffrée, réveil = relève ordinaire (A4),
+délai aléatoire, regroupement, plafond horaire, réveils factices, rotation ; connecteur UnifiedPush
+Android et réveils APNs iOS avec écran d'explication. Tests à chaque niveau (proto, relais, `pm-wake`,
+cœur, FFI, bout en bout TCP, Android, Swift) ; fuzz `wake_state`, `blocks`, `app_message`, `snapshot`
+(331 s chacun, aucun plantage).
+
+**Risques restants**
+1. **Corrélation dépôt → réveil** par un adversaire qui voit le relais de messages et le service de push
+   (ou le relais de réveil) : atténuée (relais distincts imposés, délai, regroupement, factices), pas
+   éliminée ; c'est pourquoi l'option est désactivée par défaut et expliquée à l'activation.
+2. **Groupes** : aucun réveil pour un message de groupe (relève de secours, ouverture, connexion
+   persistante).
+3. **iOS** : réveil sans effet téléphone verrouillé (protection de données « complète » conservée,
+   décision du propriétaire attendue) ; relais APNs nécessairement celui de l'éditeur du build iOS ;
+   coffre ouvert dans l'application suspendue jusqu'au retour au premier plan (antérieur aux réveils).
+4. **Ancien contact** : peut réveiller jusqu'au plafond horaire tant que l'adresse n'a pas été changée.
+5. **Récepteur Android exporté sans permission** (imposé par UnifiedPush) : jeton, corps jamais lu,
+   effet limité à une relève.
+6. **Clair constant** des pushs UnifiedPush (octet `0x00`, exigence de RFC 8291 et de `ece`) : aucune
+   information, mais écart à la lettre de « réveil vide » (voir DECISIONS).
+7. **Non exécuté sur appareil réel** ni contre un vrai distributeur UnifiedPush ou APNs.
+

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["core", "proto", "transport", "relay", "tests", "ffi", "ffi/bindgen", "release"]
-exclude = ["core/fuzz", "relay/fuzz", "release/fuzz"]
+members = ["core", "proto", "transport", "relay", "wake", "tests", "ffi", "ffi/bindgen", "release"]
+exclude = ["core/fuzz", "relay/fuzz", "release/fuzz", "wake/fuzz"]
 
 [workspace.package]
 version = "0.0.1"

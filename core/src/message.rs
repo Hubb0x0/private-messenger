@@ -6,7 +6,7 @@
 //! | octets | champ |
 //! |---|---|
 //! | 0 | version (= 1) |
-//! | 1 | type : 1 texte, 2 pièce jointe (en-tête), 3 modification, 4 suppression, 5 accusé, 6 éphémère, 7 factice, 11 bloc de pièce jointe (8 à 10 : poignée de main) |
+//! | 1 | type : 1 texte, 2 pièce jointe (en-tête), 3 modification, 4 suppression, 5 accusé, 6 éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe, 13 adresse de réveil, 14 retrait de l'adresse de réveil (8 à 10 : poignée de main) |
 //! | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 //! | 3 | réservé (zéro) |
 //! | 4..20 | identifiant du message |
@@ -19,7 +19,8 @@
 //! suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé) ; factice = vide ;
 //! pièce jointe = genre (u8 : 1 image, 2 fichier, 3 note vocale) ‖ taille u32 ‖ longueur du type MIME (u8)
 //! ‖ type MIME ‖ longueur du nom (u8, 0 = aucun) ‖ nom UTF-8 ; bloc = pièce jointe (16 o) ‖ indice u16 ‖
-//! données (1 à [`CHUNK_LEN`] octets). Une pièce jointe est envoyée comme un en-tête suivi de ses blocs,
+//! données (1 à [`CHUNK_LEN`] octets) ; adresse de réveil = identifiant (32 o) ‖ longueur de l'adresse du
+//! relais de réveil (u8) ‖ adresse ; retrait de l'adresse de réveil = vide. Une pièce jointe est envoyée comme un en-tête suivi de ses blocs,
 //! chacun étant un message ordinaire de taille fixe (PROTOCOL §7).
 
 use rand::TryRngCore;
@@ -27,6 +28,8 @@ use rand::rngs::OsRng;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::messenger::RelayAddress;
+use crate::wake::WakeAddress;
 
 /// Taille fixe d'un message applicatif encodé (octets).
 pub const APP_MESSAGE_LEN: usize = 8192;
@@ -53,6 +56,8 @@ const KIND_ATTACHMENT: u8 = 2;
 /// 8 à 10 sont pris par la poignée de main (`handshake`), qui partage le même canal chiffré.
 const KIND_CHUNK: u8 = 11;
 const KIND_GROUP_KEY: u8 = 12;
+const KIND_WAKE_ADDRESS: u8 = 13;
+const KIND_WAKE_CLEAR: u8 = 14;
 
 /// Données d'un bloc de pièce jointe (octets).
 pub const CHUNK_LEN: usize = MAX_PAYLOAD_LEN - ID_LEN - 2;
@@ -243,6 +248,10 @@ pub enum Body {
     /// Clé de groupe (`KeyPackage` MLS sérialisé, 1 à [`MAX_PAYLOAD_LEN`] octets) partagée par
     /// l'utilisateur avec ce contact pour qu'il puisse l'ajouter à un groupe (tâche 18).
     GroupKey(Vec<u8>),
+    /// Adresse de réveil de l'expéditeur (réveils groupés, PROTOCOL §11) : conservée, rien d'autre.
+    WakeAddress(WakeAddress),
+    /// L'expéditeur a désactivé ses réveils : l'adresse conservée est oubliée.
+    WakeClear,
 }
 
 /// Message applicatif validé.
@@ -273,6 +282,12 @@ impl AppMessage {
             }
             Body::GroupKey(k) => {
                 if k.is_empty() || k.len() > MAX_PAYLOAD_LEN {
+                    return Err(Error::Malformed);
+                }
+            }
+            // Étapes de protocole, jamais éphémères (l'expiration ne concerne que les contenus).
+            Body::WakeAddress(_) | Body::WakeClear => {
+                if expire_secs != 0 || reply_to.is_some() {
                     return Err(Error::Malformed);
                 }
             }
@@ -369,6 +384,12 @@ impl AppMessage {
                 payload.extend_from_slice(k);
                 KIND_GROUP_KEY
             }
+            Body::WakeAddress(a) => {
+                payload.extend_from_slice(a.wake_id().as_bytes());
+                push_short(&mut payload, a.relay().as_str().as_bytes())?;
+                KIND_WAKE_ADDRESS
+            }
+            Body::WakeClear => KIND_WAKE_CLEAR,
         };
         if payload.len() > MAX_PAYLOAD_LEN {
             return Err(Error::Malformed);
@@ -465,6 +486,16 @@ impl AppMessage {
                 }
             }
             KIND_GROUP_KEY => Body::GroupKey(payload.to_vec()),
+            KIND_WAKE_ADDRESS => {
+                let mut r = Reader(payload);
+                let wake_id = pm_proto::WakeId::from_bytes(r.array()?);
+                let relay = std::str::from_utf8(r.short()?).map_err(|_| Error::Malformed)?;
+                if !r.0.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                Body::WakeAddress(WakeAddress::new(RelayAddress::new(relay)?, wake_id))
+            }
+            KIND_WAKE_CLEAR if payload.is_empty() => Body::WakeClear,
             _ => return Err(Error::Malformed),
         };
         Self::new(id, reply_to, expire_secs, body).map_err(|_| Error::Malformed)

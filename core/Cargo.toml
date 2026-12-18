@@ -30,7 +30,9 @@ openmls_basic_credential = { version = "=0.6.0", features = ["draft-ietf-mls-pq-
 openmls_traits = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 serde = "1.0.230"
 serde_json = "1.0.157"
+p256 = { version = "0.13.2", default-features = false, features = ["arithmetic", "std"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 pm-relay = { path = "../relay" }
+pm-wake = { path = "../wake" }

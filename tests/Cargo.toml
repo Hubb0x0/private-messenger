@@ -21,6 +21,7 @@ tor-network-tests = []
 
 [dev-dependencies]
 pm-relay = { path = "../relay" }
+pm-wake = { path = "../wake" }
 pm-transport = { path = "../transport" }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "net", "time"] }
 tempfile = "3.27.0"
