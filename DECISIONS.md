@@ -459,3 +459,36 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   détruit restait connue, AUDIT §3) et gardent les sessions en clair dans des structures non effacées.
   Simples tables, même sémantique que les magasins de référence (confiance au premier usage puis clé
   épinglée) ; aucune cryptographie (règle 1). Aucune nouvelle dépendance (`async-trait` déjà utilisée).
+
+## 2026-12-18 — Tâche 18 : groupes OpenMLS
+
+- **Dépendances** (règle 7) :
+  | Nom | Version | Licence | Raison | Alternatives |
+  |---|---|---|---|---|
+  | `openmls` | =0.9.2 | MIT | MLS (RFC 9420), imposé par la règle C10 | `mls-rs` (AWS, Apache/MIT) : moins aligné sur la stack du projet ; MLS maison : exclu (règle 1) |
+  | `openmls_rust_crypto` | =0.6.0 | MIT | fournisseur crypto RustCrypto (ML-KEM, X-Wing, HPKE) | `openmls_libcrux_crypto` : n'offrait pas la suite hybride retenue dans cette version |
+  | `openmls_basic_credential` | =0.6.0 | MIT | identifiants MLS de base (aléatoires, par groupe) | identifiants X.509 : inutiles et identifiants |
+  | `openmls_traits` | =0.6.0 | MIT | traits des fournisseurs | aucune |
+  Versions figées (`=`) : le format de stockage et la suite post-quantique (brouillon IETF) évoluent.
+- **Ciphersuite hybride** `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519` (fonctionnalité
+  `draft-ietf-mls-pq-ciphersuites` des crates compagnons). Cette fonctionnalité **n'est pas** activée sur
+  `openmls` lui-même : elle y active la dépendance optionnelle `openmls_sqlite_storage` (conflit de
+  bibliothèque native `sqlite3` avec rusqlite/SQLCipher) et n'y change que les capacités par défaut, que
+  nous fixons explicitement. Signatures Ed25519 (non post-quantiques : une signature cassée plus tard ne
+  relit pas le passé ; menace B8 portée par le KEM).
+- **Distribution par boîtes de groupe** plutôt que par les files 1-à-1 prévues dans PROTOCOL v0 : les
+  membres ne sont pas forcément contacts entre eux ; une boîte dédiée par groupe évite de relier les
+  conversations 1-à-1 au groupe et de faire passer chaque message par N sessions Double Ratchet.
+- **Administrateur = créateur, seul commiteur** : le plus simple qui satisfasse « rôles minimaux » ; les
+  propositions/commits d'autres membres sont ignorés, ce qui évite aussi les conflits d'époque.
+  **Consentement** par key package envoyé volontairement (pas d'ajout forcé).
+- **Exceptions d'audit** : RUSTSEC-2026-0330/0331 (libcrux-kem 0.0.9, optionnelle via hpke-rs, jamais
+  compilée : présente seulement dans Cargo.lock, d'où l'exception côté `cargo audit`) ; RUSTSEC-2026-0620
+  (curve25519-dalek 4.1.3 via ed25519-dalek 2 : défaut du seul moteur AVX-512, activé uniquement sous
+  nightly ; binaires livrés compilés en stable ; aucune 4.x corrigée). À réévaluer à chaque mise à jour
+  d'openmls.
+- **Test modifié (règle 6)** : `core/tests/message.rs` considérait le type 12 comme inconnu ; il est
+  désormais la clé de groupe. Le test de décodage strict porte sur le type 13 et couvre le type 12
+  (échantillon, bornes 1 et 8150 octets). Le test n'était pas faux mais lié à l'ancienne liste fermée.
+- **Parseurs publics** (`FrameReader`, `frames_of`, `check_member_card`) : exposés pour la cible de
+  fuzzing `group_frames` ; mêmes fonctions que la relève, sans état ni effet (règle 8, FEATURES).

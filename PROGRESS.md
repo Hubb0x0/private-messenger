@@ -500,7 +500,7 @@ aucune connexion hors Tor.
 - [x] Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
 - [x] Tâche 16 — Messages éphémères
 - [x] Tâche 17 — Expiration des contacts inactifs et de l'identité
-- [ ] Tâche 18 — Groupes OpenMLS
+- [x] Tâche 18 — Groupes OpenMLS
 
 ## Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
 Statut : terminée (le passage par Tor est vérifié par le job CI `tor` : envoi d'une image dans `tor_e2e.rs`)
@@ -587,3 +587,30 @@ Revue (checklist §7) : aucune crypto ajoutée ; nouveau champ réseau validé (
 aucun `unwrap` ; aucun secret journalisé ; métadonnée nouvelle (classe) justifiée dans THREAT_MODEL ;
 aucun message réseau ne déclenche la destruction (horloge locale et absence de messages seulement) ; clés
 d'un contact détruit effacées (test) ; aucun destinataire caché ; aucun code dynamique.
+
+## Tâche 18 — Groupes OpenMLS
+Statut : terminée
+Plan : `pm_core::group` sur OpenMLS 0.9.2 (suite hybride ML-KEM-768 + X25519) ; consentement par key package
+envoyé en 1-à-1 (type 12) ; boîte de groupe par membre (carte dans l'extension de feuille) ; découpe en blocs
+arrondis ; administrateur unique ; file d'attente hors ligne et tampon d'époque future.
+Fichiers touchés : `core/Cargo.toml`, `core/src/{group,error,lib,message,messenger}.rs`, `core/tests/{groups,message}.rs`,
+`core/fuzz` (cible `group_frames`), `deny.toml`, `.cargo/audit.toml`, docs.
+Risques sécurité : membre ajouté sans consentement ; commit forgé par un membre ; ancien membre (seul ou avec le
+relais) lisant la nouvelle époque ; relais déduisant la composition du groupe ; parseurs de blocs et de cartes ;
+destinataire caché ; dépendances MLS (avis de sécurité).
+Tests : `groups.rs` (7 : membres non contacts ; retrait et rotation ; seul l'administrateur change la
+composition ; contenu limité ; un dépôt de taille fixe par membre et message, aucun destinataire en trop ;
+reprise hors ligne et messages en avance ; départ) ; unitaires (blocs, cartes, commit non administrateur
+ignoré, ancien membre complice du relais ne lit rien) ; `message.rs` (type 12, voir DECISIONS règle 6).
+Échecs en cours de tâche : conflit `sqlite3` (fonctionnalité PQ sur openmls) contourné ; test de type inconnu
+adapté (12 → 13) ; lint `single_match`.
+Démo : scénarios de `groups.rs` sur le vrai état de deux relais (Alice, Bob, Carol, Dave).
+Résultat boucle : build ✅ (0 warning) tests ✅ (181, 0 ignoré) clippy ✅ (aussi toutes fonctionnalités) fmt ✅
+audit ✅ deny ✅ (exceptions justifiées) semgrep ✅ fuzz ✅ (`group_frames` : 12,6 M exécutions en 311 s ;
+`app_message` relancée : 3,6 M en 311 s ; aucun plantage) revue ✅ démo ✅.
+Revue (checklist §7) : aucune crypto maison (OpenMLS) ; blocs et cartes lus strictement et bornés, réassemblage
+borné ; aucun `unwrap` sur données externes ; types secrets masqués (`Debug`), graines en `Zeroizing` ; aucun
+secret journalisé ; métadonnées nouvelles dans THREAT_MODEL ; un message réseau ne déclenche que des étapes
+MLS prévues (commit de l'administrateur, Welcome sollicité) ; destinataires = feuilles de l'arbre MLS (test) ;
+aucun code dynamique. Limites : état MLS en mémoire non persisté ni effacé, pas de mise à jour périodique des
+feuilles (THREAT_MODEL).

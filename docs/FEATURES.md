@@ -141,6 +141,23 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `Messenger::set_queue_lifetime(QueueLifetime::{Relay, Week, Month})` / `queue_lifetime()` : classe
   d'inactivité des nouvelles files (expiration de l'identité sur les relais).
 
+## Groupes OpenMLS (tâche 18, `pm_core::group`)
+
+- `Messenger::share_key_package(link, contact, relais, nom)` : crée une boîte de groupe et envoie un key
+  package au contact (consentement explicite à être ajouté ; `Event::KeyPackageReceived` chez lui).
+- `Messenger::create_group(link, relais, nom)` → `GroupId` (on en est l'administrateur) ;
+  `add_member(link, groupe, contact)` (exige un key package reçu de ce contact) ;
+  `remove_member(link, groupe, index)` (rotation des clés par commit MLS) ; réservés à l'administrateur
+  (`Error::NotAdmin`), 32 membres au plus (`Error::GroupFull`).
+- `send_group(link, groupe, message)` (texte, modification, suppression) ; `leave_group(link, groupe)`.
+- `groups()`, `group_members(groupe)` → `MemberInfo { index, name, admin, me }`, `group_epoch(groupe)`,
+  `group_outbox_len(groupe)` (dépôts en attente de réseau).
+- Événements : `GroupJoined`, `GroupMessage { group, sender, message }`, `GroupMembersChanged`,
+  `GroupRemoved` ; la relève des groupes se fait dans `Messenger::poll`.
+- Parseurs publics, sans effet de bord, pour le fuzzing et les auditeurs : `FrameReader::feed` (blocs de
+  boîte), `frames_of` (découpe), `check_member_card` (carte de membre). Cible `core/fuzz` :
+  `group_frames`.
+
 ## Contrôles automatiques (CI)
 
 - Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par

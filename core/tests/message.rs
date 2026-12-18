@@ -38,6 +38,7 @@ fn samples() -> Vec<AppMessage> {
         AppMessage::new(id(7), None, 0, Body::SetEphemeral { seconds: 0 }).unwrap(),
         AppMessage::new(id(8), None, 0, Body::Noise).unwrap(),
         AppMessage::new(id(9), None, 2_419_200, Body::Text("x".repeat(MAX_TEXT_LEN))).unwrap(),
+        AppMessage::new(id(10), None, 0, Body::GroupKey(vec![0x5a; 2781])).unwrap(),
     ]
 }
 
@@ -57,6 +58,9 @@ fn constructor_validates() {
     assert!(AppMessage::new(id(1), None, 299, Body::Text("x".into())).is_err());
     assert!(AppMessage::new(id(1), None, 2_419_201, Body::Text("x".into())).is_err());
     assert!(AppMessage::new(id(1), None, 0, Body::SetEphemeral { seconds: 10 }).is_err());
+    assert!(AppMessage::new(id(1), None, 0, Body::GroupKey(Vec::new())).is_err());
+    assert!(AppMessage::new(id(1), None, 0, Body::GroupKey(vec![1; 8150])).is_ok());
+    assert!(AppMessage::new(id(1), None, 0, Body::GroupKey(vec![1; 8151])).is_err());
     assert!(
         AppMessage::new(
             id(1),
@@ -102,10 +106,10 @@ fn strict_decoding_rejects_every_violation() {
     let mut m = v.clone();
     m[0] = 2; // version inconnue
     assert!(rejected(&m));
-    for kind in [0u8, 2, 8, 9, 10, 11, 12, 255] {
+    for kind in [0u8, 2, 8, 9, 10, 11, 13, 255] {
         let mut m = v.clone();
-        // Type inconnu (0, 12, 255), réservé à la poignée de main (8 à 10), ou charge « abc » invalide
-        // pour une pièce jointe (2, 11 : tâche 15).
+        // Type inconnu (0, 13, 255), réservé à la poignée de main (8 à 10), ou charge « abc » invalide
+        // pour une pièce jointe (2, 11 : tâche 15). Le type 12 est la clé de groupe (tâche 18).
         m[1] = kind;
         assert!(rejected(&m), "type {kind}");
     }

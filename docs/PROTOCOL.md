@@ -330,16 +330,36 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
    tout reçu.
 6. Le téléchargement passe par Tor, comme tout le reste (ce sont des relèves de file ordinaires).
 
-## 8. Groupes (tâche 18)
+## 8. Groupes (implémenté, tâche 18 : `pm_core::group`)
 
-- État de groupe géré par **OpenMLS** (RFC 9420) ; ciphersuite à composante post-quantique si disponible
-  dans OpenMLS à l'implémentation, sinon `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` et limite
-  documentée.
-- **Distribution** : les messages MLS (commits, propositions, messages applicatifs) sont envoyés à chaque
-  membre via les **files 1-à-1 existantes** (diffusion par l'expéditeur). Le relais ne voit donc ni liste
-  de membres ni taille de groupe — seulement des blobs dans des files indépendantes.
-- Rotation des clés à chaque ajout/retrait (commit MLS). Rôles : administrateur / membre, portés dans
-  l'extension de contexte de groupe MLS.
+- **État de groupe : OpenMLS 0.9.2** (RFC 9420), ciphersuite hybride post-quantique
+  `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519` (ML-KEM-768 + X25519, fournisseur RustCrypto).
+  Format filaire `PURE_CIPHERTEXT` (même les commits sont chiffrés pour le groupe), 3 époques passées
+  conservées, 32 membres au plus. Identité MLS : identifiant aléatoire de 16 octets et clé de signature
+  Ed25519 **neuves par groupe** (aucun lien avec la clé d'identité libsignal ni entre deux groupes).
+- **Consentement** : on ne peut être ajouté qu'avec un *key package* que l'on a soi-même envoyé à
+  l'administrateur par la session 1-à-1 (`AppMessage` type 12, `Body::GroupKey`, 1 à 8150 octets).
+  L'administrateur garde au plus le dernier key package de chaque contact ; un key package sert une fois.
+- **Carte de membre** (extension de feuille `0xF0A1`, lecture stricte) :
+  `version(1)=1 ‖ len(1) ‖ relais ‖ send_id(32) ‖ clé de file(32) ‖ graine d'envoi(32) ‖ len(1) ‖ nom ≤ 64`.
+  Chaque membre a une **boîte de groupe** dédiée (file neuve, éventuellement sur un autre relais) ; la
+  graine d'envoi est enregistrée par `KEY` pour que les membres puissent signer leurs dépôts. La carte est
+  connue des seuls membres (chiffrée dans l'arbre MLS).
+- **Rôles** : l'administrateur est le créateur (feuille 0), seul autorisé à valider un commit
+  (ajout, retrait). Tout commit d'un autre membre est ignoré sans réponse. L'administrateur ne peut pas se
+  retirer lui-même ; un membre peut quitter (effacement local de l'état et de sa boîte).
+- **Distribution** : l'émetteur dépose chaque message MLS dans la boîte de chaque autre membre (relevée
+  comme une file 1-à-1). Un message MLS est découpé en blocs
+  `type(1) ‖ id(16) ‖ index(1) ‖ nombre(1) ‖ données ≤ 12267`, complétés par des blocs factices
+  (`type 0`) jusqu'à une puissance de deux (8 blocs au plus), chacun scellé dans un blob de taille fixe.
+  Réassemblage borné (8 messages partiels par boîte). Ajout : le Welcome est déposé dans la boîte du
+  nouveau membre (indiquée par son key package) **avant** le commit aux anciens membres ; retrait : le
+  membre retiré reçoit aussi le commit, constate qu'il n'est plus actif, efface le groupe et sa boîte.
+- **Contenu** : seuls texte, modification et suppression (sans éphémère) circulent dans un groupe ; tout
+  autre type est refusé à l'envoi et ignoré à la réception.
+- **Robustesse** : dépôt refusé par le relais ignoré ; relais injoignable → file d’attente locale (256
+  blocs) rejouée à la relève suivante ; message d'une époque future gardé (32 au plus) et rejoué après le
+  commit suivant.
 
 ## 9. Anti-spam anonyme (implémenté, tâche 9 : `pm_proto::pow`)
 

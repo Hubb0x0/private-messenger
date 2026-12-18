@@ -52,6 +52,7 @@ const KIND_NOISE: u8 = 7;
 const KIND_ATTACHMENT: u8 = 2;
 /// 8 à 10 sont pris par la poignée de main (`handshake`), qui partage le même canal chiffré.
 const KIND_CHUNK: u8 = 11;
+const KIND_GROUP_KEY: u8 = 12;
 
 /// Données d'un bloc de pièce jointe (octets).
 pub const CHUNK_LEN: usize = MAX_PAYLOAD_LEN - ID_LEN - 2;
@@ -239,6 +240,9 @@ pub enum Body {
         /// Données (1 à [`CHUNK_LEN`] octets).
         data: Vec<u8>,
     },
+    /// Clé de groupe (`KeyPackage` MLS sérialisé, 1 à [`MAX_PAYLOAD_LEN`] octets) partagée par
+    /// l'utilisateur avec ce contact pour qu'il puisse l'ajouter à un groupe (tâche 18).
+    GroupKey(Vec<u8>),
 }
 
 /// Message applicatif validé.
@@ -264,6 +268,11 @@ impl AppMessage {
             Body::SetEphemeral { seconds } => check_expiry(*seconds)?,
             Body::Chunk { index, data, .. } => {
                 if *index >= MAX_CHUNKS || data.is_empty() || data.len() > CHUNK_LEN {
+                    return Err(Error::Malformed);
+                }
+            }
+            Body::GroupKey(k) => {
+                if k.is_empty() || k.len() > MAX_PAYLOAD_LEN {
                     return Err(Error::Malformed);
                 }
             }
@@ -355,6 +364,10 @@ impl AppMessage {
                 payload.extend_from_slice(&index.to_be_bytes());
                 payload.extend_from_slice(data);
                 KIND_CHUNK
+            }
+            Body::GroupKey(k) => {
+                payload.extend_from_slice(k);
+                KIND_GROUP_KEY
             }
         };
         if payload.len() > MAX_PAYLOAD_LEN {
@@ -451,6 +464,7 @@ impl AppMessage {
                     data: r.0.to_vec(),
                 }
             }
+            KIND_GROUP_KEY => Body::GroupKey(payload.to_vec()),
             _ => return Err(Error::Malformed),
         };
         Self::new(id, reply_to, expire_secs, body).map_err(|_| Error::Malformed)

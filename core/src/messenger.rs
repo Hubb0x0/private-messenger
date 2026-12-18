@@ -27,6 +27,7 @@ use rand::rngs::OsRng;
 
 use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
+use crate::group::{GroupId, Groups};
 use crate::handshake::{Handshake, is_handshake};
 use crate::invitation::{INVITATION_TTL_SECS, Invitation};
 use crate::media::{self, MediaKind};
@@ -129,6 +130,36 @@ pub enum Event {
         /// Contact (désormais inconnu).
         contact: ContactId,
     },
+    /// Un contact a partagé une clé de groupe : il peut être ajouté à un groupe
+    /// ([`Messenger::add_member`]).
+    KeyPackageReceived {
+        /// Contact.
+        contact: ContactId,
+    },
+    /// L'utilisateur a été ajouté à un groupe (avec une clé de groupe qu'il avait partagée).
+    GroupJoined {
+        /// Groupe.
+        group: GroupId,
+    },
+    /// Message de groupe.
+    GroupMessage {
+        /// Groupe.
+        group: GroupId,
+        /// Indice de feuille de l'expéditeur ([`Messenger::group_members`]).
+        sender: u32,
+        /// Message.
+        message: AppMessage,
+    },
+    /// Membres du groupe modifiés par l'administrateur (nouvelle époque, clés renouvelées).
+    GroupMembersChanged {
+        /// Groupe.
+        group: GroupId,
+    },
+    /// L'utilisateur a été retiré du groupe : état local et boîte détruits.
+    GroupRemoved {
+        /// Groupe (désormais inconnu).
+        group: GroupId,
+    },
     /// Pièce jointe reçue en entier (tous ses blocs, dans l'ordre, aux bonnes longueurs).
     Attachment {
         /// Expéditeur.
@@ -182,12 +213,12 @@ struct Incoming {
 }
 
 /// File dont on est le destinataire.
-struct RecvQueue {
-    relay: RelayAddress,
-    recv_id: RecvId,
-    send_id: SendId,
-    auth: AuthKey,
-    key: QueueKey,
+pub(crate) struct RecvQueue {
+    pub(crate) relay: RelayAddress,
+    pub(crate) recv_id: RecvId,
+    pub(crate) send_id: SendId,
+    pub(crate) auth: AuthKey,
+    pub(crate) key: QueueKey,
 }
 
 /// File dont on est l'expéditeur.
@@ -236,6 +267,8 @@ pub struct Messenger {
     inactivity_limit: Option<u32>,
     /// Classe d'expiration des files créées (expiration de l'identité sur les relais).
     queue_lifetime: QueueLifetime,
+    /// Groupes MLS (`crate::group`).
+    pub(crate) groups: Groups,
 }
 
 impl std::fmt::Debug for Messenger {
@@ -252,6 +285,7 @@ impl Messenger {
             contacts: HashMap::new(),
             inactivity_limit: None,
             queue_lifetime: QueueLifetime::Relay,
+            groups: Groups::new(),
         })
     }
 
@@ -498,6 +532,15 @@ impl Messenger {
         }
     }
 
+    /// Vérifie qu'un contact existe et que la poignée de main est terminée.
+    pub(crate) fn check_ready(&self, contact: &ContactId) -> Result<()> {
+        let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
+        if c.stage != Stage::Ready {
+            return Err(Error::NotReady);
+        }
+        Ok(())
+    }
+
     /// Envoie un message applicatif à un contact connecté.
     pub fn send(
         &mut self,
@@ -727,6 +770,7 @@ impl Messenger {
     /// sont oubliées localement (même si le relais est injoignable ; l'erreur est alors renvoyée).
     pub fn delete_contact(&mut self, link: &mut dyn RelayLink, contact: &ContactId) -> Result<()> {
         let c = self.contacts.remove(contact).ok_or(Error::NotFound)?;
+        self.groups.forget_contact(contact);
         if let Some(bundle) = &c.bundle {
             self.client.discard_bundle(bundle)?;
         }
@@ -778,6 +822,7 @@ impl Messenger {
                 expect_ok(link.request(&relay, ack, Some(&c.recv.auth)))?;
             }
         }
+        self.poll_groups(link, &mut events)?;
         // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
         events.extend(self.expire_inactive(link, now));
         Ok(events)
@@ -838,6 +883,8 @@ impl Messenger {
             };
             return Ok(match message.body() {
                 Body::Noise => None,
+                // Clé de groupe partagée par le contact : validée et conservée, rien d'autre (A4).
+                Body::GroupKey(bytes) => self.groups.on_key_package(id, bytes),
                 Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
                 // Étape de protocole prévue (PROTOCOL §6) : ne modifie que le réglage local de cette
                 // conversation, toujours visible par l'utilisateur dans l'historique.
@@ -952,7 +999,7 @@ impl Messenger {
     }
 }
 
-fn random_auth() -> Result<AuthKey> {
+pub(crate) fn random_auth() -> Result<AuthKey> {
     let mut seed = zeroize::Zeroizing::new([0u8; pm_proto::secrets::AUTH_SEED_LEN]);
     OsRng
         .try_fill_bytes(&mut *seed)
@@ -961,7 +1008,7 @@ fn random_auth() -> Result<AuthKey> {
     Ok(AuthKey::from_seed(&mut seed))
 }
 
-fn create_queue(
+pub(crate) fn create_queue(
     link: &mut dyn RelayLink,
     relay: &RelayAddress,
     lifetime: QueueLifetime,
@@ -987,11 +1034,11 @@ fn create_queue(
     })
 }
 
-fn delete_queue(link: &mut dyn RelayLink, q: &RecvQueue) -> Result<()> {
+pub(crate) fn delete_queue(link: &mut dyn RelayLink, q: &RecvQueue) -> Result<()> {
     expect_ok(link.request(&q.relay, Command::Del { recv_id: q.recv_id }, Some(&q.auth)))
 }
 
-fn expect_ok(r: Result<Response>) -> Result<()> {
+pub(crate) fn expect_ok(r: Result<Response>) -> Result<()> {
     match r? {
         Response::Ok => Ok(()),
         _ => Err(Error::Relay),

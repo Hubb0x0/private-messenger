@@ -61,6 +61,12 @@ pub enum Error {
     /// La poignée de main avec ce contact n'est pas terminée.
     #[error("contact pas encore connecté")]
     NotReady,
+    /// Opération de groupe réservée à l'administrateur.
+    #[error("réservé à l'administrateur du groupe")]
+    NotAdmin,
+    /// Le groupe a atteint sa taille maximale.
+    #[error("groupe complet")]
+    GroupFull,
 }
 
 impl From<std::io::Error> for Error {

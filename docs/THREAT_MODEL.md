@@ -161,6 +161,8 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Ordre de grandeur de la taille d'une pièce jointe (rafale de dépôts dans une file) | Opérateur du relais | Nombre de dépôts arrondi à la puissance de deux supérieure par des messages factices ; bruit de trafic optionnel ; contenu, type et nom chiffrés | Tâche 15 |
 | Classe d'inactivité d'une file (limite du relais, 7 ou 30 jours) | Opérateur du relais | Trois valeurs seulement, la plupart des files ayant la valeur par défaut : partitionne grossièrement les utilisateurs d'un relais, ne relie pas deux files entre elles de façon fiable | Tâche 17 |
 | Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
+| Nombre de dépôts identiques au même moment dans plusieurs files (diffusion de groupe) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Révèle qu'elles appartiennent probablement à un même groupe et un ordre de grandeur de sa taille sur ce relais ; atténué par des boîtes sur des relais différents, Tor et le bruit de trafic ; le relais ne voit ni la liste complète ni la taille globale | Tâche 18 |
+| Rafale de blocs arrondie (taille d'un commit ou d'un Welcome) | Opérateur du relais | Puissance de deux de blocs : distingue grossièrement un changement de membres d'un message | Tâche 18 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
 
 ## 6. Suivi
@@ -181,3 +183,20 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   restent protégées par la clé du coffre.
 - L'instant de référence est l'horloge locale ; une horloge reculée retarde l'effacement (l'application
   purge aussi à l'ouverture).
+
+## Groupes (tâche 18) — limites
+
+- **Les membres se connaissent** : chaque carte (boîte, clé de file, nom affiché) est visible de tous les
+  membres. Un membre peut déposer dans la boîte d'un autre. Un **ancien membre** garde ces cartes : il ne
+  peut plus lire ni produire de message accepté (nouvelle époque MLS, test
+  `a_removed_member_colluding_with_the_relay_reads_nothing_new`), mais peut encore remplir des boîtes de
+  blobs rejetés tant qu'elles ne sont pas renouvelées (rotation des boîtes : Phase 6).
+- **Administrateur unique** : il choisit qui entre (avec le consentement de la personne ajoutée) et voit
+  la liste des membres ; un commit d'un autre membre est ignoré (test
+  `a_commit_from_a_non_administrator_is_ignored`). Pas de transfert du rôle ni de co-administrateurs.
+- **Pas de mise à jour périodique des feuilles** : la sécurité après compromission d'un membre n'est
+  rétablie que par un commit de l'administrateur (ajout/retrait) ; mises à jour périodiques à ajouter.
+- **Départ non notifié** : `leave_group` efface l'état et la boîte localement ; l'administrateur doit
+  retirer le membre pour faire tourner les clés (les dépôts vers la boîte supprimée sont refusés).
+- **État MLS en mémoire** (`MemoryStorage` d'OpenMLS) non effacé par `zeroize` ; persistance chiffrée et
+  effacement à traiter avec la persistance de l'état du `Messenger` (Phase 5).

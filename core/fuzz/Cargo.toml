@@ -79,3 +79,10 @@ name = "media"
 path = "fuzz_targets/media.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "group_frames"
+path = "fuzz_targets/group_frames.rs"
+test = false
+doc = false
+bench = false

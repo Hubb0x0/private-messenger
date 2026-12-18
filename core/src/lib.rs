@@ -10,6 +10,7 @@ pub mod store;
 
 pub use error::{Error, Result};
 mod contact_keys;
+pub mod group;
 pub mod handshake;
 pub mod invitation;
 pub mod media;
