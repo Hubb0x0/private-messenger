@@ -15,8 +15,24 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo audit --deny warnings
 cargo deny check
 semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
-semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust --config p/dockerfile --config p/docker-compose .
+semgrep --test --metrics=off --config .semgrep/android.yml .semgrep/android.kt
+semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
 ```
+
+## Application Android (tâche 20)
+
+Prérequis : Java 21, Gradle 8.14, SDK Android (`platforms;android-36`, `build-tools;36.1.0`,
+`ndk;29.0.14206865`) désigné par `ANDROID_HOME`, cible Rust `aarch64-linux-android`
+(`rustup target add aarch64-linux-android`).
+
+```sh
+scripts/android-build.sh    # bibliothèque Rust (NDK), liaisons Kotlin, APK de release non signé,
+                            # tests Robolectric (testDebugUnitTest) et lint (erreurs bloquantes)
+```
+
+APK : `android/app/build/outputs/apk/release/app-release-unsigned.apk` (signature et build
+reproductible : tâches 23–24). La bibliothèque native et les liaisons générées sont produites dans
+`android/app/build/rust/` et ne sont jamais versionnées.
 
 ## Builds reproductibles
 Prévus en Phase 6 (tâche 23) : script `scripts/` de construction et de vérification d'empreinte.

@@ -66,6 +66,10 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   `Store::delete_message(contact, message, sortant)` : modification et suppression pour tous dans
   l'historique, limitées aux messages texte **du même auteur** (un contact ne touche jamais aux messages
   de l'utilisateur).
+- Schéma v4 (tâche 20) : table `prefs` (nom 1 à 64 octets, valeur ≤ 1024 octets) pour les réglages de
+  l'application (relais, délai de verrouillage, bruit de trafic…), chiffrés dans le coffre plutôt qu'en
+  clair dans les préférences du système ; `Store::set_pref` / `Store::pref`. Migration v2 → v3 → v4
+  automatique.
 - `Messenger::save(&store)` / `Messenger::load(&store)` : enregistrement et rechargement de **tout**
   l'état (sessions, pré-clés, contacts, invitations en cours, files, groupes MLS et leurs files
   d'attente, réglages) ; `Messenger::restore(identité, instantané)` : relecture stricte (utilisée par
@@ -185,7 +189,10 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   `history(contact)` (messages échus exclus).
 - Vérification : `safety_number` (chiffres et QR), `verify_scanned`, `accept_identity_change`.
 - Réglages : `set_ephemeral`, `set_inactivity_limit` / `inactivity_limit`, `postpone_expiry`,
-  `set_queue_expiry`.
+  `set_queue_expiry` ; `set_preference(nom, valeur)` / `preference(nom)` (préférences de l'application
+  dans le coffre, tâche 20).
+- Les copies de la phrase de passe et du secret d'appareil reçues par `create` / `open` sont effacées
+  (`Zeroizing`) dès le coffre ouvert.
 - Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
   `leave_group`, `groups`, `group_members`.
 - Après chaque opération qui modifie l'état, celui-ci est enregistré dans le coffre ; l'historique 1-à-1
@@ -198,6 +205,48 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   Swift depuis la bibliothèque compilée. `scripts/kotlin-bindings-test.sh` : génère les liaisons Kotlin et
   exécute `ffi/kotlin-test` (scénario complet sur la JVM).
 
+## Application Android (tâche 20, `android/`)
+
+Kotlin + Jetpack Compose, minSdk 28 (Android 9), cible 36, arm64-v8a. Aucune dépendance Google Play,
+aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe par le cœur Rust sur Tor.
+- **Premier lancement** : phrase de passe (12 caractères au moins, confirmée) et adresse du relais ;
+  identité créée sur l'appareil. Coffre dans `noBackupFilesDir`.
+- **Secret d'appareil** (`KeystoreDeviceSecret`) : 32 octets aléatoires chiffrés en AES-256-GCM par une
+  clé du keystore matériel (StrongBox si disponible, sinon TEE), utilisable seulement téléphone
+  déverrouillé ; combiné par le cœur à la phrase de passe (Argon2id).
+- **Verrouillage** : bouton « Verrouiller » ; automatique après passage en arrière-plan (délai réglable :
+  immédiat, 30 s, 1 min par défaut, 5 min, 15 min) et après 5 minutes sans interaction au premier plan.
+  Verrouiller ferme le coffre et efface l'état affiché.
+- **Écran** : `FLAG_SECURE` (ni capture, ni enregistrement, ni aperçu dans les applications récentes) ;
+  aperçu des récents désactivé aussi sur Android 13+.
+- **Clavier incognito** : tous les champs sont des `EditText` avec `IME_FLAG_NO_PERSONALIZED_LEARNING`,
+  sans suggestions, exclus de la saisie automatique et de l'état sauvegardé de l'activité ; la phrase de
+  passe est lue en octets sans passer par une `String`, puis effacée.
+- **Sauvegardes** : `allowBackup=false`, règles d'extraction excluant tout (cloud et transfert
+  d'appareil), trafic en clair interdit. Permissions : `INTERNET` et `CAMERA` seulement (la permission
+  réseau ajoutée par une dépendance de CameraX est retirée).
+- **Contacts** : liste (en attente, vérifié / non vérifié, alerte « clé changée », durée éphémère),
+  invitations en attente, état de Tor, bouton « Relever ». « Inviter » : lien à usage unique et QR code
+  (copie du lien marquée sensible dans le presse-papiers). « Accepter » : lien collé ou QR scanné
+  (CameraX, décodage local zxing, aucune image conservée).
+- **Conversation** : historique, envoi, modification et suppression pour tous (appui long sur ses
+  propres messages), pièces jointes (sélecteur de fichiers du système, 1 Mio au plus ; images affichées
+  après décodage borné à 2048 px de côté, enregistrement manuel), messages éphémères (5 min à 4 semaines),
+  renommer, repousser l'expiration, supprimer le contact (confirmation). Envoi bloqué avec message clair
+  si la clé du contact a changé.
+- **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact
+  (`verify_scanned`) ; acceptation explicite d'une nouvelle clé.
+- **Réglages** (dans le coffre) : relais des invitations, délai de verrouillage, expiration des contacts
+  inactifs (désactivée, 30, 90, 180, 365 jours), expiration de l'identité (limite du relais, 7 ou 30
+  jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min).
+- **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90
+  jours (GrapheneOS recommandé).
+- Pas encore dans l'application : groupes (disponibles dans le cœur et la liaison), export de sauvegarde
+  chiffrée (§5.6, désactivé par défaut de toute façon), notifications (tâche 21), choix de plusieurs
+  relais par conversation.
+- Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
+  `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
+
 ## Contrôles automatiques (CI)
 
 - Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par
@@ -209,6 +258,12 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Règle semgrep `.semgrep/dynamic-code.yml` (règle D12) : interdit tout chargement de code dynamique
   (Rust : `libloading`, `dlopen`, `Command::new` côté client ; Android : chargeurs de classes, réflexion,
   WebView ; iOS : `dlopen`, `NSClassFromString`, WebKit, JavaScriptCore), avec fixtures de test.
+- Job `android` (tâche 20) : bibliothèque Rust pour arm64-v8a (NDK), liaisons Kotlin, APK de release,
+  tests Robolectric et lint ; dépendances Gradle vérifiées par empreinte
+  (`android/gradle/verification-metadata.xml`).
+- Règles semgrep `.semgrep/android.yml` (tâche 20) : aucune journalisation (règle 5), aucune connexion
+  réseau depuis Kotlin (Tor seulement, via le cœur), aucun identifiant d'appareil (règle F18), aucune
+  préférence en clair (`SharedPreferences`, `DataStore`) ; plus le jeu `p/kotlin`.
 - Test `tests/tests/readme.rs` (règle F19) : le README dit contre quoi l'application protège et contre quoi
   non, sans jamais se dire « inviolable ».
 

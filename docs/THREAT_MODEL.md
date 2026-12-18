@@ -214,6 +214,32 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   l'instantané porte une empreinte SHA-256 vérifiée avant toute lecture : un adversaire sans la clé du
   coffre ne peut pas l'atteindre. Remplacement par un magasin qui renvoie des erreurs : Phase 6.
 - **Historique de groupe** non encore enregistré dans le coffre (événements seulement) : à faire avec
-  l'interface des groupes (tâche 20).
+  l'interface des groupes, reportée (voir « Application Android (tâche 20) — limites »).
 - **Enregistrement complet à chaque opération** : coûteux pour un très grand nombre de contacts ou de
   pièces jointes en cours (au plus 2 par contact, 1 Mio chacune) ; à découper en tables si nécessaire.
+
+## Application Android (tâche 20) — limites
+
+- **Chaînes Java** : le texte des messages, les noms et les liens transitent par des `String` (immuables,
+  effacées seulement par le ramasse-miettes). Seules la phrase de passe et le secret d'appareil sont
+  manipulés en octets effacés. Le verrouillage ferme le coffre et vide l'état affiché, sans garantie sur
+  le tas Java. Un attaquant capable de lire la mémoire d'un téléphone déverrouillé est hors périmètre.
+- **Tampons natifs** : les copies faites par la liaison (UniFFI/JNA) de la phrase de passe sont effacées
+  côté Rust (`Zeroizing`) ; le tampon intermédiaire de JNA ne l'est pas.
+- **Clavier** : `IME_FLAG_NO_PERSONALIZED_LEARNING` est une demande ; un clavier malveillant ou non
+  respectueux peut l'ignorer (recommander un clavier sans réseau, comme celui de GrapheneOS).
+- **Décodeur d'images du système** : les images reçues d'un contact sont décodées par `BitmapFactory`
+  (taille bornée avant décodage). Une faille du décodeur d'Android reste une surface d'attaque ; seuls
+  les contacts acceptés peuvent envoyer des images.
+- **Presse-papiers** : copier un lien d'invitation l'expose aux applications qui lisent le
+  presse-papiers (marqué sensible sur Android 13+) ; le QR en personne reste la voie recommandée.
+- **Secret d'appareil** : sans StrongBox, la clé vit dans le TEE. Clé du keystore effacée (réinitialisation
+  des données, certains changements de verrouillage d'écran) = coffre illisible : il n'y a pas de
+  récupération, par conception.
+- **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
+  par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
+  environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
+- **Fonctions absentes** : groupes, export de sauvegarde, notifications (tâche 21).
+- **Composants ajoutés par les bibliothèques** : `ProfileInstallReceiver` (androidx, protégé par la
+  permission système `DUMP`) et fournisseur d'initialisation androidx ; aucun ne reçoit de données du
+  réseau.

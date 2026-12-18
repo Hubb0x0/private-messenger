@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icône vectorielle : bulle de conversation et cadenas (aucune ressource externe). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path android:fillColor="#1B3A4B" android:pathData="M6,6h36a4,4 0 0 1 4,4v22a4,4 0 0 1 -4,4H18l-10,8v-8H6a4,4 0 0 1 -4,-4V10a4,4 0 0 1 4,-4z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M18,20v-3a6,6 0 0 1 12,0v3h1a1,1 0 0 1 1,1v9a1,1 0 0 1 -1,1H17a1,1 0 0 1 -1,-1v-9a1,1 0 0 1 1,-1zM21,20h6v-3a3,3 0 0 0 -6,0z" />
+</vector>

@@ -533,3 +533,65 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   dans le seul générateur de liaisons ; absente de la bibliothèque livrée.
 - **Swift** : liaisons générées et vérifiées en CI ; leur compilation exige Xcode (macOS), indisponible
   ici : elle sera faite avec l'application iOS (tâche 22).
+
+## 2026-12-18 — Tâche 20 : application Android
+
+- **Interface** : Kotlin + Jetpack Compose (stack §3), une seule activité, modèle `AppModel` porté par
+  l'`Application` (survit aux rotations). Le cœur n'est appelé que sur un répartiteur d'un seul fil
+  (`Dispatchers.IO.limitedParallelism(1)`) : appels bloquants (coffre, Tor) hors du fil principal, jamais
+  concurrents.
+- **Interface `Backend`** (= interface générée par UniFFI + `close`) : l'application ne dépend que
+  d'elle ; les tests la remplacent par un faux cœur en mémoire, car la bibliothèque native n'est compilée
+  que pour Android arm64. Le cœur réel reste couvert par le scénario Kotlin de la tâche 19.
+- **Secret d'appareil** : clé AES-256-GCM du keystore Android (StrongBox si disponible, sinon TEE,
+  `setUnlockedDeviceRequired`) qui chiffre 32 octets aléatoires stockés dans `noBackupFilesDir`.
+  Chiffrement par le fournisseur du système, aucune primitive écrite par nous (règle 1). Pas
+  d'authentification biométrique liée à la clé : la phrase de passe est le facteur exigé à chaque
+  déverrouillage (biométrie : à étudier, elle affaiblirait le modèle si elle remplaçait la phrase).
+- **Réglages dans le coffre** (schéma v4, table `prefs`) plutôt que `SharedPreferences` (fichier XML en
+  clair) : le relais choisi et les délais sont des métadonnées. Règle semgrep qui interdit
+  `SharedPreferences`/`DataStore`.
+- **Champs « incognito »** : `EditText` natifs plutôt que `TextField` Compose, qui n'expose pas
+  `IME_FLAG_NO_PERSONALIZED_LEARNING` ; texte jamais dans l'état Compose ni dans l'état sauvegardé.
+- **Images reçues** : décodage borné (lecture des dimensions, refus au-delà de 16 384 px, réduction à
+  2048 px) contre les bombes de décompression ; trouvé à la revue (étape 9), test dédié avec le vrai
+  décodeur (mode graphique natif de Robolectric : le mode par défaut simule les images et faisait
+  passer n'importe quel octet pour une image).
+- **Permissions** : `INTERNET`, `CAMERA`. `ACCESS_NETWORK_STATE`, ajoutée par media3 (dépendance de
+  CameraX), est retirée du manifeste fusionné ; un test fige l'ensemble exact des permissions.
+- **Liaisons Android** : générées avec `android/uniffi-android.toml` (`android = true`,
+  `android_cleaner = true`) : nettoyage des objets natifs compatible avec minSdk 28 (le mode JVM utilise
+  `java.lang.ref.Cleaner`, absent avant Android 13 ; lint le signalait). La bibliothèque de release étant
+  dépouillée de ses symboles, les métadonnées UniFFI sont lues dans la même bibliothèque compilée pour
+  l'hôte (même source, même interface).
+- **Versions** : AGP 8.13.2 et `compileSdk` 36 (SDK installés et vérifiés ici) ; les versions les plus
+  récentes d'AndroidX exigent AGP 9.1 et le SDK 37 : versions antérieures figées (avertissements
+  `GradleDependency` du lint assumés), montée de version avec la Phase 6.
+- **Sans appareil** : pas de virtualisation dans cet environnement, donc pas d'émulateur ; l'APK est
+  construit, testé sur la JVM et analysé (lint, permissions), mais pas exécuté sur un appareil (noté dans
+  THREAT_MODEL et AUDIT).
+- **`zeroize` dans `pm-ffi`** (1.8.2, déjà utilisé par le cœur) : effacement des copies de la phrase de
+  passe et du secret d'appareil reçues par `create` / `open`.
+- **Dépendances Android** (règle 7). Toutes en dépôts Maven publics (Google Maven, Maven Central), aucune
+  dépendance Google Play Services :
+  | Nom | Version | Licence | Raison | Alternatives |
+  |---|---|---|---|---|
+  | Android Gradle Plugin | 8.13.2 | Apache-2.0 | construction de l'APK | — |
+  | Kotlin (plugins Android et Compose) | 2.4.21 | Apache-2.0 | langage (stack §3) | Java : plus verbeux |
+  | Compose BOM (ui, material3) | 2026.06.01 | Apache-2.0 | interface (stack §3) | Vues XML : plus de code |
+  | `androidx.activity:activity-compose` | 1.12.4 | Apache-2.0 | activité Compose, sélecteurs de fichiers, permissions | — |
+  | `androidx.lifecycle:lifecycle-runtime-compose` | 2.10.0 | Apache-2.0 | cycle de vie (caméra) | — |
+  | `kotlinx-coroutines-android` | 1.11.0 | Apache-2.0 | appels au cœur hors du fil principal | fils Java à la main |
+  | CameraX (`camera2`, `lifecycle`, `view`) | 1.6.2 | Apache-2.0 | lecture des QR codes | `Camera2` brute : beaucoup de code |
+  | `com.google.zxing:core` | 3.5.4 | Apache-2.0 | encodage et décodage des QR, hors ligne | ML Kit : services Google, interdit (règle 3) |
+  | JNA (`@aar`) | 5.17.0 | Apache-2.0 (double licence avec LGPL-2.1) | imposé par le code UniFFI | — |
+  | Robolectric (test) | 4.18.1 | MIT | tests d'interface sur la JVM | émulateur : indisponible ici |
+  | JUnit (test) | 4.13.2 | EPL-1.0 (non livré) | tests | — |
+  | `androidx.compose.ui:ui-test-junit4`, `ui-test-manifest`, `androidx.test:core` (test) | BOM, 1.7.0 | Apache-2.0 | tests Compose | — |
+  | `actions/setup-java`, `gradle/actions/setup-gradle` (CI) | déjà inscrits (tâche 19) | MIT | job Android | — |
+- **Règle 7 pour Gradle** : `cargo deny` / `cargo audit` ne couvrent pas les dépendances Gradle.
+  Mesure prise : **vérification des dépendances par Gradle** (`android/gradle/verification-metadata.xml`,
+  SHA-256 de chacun des 568 composants, métadonnées comprises) : un artefact modifié arrête la
+  construction (essai avec une empreinte altérée : « Dependency verification failed »). Toute montée de
+  version régénère ce fichier (`--write-verification-metadata sha256`) et passe en revue. Il reste à
+  confronter ces dépendances à une base d'avis de sécurité (OSV) : tâche 25, noté dans AUDIT.

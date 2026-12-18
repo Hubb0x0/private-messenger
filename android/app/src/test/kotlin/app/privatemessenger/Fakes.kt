@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import uniffi.pm_ffi.AttachmentType
+import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.Content
+import uniffi.pm_ffi.MemberView
+import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.MessengerEvent
+import uniffi.pm_ffi.MessengerException
+import uniffi.pm_ffi.QueueExpiry
+import uniffi.pm_ffi.SafetyNumberView
+
+/** État persistant du faux cœur (survit au verrouillage, comme le coffre). */
+class FakeState {
+    val contacts = mutableListOf<ContactView>()
+    val histories = mutableMapOf<String, MutableList<MessageView>>()
+    val prefs = mutableMapOf<String, String>()
+    val events = mutableListOf<MessengerEvent>()
+    var inactivity: UInt? = null
+    var queueExpiry = QueueExpiry.RELAY
+    var invitations = 0u
+    var noise = 0
+    var counter = 0
+    val qr = byteArrayOf(7, 0, -1, 42)
+
+    fun nextId() = "%016x".format(++counter)
+
+    fun update(contact: String, change: (ContactView) -> ContactView) {
+        val i = contacts.indexOfFirst { it.id == contact }
+        if (i < 0) throw MessengerException.NotFound()
+        contacts[i] = change(contacts[i])
+    }
+
+    /** Message entrant (livré à la prochaine relève). */
+    fun receive(contact: String, text: String) {
+        val m = MessageView(nextId(), false, 1_700_000_000uL, null, null, Content.Text(text))
+        histories.getOrPut(contact) { mutableListOf() } += m
+        events += MessengerEvent.Message(contact, m)
+    }
+}
+
+/** Faux cœur : mêmes signatures et mêmes erreurs que la liaison Rust, en mémoire. */
+class FakeBackend(private val s: FakeState) : Backend {
+    var closed = false
+
+    private fun open(): FakeState {
+        check(!closed) { "coffre fermé" }
+        return s
+    }
+
+    override fun close() {
+        closed = true
+    }
+
+    override fun invite(relayAddress: String): String {
+        if (!relayAddress.endsWith(":5223")) throw MessengerException.InvalidInput()
+        open().invitations++
+        return "pm1:invitation-${s.nextId()}"
+    }
+
+    override fun accept(link: String, myRelay: String, name: String): String {
+        if (!link.startsWith("pm1:")) throw MessengerException.Expired()
+        val id = open().nextId()
+        s.contacts += ContactView(id, name, true, false, false, 0u)
+        return id
+    }
+
+    override fun acceptIdentityChange(contact: String) =
+        open().update(contact) { it.copy(identityChanged = false, verified = false) }
+
+    override fun contacts(): List<ContactView> = open().contacts.toList()
+
+    override fun deleteContact(contact: String) {
+        open().contacts.removeAll { it.id == contact }
+        s.histories.remove(contact)
+    }
+
+    override fun deleteForEveryone(contact: String, target: String) {
+        open().histories[contact]?.removeAll { it.id == target }
+    }
+
+    override fun editText(contact: String, target: String, text: String) {
+        val list = open().histories[contact] ?: throw MessengerException.NotFound()
+        val i = list.indexOfFirst { it.id == target && it.outgoing }
+        if (i < 0) throw MessengerException.NotFound()
+        list[i] = list[i].copy(content = Content.Text(text))
+    }
+
+    override fun history(contact: String): List<MessageView> = open().histories[contact].orEmpty().toList()
+
+    override fun inactivityLimit(): UInt? = open().inactivity
+
+    override fun pendingInvitations(): UInt = open().invitations
+
+    override fun poll(): List<MessengerEvent> = open().events.toList().also { s.events.clear() }
+
+    override fun postponeExpiry(contact: String) = open().update(contact) { it }
+
+    override fun rename(contact: String, name: String) = open().update(contact) { it.copy(name = name) }
+
+    override fun safetyNumber(contact: String): SafetyNumberView {
+        open().update(contact) { it }
+        return SafetyNumberView("0123456789".repeat(6), s.qr)
+    }
+
+    override fun sendAttachment(
+        contact: String,
+        kind: AttachmentType,
+        mime: String,
+        name: String?,
+        data: ByteArray,
+    ): String = add(contact, Content.Attachment(kind, mime, name, data))
+
+    override fun sendNoise(): Boolean {
+        open().noise++
+        return s.contacts.isNotEmpty()
+    }
+
+    override fun sendText(contact: String, text: String, replyTo: String?): String = add(contact, Content.Text(text))
+
+    private fun add(contact: String, content: Content): String {
+        val c = open().contacts.firstOrNull { it.id == contact } ?: throw MessengerException.NotFound()
+        if (c.identityChanged) throw MessengerException.IdentityChanged()
+        val id = s.nextId()
+        s.histories.getOrPut(contact) { mutableListOf() } += MessageView(id, true, 1_700_000_000uL, null, null, content)
+        return id
+    }
+
+    override fun setEphemeral(contact: String, seconds: UInt) =
+        open().update(contact) { it.copy(ephemeralSecs = seconds) }
+
+    override fun setInactivityLimit(days: UInt?) {
+        open().inactivity = days
+    }
+
+    override fun setQueueExpiry(expiry: QueueExpiry) {
+        open().queueExpiry = expiry
+    }
+
+    override fun verifyScanned(contact: String, scanned: ByteArray): Boolean {
+        val ok = scanned.contentEquals(open().qr)
+        if (ok) s.update(contact) { it.copy(verified = true) }
+        return ok
+    }
+
+    override fun preference(name: String): String? = open().prefs[name]
+
+    override fun setPreference(name: String, value: String?) {
+        if (name.isEmpty()) throw MessengerException.InvalidInput()
+        if (value == null) open().prefs.remove(name) else open().prefs[name] = value
+    }
+
+    // Groupes : pas encore dans l'interface Android.
+    override fun addMember(group: String, contact: String) = unused()
+    override fun createGroup(relayAddress: String, displayName: String): String = unused()
+    override fun groupMembers(group: String): List<MemberView> = unused()
+    override fun groups(): List<String> = unused()
+    override fun leaveGroup(group: String) = unused()
+    override fun removeMember(group: String, index: UInt) = unused()
+    override fun sendGroupText(group: String, text: String): String = unused()
+    override fun shareGroupKey(contact: String, relayAddress: String, displayName: String) = unused()
+
+    private fun unused(): Nothing = throw AssertionError("non utilisé par l'application")
+}
+
+/** Fausse fabrique : retient les tampons de phrase de passe reçus pour vérifier leur effacement. */
+class FakeFactory : BackendFactory {
+    val state = FakeState()
+    val received = mutableListOf<ByteArray>()
+    val opened = mutableListOf<FakeBackend>()
+    private var stored: ByteArray? = null
+
+    override fun exists(): Boolean = stored != null
+
+    override fun create(passphrase: ByteArray): Backend {
+        if (stored != null) throw MessengerException.Vault()
+        received += passphrase
+        stored = passphrase.copyOf()
+        return FakeBackend(state).also { opened += it }
+    }
+
+    override fun open(passphrase: ByteArray): Backend {
+        received += passphrase
+        if (!passphrase.contentEquals(stored ?: throw MessengerException.Vault())) {
+            throw MessengerException.WrongCredentials()
+        }
+        return FakeBackend(state).also { opened += it }
+    }
+}
+
+/** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
+class TestApplication : PmApplication() {
+    val factory = FakeFactory()
+    var clock = 0L
+
+    override fun createFactory(): BackendFactory = factory
+    override fun ioDispatcher(): CoroutineDispatcher = Dispatchers.Main
+    override fun now(): Long = clock
+    override fun timing(): Timing = Timing(pollMs = 0, idleCheckMs = 0, noiseMinMs = 0, noiseMaxMs = 0)
+}

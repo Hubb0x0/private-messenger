@@ -42,7 +42,11 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
+/// Longueur maximale d'un nom de préférence.
+pub const MAX_PREF_NAME_LEN: usize = 64;
+/// Longueur maximale d'une valeur de préférence.
+pub const MAX_PREF_VALUE_LEN: usize = 1024;
 const PRAGMA_KEY_CAPACITY: usize = 96;
 
 /// En-tête du coffre : paramètres de dérivation et sel.
@@ -180,6 +184,10 @@ impl Store {
         if version == 2 {
             store.migrate_to_v3()?;
             version = 3;
+        }
+        if version == 3 {
+            store.migrate_to_v4()?;
+            version = 4;
         }
         if version != SCHEMA_VERSION {
             return Err(Error::Corrupted);
@@ -358,7 +366,54 @@ impl Store {
              PRAGMA user_version = 2;
              COMMIT;",
         )?;
-        self.migrate_to_v3()
+        self.migrate_to_v3()?;
+        self.migrate_to_v4()
+    }
+
+    /// Version 4 (tâche 20) : préférences de l'application (relais choisi, verrouillage…), chiffrées
+    /// avec le reste du coffre plutôt qu'en clair dans les préférences du système.
+    fn migrate_to_v4(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE prefs (
+                 name TEXT PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 64),
+                 value TEXT NOT NULL CHECK (length(value) <= 1024)
+             );
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+        Ok(())
+    }
+
+    /// Enregistre une préférence de l'application (`None` l'efface).
+    pub fn set_pref(&self, name: &str, value: Option<&str>) -> Result<()> {
+        if name.is_empty()
+            || name.len() > MAX_PREF_NAME_LEN
+            || value.is_some_and(|v| v.len() > MAX_PREF_VALUE_LEN)
+        {
+            return Err(Error::InvalidParams);
+        }
+        match value {
+            Some(v) => self.conn.execute(
+                "INSERT INTO prefs (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                [name, v],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM prefs WHERE name = ?1", [name])?,
+        };
+        Ok(())
+    }
+
+    /// Préférence de l'application.
+    pub fn pref(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM prefs WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     /// Version 3 (tâche 19) : instantané de l'état de la messagerie.
@@ -523,7 +578,7 @@ mod tests {
         store.save_state(b"ancien").unwrap();
         store
             .conn
-            .execute_batch("DROP TABLE state; PRAGMA user_version = 2;")
+            .execute_batch("DROP TABLE state; DROP TABLE prefs; PRAGMA user_version = 2;")
             .unwrap();
         drop(store);
         let store = Store::open(dir.path(), &pass, &device).unwrap();
@@ -533,6 +588,33 @@ mod tests {
         assert_eq!(&store.load_state().unwrap().unwrap()[..], b"neuf");
         store.save_state(b"remplace").unwrap();
         assert_eq!(&store.load_state().unwrap().unwrap()[..], b"remplace");
+        assert!(
+            store.pref("relais").unwrap().is_none(),
+            "v4 aussi appliquée"
+        );
+    }
+
+    #[test]
+    fn preferences_are_bounded_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(
+            dir.path(),
+            &Passphrase::new(b"p").unwrap(),
+            &DeviceSecret::from_bytes(&mut [1; 32]),
+            KdfParams::new(256, 1, 1).unwrap(),
+        )
+        .unwrap();
+        store.set_pref("relais", Some("a.onion:5223")).unwrap();
+        store.set_pref("relais", Some("b.onion:5223")).unwrap();
+        assert_eq!(
+            store.pref("relais").unwrap().as_deref(),
+            Some("b.onion:5223")
+        );
+        store.set_pref("relais", None).unwrap();
+        assert!(store.pref("relais").unwrap().is_none());
+        assert!(store.set_pref("", Some("x")).is_err());
+        assert!(store.set_pref(&"n".repeat(65), Some("x")).is_err());
+        assert!(store.set_pref("n", Some(&"v".repeat(1025))).is_err());
     }
 
     #[test]

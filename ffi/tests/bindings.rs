@@ -176,6 +176,17 @@ fn ephemeral_settings_and_deletion_through_the_binding() {
         Err(MessengerError::InvalidInput)
     ));
     alice.set_queue_expiry(QueueExpiry::Week).unwrap();
+    alice
+        .set_preference("relais".into(), Some(RELAY.into()))
+        .unwrap();
+    assert_eq!(
+        alice.preference("relais".into()).unwrap().as_deref(),
+        Some(RELAY)
+    );
+    assert!(matches!(
+        alice.set_preference(String::new(), None),
+        Err(MessengerError::InvalidInput)
+    ));
 
     assert!(matches!(
         alice.send_text("00".into(), "x".into(), None),

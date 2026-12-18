@@ -1,3 +1,6 @@
 # Fixtures de test des règles (contiennent volontairement du code interdit).
 .semgrep/
 target/
+# Sorties de build Gradle (liaisons générées, ressources compilées).
+build/
+.gradle/

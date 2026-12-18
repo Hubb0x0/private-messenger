@@ -16,6 +16,7 @@ name = "pm_ffi"
 pm-core = { path = "../core" }
 pm-proto = { path = "../proto" }
 pm-transport = { path = "../transport" }
+zeroize = "1.8.2"
 thiserror = "2.0.18"
 uniffi = "=0.33.0"
 # Fonctionnalité `in-process-relay` uniquement (tests des liaisons, jamais dans une application).

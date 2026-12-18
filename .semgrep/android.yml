@@ -1,0 +1,41 @@
+# Règles propres à l'application Android (tâche 20).
+rules:
+  - id: no-logging-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Aucune journalisation dans l'application (règle 5) : ni Log, ni println, ni printStackTrace.
+    pattern-regex: '\b(Log\.(v|d|i|w|e|wtf)\s*\(|println\s*\(|print\s*\(|printStackTrace\s*\(|System\.(out|err)\b)'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "*.kt"]
+      exclude: ["**/src/test/**"]
+
+  - id: no-network-outside-tor-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Aucune connexion réseau depuis Kotlin : tout le trafic passe par le cœur Rust sur Tor (§5.5).
+    pattern-regex: '\b(java\.net\.|javax\.net\.|okhttp3|HttpURLConnection|HttpsURLConnection|URLConnection|DatagramSocket|ServerSocket|SocketFactory|Socket\s*\(|DownloadManager|android\.net\.http)'
+    paths:
+      include: ["*.kt", "*.kts", "*.java"]
+      exclude: ["*.gradle.kts"]
+
+  - id: no-device-identifiers-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Aucun identifiant d'appareil (règle F18) : ni ANDROID_ID, IMEI, numéro de série, identifiant
+      publicitaire, modèle ni fabricant.
+    pattern-regex: '\b(ANDROID_ID|getImei|getMeid|getDeviceId|getSubscriberId|getSimSerialNumber|getLine1Number|AdvertisingIdClient|Build\.SERIAL|getSerial\s*\(|Build\.MODEL|Build\.MANUFACTURER|Build\.BRAND|Build\.DEVICE|Build\.FINGERPRINT)\b'
+    paths:
+      include: ["*.kt", "*.java"]
+
+  - id: no-plaintext-preferences-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Réglages et données dans le coffre chiffré seulement (setPreference), jamais dans les préférences du
+      système (stockées en clair).
+    pattern-regex: '\b(getSharedPreferences|PreferenceManager|SharedPreferences|preferencesDataStore|DataStore<)'
+    paths:
+      include: ["*.kt", "*.java"]

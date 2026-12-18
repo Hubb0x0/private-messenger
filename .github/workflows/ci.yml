@@ -67,6 +67,38 @@ jobs:
               --language swift --no-format --out-dir target/swift-bindings
           test -s target/swift-bindings/pm_ffi.swift
 
+  # Tâche 20 : application Android. Bibliothèque Rust compilée pour arm64-v8a (NDK), liaisons Kotlin
+  # générées, APK de release, tests Robolectric (interface, FLAG_SECURE, sauvegarde, permissions) et lint.
+  android:
+    name: App Android (APK, tests Robolectric, lint)
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Libérer de l'espace disque (le SDK Android préinstallé est conservé)
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - name: Toolchain (version figée par rust-toolchain.toml) et cible Android
+        run: rustup toolchain install && rustup target add aarch64-linux-android
+      - name: protoc (requis par le build de libsignal)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "8.14.3"
+      - name: SDK Android (versions figées)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
+      - name: APK, tests et lint
+        run: scripts/android-build.sh
+
   deps:
     name: cargo audit + cargo deny
     runs-on: ubuntu-24.04
@@ -96,11 +128,12 @@ jobs:
       - name: Tests des règles du projet
         run: |
           semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
+          semgrep --test --metrics=off --config .semgrep/android.yml .semgrep/android.kt
           for f in rs kt swift; do
             semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
           done
       - name: Analyse (télémétrie désactivée)
-        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust --config p/dockerfile --config p/docker-compose .
+        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
 
   # Tâches 11, 12 et 14 : tests sur le vrai réseau Tor. Relais A déployé tel qu'en production
   # (relay/compose.yml : pm-relay sur un réseau interne, publié en service onion par un conteneur Tor),

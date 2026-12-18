@@ -618,7 +618,7 @@ feuilles (THREAT_MODEL).
 # Phase 5 — Applications
 
 - [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
-- [ ] Tâche 20 — App Android (Compose)
+- [x] Tâche 20 — App Android (Compose)
 - [ ] Tâche 21 — Notifications Android
 - [ ] Tâche 22 — App iOS + notifications aveugles
 
@@ -657,3 +657,50 @@ sécurité) ; aucune journalisation ; aucune nouvelle connexion (Tor seulement ;
 aux tests) ; aucun destinataire caché ; aucun code dynamique ; clés d'un contact supprimé absentes après
 rechargement (test). Limites : magasin OpenMLS qui panique (Phase 6), historique de groupe à tenir
 (tâche 20), Swift non compilé ici (tâche 22).
+
+## Tâche 20 — App Android (Compose)
+Statut : terminée
+Plan : application Kotlin + Compose sur la liaison de la tâche 19 : création du compte (phrase de passe
++ secret d'appareil du keystore matériel), déverrouillage et verrouillage automatique, contacts
+(invitation par lien et QR, acceptation par lien ou scan), conversation (envoi, modification,
+suppression pour tous, pièces jointes, éphémère), numéro de sécurité et vérification par QR, réglages
+dans le coffre ; FLAG_SECURE, clavier incognito, aucune sauvegarde ; script de construction et job CI.
+Fichiers touchés : `android/` (projet Gradle, sources, tests, `uniffi-android.toml`,
+`gradle/verification-metadata.xml`), `core/src/store.rs` (schéma v4 : `prefs`), `ffi/` (préférences,
+effacement des secrets reçus), `scripts/android-build.sh`, `.semgrep/android.{yml,kt}`, CI, docs.
+Risques sécurité : secret ou contenu qui fuit par l'écran, le clavier, la sauvegarde, le presse-papiers
+ou les journaux ; réglages en clair ; réseau hors Tor depuis Kotlin ; identifiants d'appareil ;
+phrase de passe gardée en mémoire ; image piégée envoyée par un contact ; permissions ajoutées par les
+bibliothèques ; dépendances Gradle altérées.
+Tests : Robolectric `AppTest` (14 : FLAG_SECURE, sauvegarde et trafic en clair désactivés, permissions
+exactes, champs incognito non sauvegardés, création de compte avec contrôles et effacement des tampons,
+invitation lien + QR, conversation complète, clé changée qui bloque l'envoi, vérification par QR,
+verrouillage / déverrouillage, verrouillage automatique (arrière-plan et inactivité), réglages dans le
+coffre, images décodées avec taille bornée, erreurs sans détail) ; `UnitTest` (5 : QR binaires aller-retour,
+image sans QR, correctif de sécurité ancien (F17), facteur de réduction d'image, durées) ; Rust :
+`preferences_are_bounded_and_can_be_cleared`, migration v2 → v4, scénario de liaison avec préférences.
+Ordre : les tests Kotlin ont été écrits après le code de l'interface (écart à l'étape 2, signalé) ; ils
+ont révélé un écran de sécurité qui n'actualisait pas l'alerte de clé (corrigé). La revue (étape 9) a
+révélé le décodage d'images non borné (corrigé, test dédié).
+Échecs en cours de tâche : versions AndroidX trop récentes pour AGP 8.13 / SDK 36 (versions figées) ;
+cible JVM incohérente ; bibliothèque de release sans métadonnées UniFFI (liaisons lues dans la
+bibliothèque hôte) ; `java.lang.ref.Cleaner` (API 33) signalé par le lint (configuration Android
+d'UniFFI) ; disque plein (local et runner CI de la tâche 19, corrigé dans la CI) ; limitation de débit de
+Maven Central sur un artefact de 165 Mo (miroir local, hors dépôt) ; règle de journalisation trop large
+(tests exclus) ; mode graphique simulé de Robolectric (mode natif pour le test d'images).
+Démo : `scripts/android-build.sh` → APK `app-release-unsigned.apk` (arm64-v8a, 48 Mo dont 15,8 Mo de
+cœur Rust), permissions vérifiées par `aapt2` (INTERNET, CAMERA) ; 19 tests Android verts. Pas
+d'émulateur ici (pas de virtualisation) : APK non exécuté sur appareil (noté THREAT_MODEL et AUDIT).
+Résultat boucle : build ✅ (0 warning Rust ; Kotlin sans avertissement de code) tests ✅ (197 Rust + 3 + 3
+`pm-ffi`, 0 ignoré ; Android 19/19) clippy ✅ fmt ✅ audit ✅ deny ✅ (+ vérification Gradle par empreinte)
+semgrep ✅ (règles Android ajoutées, `p/kotlin`, 0 résultat) lint ✅ (0 erreur ; avertissements de
+versions assumés) fuzz n.a. (aucun nouveau parseur Rust ; QR décodés par zxing puis validés par le cœur)
+revue ✅ démo ✅ (APK, tests JVM ; pas d'appareil).
+Revue (checklist §7) : aucune crypto écrite (keystore Android, AES-GCM du système) ; données reçues
+validées par le cœur, images bornées avant décodage, pièces jointes lues dans la limite de 1 Mio ;
+aucun `!!` ni exception non gérée sur données externes ; phrase de passe et secret d'appareil en octets
+effacés (côté Kotlin et Rust) ; aucune journalisation (semgrep) ; aucun réseau hors du cœur (semgrep) ;
+aucun identifiant d'appareil (semgrep) ; aucune nouvelle métadonnée vers le relais ; aucun code
+dynamique ; aucun destinataire caché. Limites : chaînes Java non effaçables, clavier tiers, décodeur
+d'images du système, groupes et export de sauvegarde absents de l'interface (THREAT_MODEL).
+

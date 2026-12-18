@@ -1,0 +1,5 @@
+# Liaisons Kotlin pour Android (tâche 20) : nettoyage des objets natifs compatible avec minSdk 28
+# (android.system.SystemCleaner à partir d'Android 13, nettoyeur JNA avant).
+[crates.pm_ffi.bindings.kotlin]
+android = true
+android_cleaner = true

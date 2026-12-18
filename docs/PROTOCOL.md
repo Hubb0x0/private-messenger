@@ -48,7 +48,8 @@ Chaque installation génère localement, au premier lancement :
   Les adresses libsignal sont des identifiants de contact locaux aléatoires. Une clé d'identité différente
   de celle connue pour un contact est refusée.
 - **État persisté** (implémenté, tâche 19 : `Messenger::save` / `load`) : table `state` du coffre
-  (schéma v3, migration automatique depuis v2), une ligne remplacée à chaque enregistrement
+  (schéma v3, migration automatique depuis v2 ; v4 ajoute la table `prefs` des réglages de
+  l'application, sans effet sur le protocole), une ligne remplacée à chaque enregistrement
   (`secure_delete`). Instantané `PMST ‖ version 1 ‖ SHA-256(corps) ‖ corps` ; corps : état libsignal
   (identifiant d'enregistrement, sessions et clés d'identité des contacts, pré-clés restantes, états de
   confiance), contacts (nom, bundle publié, étape, files avec graines d'authentification et clés de

@@ -1,0 +1,71 @@
+// La bibliothèque native (libpm_ffi.so) et les liaisons Kotlin sont produites par
+// scripts/android-build.sh dans build/rust/ ; elles ne sont jamais versionnées.
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.privatemessenger"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "app.privatemessenger"
+        // Android 9 : StrongBox et clés du keystore matériel.
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.0.1"
+        ndk { abiFilters += listOf("arm64-v8a") }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    sourceSets["main"].kotlin.srcDir(layout.buildDirectory.dir("rust/bindings"))
+    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rust/jniLibs"))
+    testOptions { unitTests.isIncludeAndroidResources = true }
+    lint {
+        warningsAsErrors = false
+        abortOnError = true
+        checkReleaseBuilds = true
+    }
+    packaging { jniLibs { useLegacyPackaging = false } }
+    dependenciesInfo {
+        // Pas de bloc de dépendances chiffré par Google dans l'APK (builds reproductibles, F-Droid).
+        includeInApk = false
+        includeInBundle = false
+    }
+}
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
+    implementation(composeBom)
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("androidx.camera:camera-camera2:1.6.2")
+    implementation("androidx.camera:camera-lifecycle:1.6.2")
+    implementation("androidx.camera:camera-view:1.6.2")
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
+
+    testImplementation(composeBom)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test:core:1.7.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}

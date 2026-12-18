@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger
+
+import android.content.pm.ApplicationInfo
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import android.view.WindowManager
+import android.widget.EditText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertTextContains
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApplication::class, sdk = [35])
+class AppTest {
+    @get:Rule
+    val rule = createAndroidComposeRule<MainActivity>()
+
+    private val app get() = rule.activity.application as TestApplication
+    private val model get() = app.model
+    private val state get() = app.factory.state
+
+    private fun field(tag: String): EditText {
+        rule.waitForIdle()
+        return requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
+    }
+
+    private fun type(tag: String, text: String) {
+        rule.runOnUiThread { field(tag).setText(text) }
+    }
+
+    private fun click(tag: String) {
+        rule.onNodeWithTag(tag).apply { runCatching { performScrollTo() } }.performClick()
+        rule.waitForIdle()
+    }
+
+    private fun onboard(pass: String = PASS) {
+        type("passphrase", pass)
+        type("confirm", pass)
+        type("relay", RELAY)
+        click("create")
+    }
+
+    private fun addContact(name: String = "Alice"): String {
+        click("accept")
+        type("contact-name", name)
+        type("invite-input", "pm1:invitation")
+        click("accept-confirm")
+        return state.contacts.single { it.name == name }.id
+    }
+
+    @Test
+    fun screenshots_and_recents_previews_are_blocked() {
+        val flags = rule.activity.window.attributes.flags
+        assertTrue(flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test
+    fun backup_and_cleartext_traffic_are_disabled() {
+        val info = rule.activity.applicationInfo
+        assertEquals(0, info.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+        assertEquals(0, info.flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
+    }
+
+    @Test
+    fun only_the_network_and_camera_permissions_are_requested() {
+        val pm = rule.activity.packageManager
+        val info = pm.getPackageInfo(rule.activity.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+        val requested = info.requestedPermissions.orEmpty().toSet()
+        val allowed = setOf(
+            "android.permission.INTERNET",
+            "android.permission.CAMERA",
+            // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
+            "app.privatemessenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        )
+        assertEquals(allowed, requested)
+    }
+
+    @Test
+    fun input_fields_are_incognito_and_never_saved() {
+        for (tag in listOf("passphrase", "confirm", "relay")) {
+            val f = field(tag)
+            assertTrue(tag, f.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+            assertTrue(tag, f.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
+            assertFalse(tag, f.isSaveEnabled)
+        }
+        onboard()
+        addContact()
+        val message = field("message-input")
+        assertTrue(message.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+        assertFalse(message.isSaveEnabled)
+    }
+
+    @Test
+    fun onboarding_checks_the_passphrase_and_wipes_every_buffer() {
+        type("passphrase", PASS)
+        type("confirm", "autre phrase de passe")
+        type("relay", RELAY)
+        click("create")
+        rule.onNodeWithTag("error").assertTextContains("diffèrent", substring = true)
+        assertTrue("le cœur n'a pas été appelé", app.factory.received.isEmpty())
+        assertEquals("champ vidé", "", field("passphrase").text.toString())
+
+        onboard("court")
+        rule.onNodeWithTag("error").assertTextContains("12 caractères", substring = true)
+
+        onboard()
+        rule.onNodeWithTag("invite").assertIsDisplayed()
+        val buffer = app.factory.received.single()
+        assertTrue("phrase de passe effacée après usage", buffer.all { it == 0.toByte() })
+        assertEquals(RELAY, state.prefs["relay"])
+    }
+
+    @Test
+    fun invitation_is_shown_as_link_and_qr() {
+        onboard()
+        click("invite")
+        rule.onNodeWithTag("invite-link").assertTextContains("pm1:invitation", substring = true)
+        rule.onNodeWithTag("qr").assertIsDisplayed()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Invitations en attente de réponse : 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun conversation_send_receive_edit_and_delete() {
+        onboard()
+        val alice = addContact()
+        type("message-input", "bonjour")
+        click("send")
+        rule.onNodeWithText("bonjour").assertIsDisplayed()
+        assertEquals("", field("message-input").text.toString())
+
+        state.receive(alice, "salut")
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        rule.onNodeWithText("salut").assertIsDisplayed()
+        assertEquals(true, model.online)
+
+        val sent = state.histories.getValue(alice).first { it.outgoing }.id
+        rule.runOnUiThread { model.edit(alice, sent, "bonsoir") }
+        rule.waitForIdle()
+        rule.onNodeWithText("bonsoir").assertIsDisplayed()
+        rule.runOnUiThread { model.deleteForEveryone(alice, sent) }
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTextCount("bonsoir") == 0)
+    }
+
+    @Test
+    fun a_changed_key_blocks_sending_until_accepted() {
+        onboard()
+        val alice = addContact()
+        state.update(alice) { it.copy(identityChanged = true) }
+        type("message-input", "secret")
+        click("send")
+        rule.onNodeWithTag("error").assertTextContains("a changé", substring = true)
+        assertTrue(state.histories[alice].isNullOrEmpty())
+
+        click("safety")
+        rule.onNodeWithTag("digits").assertTextContains("01234 56789", substring = true)
+        click("accept-key")
+        assertFalse(state.contacts.single().identityChanged)
+    }
+
+    @Test
+    fun scanning_the_contact_qr_marks_it_verified_only_if_it_matches() {
+        onboard()
+        val alice = addContact()
+        click("safety")
+        rule.runOnUiThread { model.verifyScanned(alice, byteArrayOf(1, 2, 3)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("error").assertTextContains("ne correspond pas", substring = true)
+        assertFalse(state.contacts.single().verified)
+        rule.runOnUiThread { model.verifyScanned(alice, state.qr.copyOf()) }
+        rule.waitForIdle()
+        assertTrue(state.contacts.single().verified)
+    }
+
+    @Test
+    fun lock_hides_everything_and_unlock_requires_the_passphrase() {
+        onboard()
+        addContact()
+        rule.runOnUiThread { model.back() }
+        click("lock")
+        assertFalse(model.unlocked)
+        assertTrue(model.contacts.isEmpty() && model.history.isEmpty())
+        assertTrue("coffre fermé", app.factory.opened.first().closed)
+
+        type("passphrase", "mauvaise phrase de passe")
+        click("unlock")
+        rule.onNodeWithTag("error").assertTextContains("incorrecte", substring = true)
+        assertFalse(model.unlocked)
+
+        type("passphrase", PASS)
+        click("unlock")
+        rule.onNodeWithTag("contact-Alice").assertIsDisplayed()
+        assertTrue(app.factory.received.all { b -> b.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun auto_lock_after_background_delay_and_foreground_inactivity() {
+        onboard()
+        rule.runOnUiThread {
+            model.onBackground()
+            app.clock += 30_000
+            model.onForeground()
+        }
+        assertTrue("30 s < délai par défaut (60 s)", model.unlocked)
+
+        rule.runOnUiThread {
+            model.onBackground()
+            app.clock += 60_000
+            model.onForeground()
+        }
+        assertFalse(model.unlocked)
+
+        type("passphrase", PASS)
+        click("unlock")
+        assertTrue(model.unlocked)
+        rule.runOnUiThread {
+            app.clock += AppModel.FOREGROUND_IDLE_MS - 1
+            model.checkIdle()
+        }
+        assertTrue(model.unlocked)
+        rule.runOnUiThread {
+            app.clock += 1
+            model.checkIdle()
+        }
+        assertFalse(model.unlocked)
+    }
+
+    @Test
+    fun settings_are_stored_in_the_vault_and_applied() {
+        onboard()
+        click("settings")
+        click("lock-0")
+        click("inactivity-90")
+        click("queue-WEEK")
+        click("noise")
+        assertEquals("0", state.prefs["lock_secs"])
+        assertEquals(90u, state.inactivity)
+        assertEquals(uniffi.pm_ffi.QueueExpiry.WEEK, state.queueExpiry)
+        assertEquals("1", state.prefs["noise"])
+
+        // Délai « immédiat » : verrouillé dès le passage en arrière-plan.
+        rule.runOnUiThread { model.onBackground() }
+        assertFalse(model.unlocked)
+        type("passphrase", PASS)
+        click("unlock")
+        assertEquals(0L, model.settings.lockSecs)
+        assertTrue(model.settings.noise)
+        assertEquals(90u, model.settings.inactivityDays)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // vrai décodeur (le mode par défaut simule les images)
+    fun received_images_are_decoded_with_bounded_size() {
+        val big = android.graphics.Bitmap.createBitmap(5000, 100, android.graphics.Bitmap.Config.ARGB_8888)
+        val png = java.io.ByteArrayOutputStream().also {
+            big.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val decoded = requireNotNull(Images.decodeBounded(png))
+        assertTrue(decoded.width <= Images.MAX_SIDE)
+        assertEquals(null, Images.decodeBounded(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun error_messages_never_carry_details() {
+        val text = AppModel.describe(RuntimeException("adresse secrète"))
+        assertFalse(text.contains("secrète"))
+        assertNotNull(AppModel.describe(uniffi.pm_ffi.MessengerException.Network()))
+    }
+
+    private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTextCount(text: String) =
+        onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size
+
+    private companion object {
+        const val PASS = "cheval correct pile agrafe"
+        const val RELAY = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz234567.onion:5223"
+    }
+}

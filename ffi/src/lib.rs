@@ -26,6 +26,7 @@ use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
 use pm_core::store::{Store, StoredMessage};
 use pm_proto::QueueLifetime;
+use zeroize::Zeroizing;
 
 #[cfg(feature = "in-process-relay")]
 mod in_process;
@@ -589,6 +590,9 @@ impl PrivateMessenger {
         passphrase: Vec<u8>,
         device_secret: Vec<u8>,
     ) -> Result<Arc<Self>> {
+        // Copies reçues de l'application : effacées à la sortie.
+        let (passphrase, device_secret) =
+            (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
         let link =
             pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
@@ -603,6 +607,9 @@ impl PrivateMessenger {
         passphrase: Vec<u8>,
         device_secret: Vec<u8>,
     ) -> Result<Arc<Self>> {
+        // Copies reçues de l'application : effacées à la sortie.
+        let (passphrase, device_secret) =
+            (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
         let link =
             pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
@@ -919,6 +926,19 @@ impl PrivateMessenger {
     pub fn leave_group(&self, group: String) -> Result<()> {
         let g = group_id(&group)?;
         self.run(|i| Ok(i.messenger.leave_group(i.link.as_mut(), &g)?))
+    }
+
+    /// Préférence de l'application (relais choisi, délai de verrouillage…), chiffrée dans le coffre.
+    /// Nom : 1 à 64 octets ; valeur : au plus 1024 octets ; `None` efface.
+    pub fn set_preference(&self, name: String, value: Option<String>) -> Result<()> {
+        let inner = self.lock()?;
+        Ok(inner.store.set_pref(&name, value.as_deref())?)
+    }
+
+    /// Préférence de l'application.
+    pub fn preference(&self, name: String) -> Result<Option<String>> {
+        let inner = self.lock()?;
+        Ok(inner.store.pref(&name)?)
     }
 
     /// Groupes.
