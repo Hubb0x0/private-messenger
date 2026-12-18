@@ -1,0 +1,43 @@
+# Déploiement du relais en service onion (tâche 12). Depuis la racine du dépôt :
+#   docker compose -f relay/compose.yml up -d --build
+#   docker compose -f relay/compose.yml exec tor cat /var/lib/tor/pm-relay/hostname
+# Le relais n'a AUCUN port publié et n'est relié qu'au réseau interne « onion » (sans accès à Internet) ;
+# seul le conteneur Tor le joint. Sauvegarder le volume « tor-data » : il contient la clé du service onion,
+# donc l'adresse du relais.
+name: pm-relay
+
+services:
+  pm-relay:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    networks:
+      onion:
+        ipv4_address: 172.30.53.10
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  tor:
+    build:
+      context: tor
+    depends_on: [pm-relay]
+    networks: [onion, internet]
+    volumes:
+      - tor-data:/var/lib/tor
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  onion:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24
+  internet: {}
+
+volumes:
+  tor-data: {}

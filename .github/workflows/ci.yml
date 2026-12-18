@@ -63,46 +63,41 @@ jobs:
             semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
           done
       - name: Analyse (télémétrie désactivée)
-        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust .
+        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust --config p/dockerfile --config p/docker-compose .
 
-  # Tâche 11 : test sur le vrai réseau Tor. Le relais pm-relay est publié en service onion par le démon
-  # `tor` du système ; le test démarre Arti (amorçage réel) et mène une conversation complète à travers ce
-  # service onion. Seul ce job a besoin du réseau Tor ; le relais n'écoute qu'en local.
+  # Tâches 11 et 12 : test sur le vrai réseau Tor. Le relais est déployé tel qu'en production
+  # (relay/compose.yml : pm-relay sur un réseau interne, publié en service onion par un conteneur Tor),
+  # le déploiement est vérifié (scripts/check-onion-relay.sh), puis le test démarre Arti (amorçage réel) et
+  # mène une conversation complète à travers le service onion.
   tor:
-    name: Tor réel (Arti → relais en service onion)
+    name: Tor réel (Arti → relais Docker en service onion)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Toolchain (version figée par rust-toolchain.toml)
         run: rustup toolchain install
-      - name: protoc et tor
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler tor
-      - name: Construire le relais et le test
+      - name: protoc
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Construire le déploiement du relais (images Docker)
+        run: docker compose -f relay/compose.yml build
+      - name: Construire le test
+        run: cargo test --locked -p pm-transport --features tor-network-tests --test tor_network --no-run
+      - name: Démarrer le relais en service onion et vérifier le déploiement
         run: |
-          cargo build --locked -p pm-relay
-          cargo test --locked -p pm-transport --features tor-network-tests --test tor_network --no-run
-      - name: Démarrer le relais et son service onion
-        run: |
-          set -eu
-          W="$RUNNER_TEMP/pm"
-          mkdir -p "$W/hs" "$W/tor-data"
-          chmod 700 "$W/hs" "$W/tor-data"
-          printf 'listen = "127.0.0.1:5223"\npow_bits = 16\n' > "$W/relay.toml"
-          nohup ./target/debug/pm-relay --config "$W/relay.toml" > /dev/null 2>&1 &
-          printf 'DataDirectory %s\nSocksPort 0\nHiddenServiceDir %s\nHiddenServicePort 5223 127.0.0.1:5223\n' \
-            "$W/tor-data" "$W/hs" > "$W/torrc"
-          nohup tor -f "$W/torrc" > "$W/tor.log" 2>&1 &
-          for _ in $(seq 1 180); do
-            if [ -s "$W/hs/hostname" ]; then break; fi
-            sleep 1
-          done
-          test -s "$W/hs/hostname"
-          echo "PM_TEST_ONION=$(cat "$W/hs/hostname"):5223" >> "$GITHUB_ENV"
+          docker compose -f relay/compose.yml up -d
+          scripts/check-onion-relay.sh >> "$GITHUB_ENV"
       - name: Test sur le réseau Tor (amorçage d'Arti, conversation via le service onion)
         run: cargo test --locked -p pm-transport --features tor-network-tests --test tor_network -- --nocapture
-      - name: Journal du démon tor (en cas d'échec)
-        if: failure()
-        run: tail -n 50 "$RUNNER_TEMP/pm/tor.log" || true
+      - name: Un déploiement fautif (port publié, réseau non interne) doit être refusé
+        run: |
+          docker compose -f relay/compose.yml -f relay/tests/compose.exposed.yml up -d
+          if scripts/check-onion-relay.sh relay/compose.yml relay/tests/compose.exposed.yml; then
+            echo "le déploiement fautif a été accepté" >&2
+            exit 1
+          fi
+      - name: Arrêt
+        if: always()
+        run: docker compose -f relay/compose.yml down -v

@@ -17,6 +17,15 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   création de file et le dépôt non signé de premier contact ; aucune identification des clients.
 - Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
 - Image Docker : `relay/Dockerfile` (distroless, utilisateur non root).
+- Déploiement en service onion (`relay/compose.yml`, tâche 12) : conteneur `pm-relay` sans port publié,
+  relié au seul réseau Docker interne `onion` (sans route vers Internet), et conteneur `tor`
+  (`relay/tor/`, Tor du paquet Debian) qui le publie en service onion v3 : défenses anti-DoS de Tor
+  (points d'introduction, preuve de travail), au plus 8 flux par circuit, journaux limités aux erreurs
+  fatales. Systèmes de fichiers en lecture seule, aucune capacité, `no-new-privileges`. Clé du service
+  onion dans le volume `tor-data`.
+- `scripts/check-onion-relay.sh` : vérifie un déploiement en cours (aucun port publié, réseau interne
+  uniquement, durcissement, relais non root, adresse onion v3, dossier du service privé) et affiche
+  l'adresse onion. Code ≠ 0 au premier écart.
 
 ## Protocole (`pm-proto`)
 
@@ -115,6 +124,9 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 ## Contrôles automatiques (CI)
 
+- Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par
+  `scripts/check-onion-relay.sh`, puis test sur le vrai réseau Tor (Arti) ; un déploiement volontairement
+  fautif (`relay/tests/compose.exposed.yml`) doit être refusé par le script.
 - Test « relais hostile » (`core/tests/hostile_relay.rs`, tâche 10 bis) : relais simulé qui enregistre
   tout, forge, rejoue, renvoie des réponses incohérentes et substitue une clé de contact.
 

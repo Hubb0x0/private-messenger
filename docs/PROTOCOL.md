@@ -331,8 +331,8 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
 
 ## 12. Questions ouvertes (à trancher avant implémentation)
 
-1. **Arti et services onion** : vérifier, à la tâche 11/12, le niveau de maturité du client et de
-   l'hébergement de services onion dans Arti ; sinon, fallback documenté (relais derrière `tor` C).
+1. **Arti et services onion** — *tranchée* : client Arti (tâche 11, vérifié sur le vrai réseau Tor en
+   CI) ; hébergement du relais par `tor` C (tâche 12, DECISIONS), Arti à réexaminer pour l'hébergement.
 2. **libsignal** : la crate `libsignal-protocol` n'est pas publiée sur crates.io ; dépendance git
    officielle figée sur un tag stable (autorisée par `deny.toml`). API interne susceptible de changer.
 3. **OpenMLS post-quantique** : disponibilité d'une ciphersuite hybride (X-Wing) stable.

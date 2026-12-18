@@ -252,7 +252,7 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   difficulté de preuve de travail réduite (12 bits) pour la rapidité en mode debug.
 - Aucune nouvelle dépendance externe (tokio et tempfile, déjà utilisés, en dépendances de développement).
 
-## 2026-12-18 — Tâche 11 (en cours) : Arti
+## 2026-12-18 — Tâche 11 : Arti
 - `arti-client` 0.49.0 (MIT OR Apache-2.0), fonctionnalités `tokio`, `rustls`, `compression`,
   `onion-service-client` ; `tor-rtcompat` 0.49.0 (même licence) pour le type de runtime. Alternatives :
   `tor` C piloté par un processus (pas embarquable proprement sur iOS, surface d'attaque C), Arti avec
@@ -323,3 +323,29 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   - `serde` 1.0.230 (MIT OR Apache-2.0), **dépendance de test uniquement** (`pm-core`, `pm-proto`) : permet
     de vérifier qu'aucun type secret n'implémente `Serialize`. Déjà présent dans l'arbre.
 - `ed25519-dalek` : fonctionnalité `zeroize` désormais explicite (la clé de signature s'efface).
+
+## 2026-12-18 — Tâche 12 : relais en service onion
+- **Hébergement par `tor` C, pas par Arti.** Arti 0.49 sait héberger un service onion
+  (`onion-service-service`), mais Tor C reste la référence éprouvée côté service : défenses
+  anti-DoS des points d'introduction, preuve de travail côté service (`HiddenServicePoWDefensesEnabled`),
+  des années d'exploitation. C'est le repli prévu par PROTOCOL §12. Le client reste Arti (tâche 11).
+  **À réexaminer** (Phase 6 ou plus tôt) quand Arti déclarera l'hébergement de services onion prêt pour
+  la production : on supprimerait alors un démon et une image.
+- **Dépendance (règle 7) : image `debian:trixie-slim`**, épinglée par empreinte
+  (`sha256:8aa5a7bf…b44a0`), et **paquet Debian `tor` 0.4.9.15** (licence BSD-3-Clause ; ce build lié à
+  des composants GPL pour la preuve de travail est couvert par la GPL-3.0, compatible AGPL-3.0, et
+  distribué dans une image séparée). Raison : publier le relais en service onion. Alternatives : Arti
+  (voir ci-dessus) ; image Tor tierce (refusée : éditeur non officiel) ; dépôt Debian du Tor Project (plus
+  récent, mais une source de paquets de plus). `cargo deny`/`cargo audit` ne s'appliquent pas aux paquets
+  Debian : suivi des correctifs par reconstruction de l'image (Phase 6 : builds reproductibles).
+- **Isolement réseau** : le relais n'est relié qu'au réseau Docker `internal` (aucune route vers
+  Internet, aucun port publié) ; Tor le joint par une **adresse IP fixe** (172.30.53.10), car
+  `HiddenServicePort` n'accepte pas de nom d'hôte. Alternative écartée : partager l'espace réseau de Tor
+  (`network_mode: service:tor`), qui donnerait au relais l'accès à Internet.
+- **Configuration de Tor** : pas de port SOCKS ; `HiddenServiceMaxStreams 8` avec fermeture du circuit
+  au-delà (un client ouvre un flux par circuit) ; journaux limités aux erreurs fatales (règle 5).
+- **Vérifié par un test (règle « code ET test »)** : `scripts/check-onion-relay.sh` contrôle un déploiement
+  réel ; la CI le lance sur le déploiement normal (puis le test Tor réel passe par ce service onion) et
+  sur un déploiement volontairement fautif (`relay/tests/compose.exposed.yml`), qui doit être refusé.
+  Mutations vérifiées localement : réseau non interne, système de fichiers modifiable, relais en root →
+  chacune refusée.

@@ -388,7 +388,7 @@ caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 # Phase 3 — Transport anonyme
 
 - [x] Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
-- [ ] Tâche 12 — Relais accessible en service onion
+- [x] Tâche 12 — Relais accessible en service onion
 - [ ] Tâche 13 — Padding uniforme + bruit de trafic optionnel
 - [ ] Tâche 14 — Test e2e complet via Tor
 
@@ -436,3 +436,23 @@ Résultat boucle (local) : build ✅ (0 warning) tests ✅ (131, 0 ignoré) clip
 revue ✅ (aucune connexion hors `.onion`, circuit isolé par connexion, aucun journal, aucun secret
 transmis) démo ✅ : job CI `tor`, réseau Tor réel — amorçage d'Arti 17,1 s, flux vers le service onion 4,4 s,
 conversation complète (invitation, connexion, messages dans les deux sens) : 2 tests verts en 72 s.
+
+## Tâche 12 — Relais accessible en service onion
+Statut : terminée sous réserve du job CI `tor` (déploiement Docker réel + réseau Tor réel)
+Plan : déploiement `relay/compose.yml` : `pm-relay` sur un réseau Docker interne (aucun port publié, aucune
+route vers Internet), conteneur `tor` (`relay/tor/`, Debian trixie épinglée, paquet `tor`) qui le publie en
+service onion v3 ; script de vérification du déploiement ; job CI qui déploie, vérifie, puis lance le test
+Tor réel (tâche 11) contre ce service onion.
+Fichiers touchés : `relay/compose.yml`, `relay/tor/{Dockerfile,torrc}`, `relay/tests/compose.exposed.yml`,
+`scripts/check-onion-relay.sh`, `.github/workflows/ci.yml`, docs.
+Risques sécurité : relais exposé directement (port publié, réseau ouvert) ; relais en root ou modifiable ;
+clé du service onion lisible par d'autres ; journaux de Tor ; image de base non épinglée.
+Tests : `scripts/check-onion-relay.sh` (d'abord écrit, puis vérifié) ; en CI sur le déploiement normal et
+sur un déploiement fautif qui doit être refusé ; mutations locales (réseau non interne, système de fichiers
+modifiable, root) toutes refusées ; test Tor réel via le service onion déployé.
+Résultat boucle : build ✅ tests ✅ clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun parseur)
+revue ✅ démo : déploiement local vérifié (`PM_TEST_ONION=…onion:5223`, droits du service privés) ; le
+réseau Tor n'est pas joignable d'ici, la démonstration complète est le job CI `tor`.
+Revue (checklist §7) : aucune crypto ajoutée ; aucune nouvelle connexion hors Tor (le relais n'a aucune
+route vers Internet) ; aucun journal (relais muet, Tor : erreurs fatales seulement) ; aucune nouvelle
+métadonnée (le relais voit moins qu'avant : plus d'adresse IP du tout) ; aucun code dynamique.

@@ -39,11 +39,15 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
     deux files d'un même utilisateur ne sont pas reliables par le relais (identifiants aléatoires,
     clés d'authentification distinctes, connexions Tor distinctes).
   - Accès client via Tor : le relais ne voit pas l'IP des clients.
+  - Relais publié en service onion (tâche 12) : il ne voit que des connexions venant du démon Tor local ;
+    son adresse IP n'est pas publiée, il n'a aucun port ouvert sur Internet ni route vers Internet.
   - Intégrité : AEAD + ratchet ; un blob modifié ou rejoué est rejeté par le destinataire.
   - Horodatages arrondis et TTL maximal (14 jours) : historique limité même en cas de saisie.
 - **Risques résiduels** : déni de service (suppression ou rétention des blobs) ; corrélation temporelle
   entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (atténuée par
-  le bruit de trafic et le délai) ; comptage du nombre de files actives sur le relais.
+  le bruit de trafic et le délai) ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
+  en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 
 ### A2 — Observateur réseau (FAI, Wi-Fi public, opérateur mobile)
 - **Capacités** : voit tout le trafic de l'appareil (volumes, horaires, destinations).

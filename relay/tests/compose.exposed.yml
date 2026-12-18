@@ -1,0 +1,7 @@
+# Déploiement volontairement FAUTIF, utilisé par la CI pour vérifier que scripts/check-onion-relay.sh
+# le refuse : le port du relais est publié sur l'hôte et le relais est relié à un réseau non interne.
+services:
+  pm-relay:
+    networks: [onion, internet]
+    ports:
+      - "127.0.0.1:5223:5223"
