@@ -123,3 +123,72 @@ fn conversation_through_a_real_onion_relay() {
         }]
     );
 }
+
+/// Chaîne complète d'une erreur (diagnostic : les erreurs du lien sont volontairement génériques).
+fn report(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(s) = cur {
+        out.push_str(" ← ");
+        out.push_str(&s.to_string());
+        cur = s.source();
+    }
+    out
+}
+
+/// Diagnostic par étapes, avec Arti utilisé directement et la même configuration que `TorConnector` :
+/// amorçage, puis flux vers le service onion. En cas d'échec, l'erreur détaillée d'Arti est affichée (le
+/// lien de production, lui, ne renvoie qu'une erreur générique). Ne concerne que l'adresse onion jetable du
+/// job CI : aucune donnée de l'application n'est affichée.
+#[test]
+fn arti_bootstraps_and_reaches_the_onion_relay() {
+    use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
+    use arti_client::{IsolationToken, StreamPrefs, TorClient};
+
+    let onion = std::env::var("PM_TEST_ONION").expect("PM_TEST_ONION");
+    let (host, port) = onion.rsplit_once(':').unwrap();
+    let port: u16 = port.parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = TorDirs::under(dir.path());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // Installe le fournisseur rustls exactement comme en production.
+    drop(TorConnector::new(&rt, &dirs).unwrap());
+
+    rt.block_on(async {
+        let config = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache)
+            .build()
+            .unwrap();
+        let t0 = Instant::now();
+        let client = match TorClient::create_bootstrapped(config).await {
+            Ok(c) => c,
+            Err(e) => panic!("amorçage d'Arti : {}", report(&e)),
+        };
+        eprintln!("amorçage d'Arti en {:?}", t0.elapsed());
+
+        let deadline = Instant::now().checked_add(PATIENCE).unwrap();
+        let mut prefs = StreamPrefs::new();
+        prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+        loop {
+            prefs.set_isolation(IsolationToken::new());
+            let t1 = Instant::now();
+            match client.connect_with_prefs((host, port), &prefs).await {
+                Ok(_) => {
+                    eprintln!("flux vers le service onion ouvert en {:?}", t1.elapsed());
+                    return;
+                }
+                Err(e) if Instant::now() < deadline => {
+                    eprintln!(
+                        "service onion pas encore joignable ({:?}) : {}",
+                        t1.elapsed(),
+                        report(&e)
+                    );
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+                Err(e) => panic!("service onion : {}", report(&e)),
+            }
+        }
+    });
+}
