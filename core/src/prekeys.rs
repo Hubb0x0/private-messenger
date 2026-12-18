@@ -26,6 +26,9 @@ use libsignal_protocol::{
 };
 use zeroize::Zeroizing;
 
+use crate::error::{Error, Result};
+use crate::snapshot::{Reader, Writer};
+
 type SignalResult<T> = std::result::Result<T, SignalProtocolError>;
 
 /// Pré-clés uniques (courbe elliptique).
@@ -42,6 +45,73 @@ pub(crate) struct KyberStore {
     records: HashMap<KyberPreKeyId, Zeroizing<Vec<u8>>>,
     /// Pré-clés signées utilisées avec une pré-clé Kyber consommée : à effacer par l'appelant.
     spent_signed: Vec<SignedPreKeyId>,
+}
+
+/// Écrit une table `identifiant → enregistrement sérialisé`.
+fn write_records<K: Copy + Into<u32>>(
+    w: &mut Writer,
+    map: &HashMap<K, Zeroizing<Vec<u8>>>,
+) -> Result<()> {
+    w.len(map.len())?;
+    for (id, record) in map {
+        w.u32((*id).into());
+        w.bytes(record)?;
+    }
+    Ok(())
+}
+
+/// Relit une table ; chaque enregistrement est validé par `check` (désérialisation libsignal).
+fn read_records<K: From<u32> + Eq + std::hash::Hash>(
+    r: &mut Reader<'_>,
+    check: impl Fn(&[u8]) -> bool,
+) -> Result<HashMap<K, Zeroizing<Vec<u8>>>> {
+    let mut map = HashMap::new();
+    for _ in 0..r.count()? {
+        let id = K::from(r.u32()?);
+        let record = Zeroizing::new(r.bytes()?.to_vec());
+        if !check(&record) || map.insert(id, record).is_some() {
+            return Err(Error::Corrupted);
+        }
+    }
+    Ok(map)
+}
+
+/// Instantané des trois magasins (coffre local uniquement).
+pub(crate) fn write_all(
+    w: &mut Writer,
+    one_time: &OneTimeStore,
+    signed: &SignedStore,
+    kyber: &KyberStore,
+) -> Result<()> {
+    write_records(w, &one_time.0)?;
+    write_records(w, &signed.0)?;
+    write_records(w, &kyber.records)?;
+    w.len(kyber.spent_signed.len())?;
+    for id in &kyber.spent_signed {
+        w.u32((*id).into());
+    }
+    Ok(())
+}
+
+/// Relit les trois magasins.
+pub(crate) fn read_all(r: &mut Reader<'_>) -> Result<(OneTimeStore, SignedStore, KyberStore)> {
+    let one_time = OneTimeStore(read_records(r, |b| PreKeyRecord::deserialize(b).is_ok())?);
+    let signed = SignedStore(read_records(r, |b| {
+        SignedPreKeyRecord::deserialize(b).is_ok()
+    })?);
+    let records = read_records(r, |b| KyberPreKeyRecord::deserialize(b).is_ok())?;
+    let mut spent_signed = Vec::new();
+    for _ in 0..r.count()? {
+        spent_signed.push(SignedPreKeyId::from(r.u32()?));
+    }
+    Ok((
+        one_time,
+        signed,
+        KyberStore {
+            records,
+            spent_signed,
+        },
+    ))
 }
 
 impl OneTimeStore {

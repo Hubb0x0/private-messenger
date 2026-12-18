@@ -106,6 +106,47 @@ impl QueueKey {
     }
 }
 
+/// Clé d'authentification d'une file avec sa graine : la graine n'est gardée que pour être écrite dans le
+/// coffre local chiffré (persistance de l'état, `crate::snapshot`). Effacée à la destruction.
+pub(crate) struct AuthSeed {
+    seed: [u8; pm_proto::secrets::AUTH_SEED_LEN],
+    key: AuthKey,
+}
+
+impl AuthSeed {
+    /// Tire une graine depuis l'aléa système.
+    pub(crate) fn random() -> Result<Self> {
+        let mut seed = [0u8; pm_proto::secrets::AUTH_SEED_LEN];
+        let drawn = OsRng.try_fill_bytes(&mut seed).map_err(|_| Error::Crypto);
+        let out = drawn.map(|()| Self::from_bytes(&seed));
+        seed.zeroize();
+        out
+    }
+
+    /// Reconstruit la clé depuis une graine lue dans le coffre.
+    pub(crate) fn from_bytes(seed: &[u8; pm_proto::secrets::AUTH_SEED_LEN]) -> Self {
+        let mut copy = *seed;
+        Self {
+            seed: *seed,
+            key: AuthKey::from_seed(&mut copy),
+        }
+    }
+
+    pub(crate) fn key(&self) -> &AuthKey {
+        &self.key
+    }
+
+    pub(crate) fn expose(&self) -> &[u8; pm_proto::secrets::AUTH_SEED_LEN] {
+        &self.seed
+    }
+}
+
+impl Drop for AuthSeed {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
 /// Identité de l'utilisateur (paire de clés libsignal), conservée sérialisée.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Identity(Vec<u8>);

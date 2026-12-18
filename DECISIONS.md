@@ -492,3 +492,44 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   (échantillon, bornes 1 et 8150 octets). Le test n'était pas faux mais lié à l'ancienne liste fermée.
 - **Parseurs publics** (`FrameReader`, `frames_of`, `check_member_card`) : exposés pour la cible de
   fuzzing `group_frames` ; mêmes fonctions que la relève, sans état ni effet (règle 8, FEATURES).
+
+## 2026-12-18 — Tâche 19 : persistance de l'état et liaisons UniFFI
+
+- **Persistance avant les liaisons** : une application ne peut pas perdre ses conversations à chaque
+  redémarrage (limite notée depuis la tâche 4). L'état est un **instantané unique** dans une table du
+  coffre SQLCipher plutôt qu'un schéma relationnel complet : l'état libsignal et MLS est déjà sérialisé
+  par ces bibliothèques, un instantané se remplace atomiquement et `secure_delete` écrase l'ancien. Coût :
+  réécriture complète à chaque opération (quelques Kio par contact) ; à revoir si besoin.
+- **Empreinte SHA-256** de l'instantané (`sha2`, déjà utilisée) vérifiée avant lecture : le magasin
+  `MemoryStorage` d'OpenMLS appelle `unwrap()` sur ses valeurs (une quinzaine de méthodes) ; une valeur
+  mal écrite ferait s'arrêter l'application. Le coffre est authentifié par SQLCipher ; l'empreinte
+  protège contre nos propres erreurs d'écriture. Le test `a_damaged_snapshot_is_rejected_without_panicking`
+  a révélé ce comportement. Option écartée : `catch_unwind` (inopérant avec `panic = abort`). Suite :
+  magasin OpenMLS propre qui renvoie des erreurs (Phase 6). Conséquence pour le fuzzing : la cible
+  `snapshot` vérifie qu'aucune entrée sans empreinte valide n'est acceptée ni ne fait paniquer ; la
+  lecture structurée est couverte par les tests (troncatures à chaque position, altérations, aller-retour).
+- **Graines des clés d'authentification de file** (`AuthSeed`) conservées dans le crate pour être
+  écrites dans le coffre (une `AuthKey` n'expose pas sa graine) ; effacées à la destruction.
+- **Clés de signature MLS** : sérialisées par OpenMLS lui-même (magasin temporaire aussitôt détruit),
+  aucune manipulation de leurs octets par notre code.
+- **Liaisons** : UniFFI (règle stack §3). Dépendances (règle 7) :
+  | Nom | Version | Licence | Raison | Alternatives |
+  |---|---|---|---|---|
+  | `uniffi` | =0.33.0 | MPL-2.0 (compatible AGPL) | liaisons Kotlin et Swift depuis des macros Rust | JNI/`swift-bridge` écrits à la main : deux interfaces à maintenir, code `unsafe` |
+  | `uniffi` (fonctionnalité `cli`) dans `pm-ffi-bindgen` | =0.33.0 | MPL-2.0 | générateur, outil de développement séparé pour ne pas l'embarquer | — |
+  | `thiserror` | 2.0.18 | MIT/Apache-2.0 | erreurs de la liaison (déjà utilisée par le cœur) | — |
+  | JNA (test JVM seulement) | 5.17.0 | Apache-2.0/LGPL-2.1 | chargement de la bibliothèque par le code Kotlin généré | — (imposé par UniFFI) |
+  | Kotlin JVM (plugin Gradle, test seulement) | 2.2.0 | Apache-2.0 | compilation du scénario Kotlin | — |
+  | `actions/setup-java`, `gradle/actions/setup-gradle` (CI) | v6.3.0, v6.5.0 (SHA figés) | MIT | job de liaisons | — |
+  Aucun code `unsafe` écrit par nous : le code généré par UniFFI passe `unsafe_code = "forbid"` (le lint
+  du workspace n'est pas assoupli).
+- **Relais en mémoire** pour tester les liaisons : fonctionnalité Cargo `in-process-relay` désactivée
+  par défaut (aucune connexion réseau, le relais vit dans le processus). Une connexion TCP directe à un
+  relais local aurait été plus simple mais aurait ajouté un chemin réseau hors Tor dans la bibliothèque.
+- **Historique** : la liaison tient l'historique 1-à-1 dans le coffre (le cœur ne fait que les
+  événements) ; « modifier » et « supprimer pour tous » ne s'appliquent qu'aux messages du même auteur
+  (un contact ne peut pas modifier ou effacer les messages de l'utilisateur, test dédié).
+- **Exception d'audit** RUSTSEC-2026-0374 (basic-toml non maintenu) : macro de compilation d'askama
+  dans le seul générateur de liaisons ; absente de la bibliothèque livrée.
+- **Swift** : liaisons générées et vérifiées en CI ; leur compilation exige Xcode (macOS), indisponible
+  ici : elle sera faite avec l'application iOS (tâche 22).

@@ -1,7 +1,8 @@
 //! Cœur de la messagerie privée.
 //!
-//! Identités, stockage local chiffré, sessions (libsignal), invitations et files de réception ; à venir :
-//! groupes (OpenMLS) et expiration. Voir `docs/FEATURES.md` et `docs/PROTOCOL.md`.
+//! Identités, stockage local chiffré et persistance de l'état, sessions (libsignal), invitations, files de
+//! réception, pièces jointes, messages éphémères, expiration et groupes (OpenMLS). Voir
+//! `docs/FEATURES.md` et `docs/PROTOCOL.md`.
 
 pub mod bundle;
 pub mod error;
@@ -21,3 +22,4 @@ mod prekeys;
 pub mod queue;
 pub mod secrets;
 pub mod session;
+mod snapshot;

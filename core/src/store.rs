@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::keys::{KdfParams, SALT_LEN, derive_storage_key};
-use crate::message::AppMessage;
+use crate::message::{AppMessage, Body, MessageId};
 use crate::session::{CONTACT_ID_LEN, ContactId};
 
 // Le schéma fixe la taille des identifiants stockés.
@@ -42,7 +42,7 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const PRAGMA_KEY_CAPACITY: usize = 96;
 
 /// En-tête du coffre : paramètres de dérivation et sel.
@@ -174,9 +174,13 @@ impl Store {
         let key = derive_storage_key(passphrase, &params.salt, device, params.kdf)?;
         let conn = open_encrypted(&db_path, &key)?;
         let store = Self { conn };
-        let version: i64 = store
+        let mut version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 2 {
+            store.migrate_to_v3()?;
+            version = 3;
+        }
         if version != SCHEMA_VERSION {
             return Err(Error::Corrupted);
         }
@@ -261,6 +265,60 @@ impl Store {
         Ok(out)
     }
 
+    /// Remplace le texte d'un message de l'historique (modification). Seuls les messages texte de la
+    /// conversation **et du même auteur** (`outgoing`) sont modifiables : un contact ne peut modifier que
+    /// ses propres messages. Le message garde son identifiant, sa réponse et son échéance. Renvoie vrai si
+    /// un message a été modifié.
+    pub fn edit_message(
+        &self,
+        contact: &ContactId,
+        target: &MessageId,
+        outgoing: bool,
+        text: &str,
+    ) -> Result<bool> {
+        let row: Option<(i64, Zeroizing<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT seq, body FROM messages WHERE contact = ?1 AND id = ?2 AND outgoing = ?3",
+                rusqlite::params![&contact.as_bytes()[..], &target.as_bytes()[..], outgoing],
+                |r| Ok((r.get(0)?, Zeroizing::new(r.get::<_, Vec<u8>>(1)?))),
+            )
+            .optional()?;
+        let Some((seq, body)) = row else {
+            return Ok(false);
+        };
+        let old = AppMessage::decode(&body).map_err(|_| Error::Corrupted)?;
+        if !matches!(old.body(), Body::Text(_)) {
+            return Ok(false);
+        }
+        let new = AppMessage::new(
+            old.id(),
+            old.reply_to(),
+            old.expire_secs(),
+            Body::Text(text.to_owned()),
+        )?;
+        self.conn.execute(
+            "UPDATE messages SET body = ?1 WHERE seq = ?2",
+            rusqlite::params![&new.encode()?[..], seq],
+        )?;
+        Ok(true)
+    }
+
+    /// Efface définitivement un message (et sa pièce jointe) de l'historique : suppression pour tous.
+    /// Même règle d'auteur que [`Store::edit_message`]. Renvoie vrai si un message a été effacé.
+    pub fn delete_message(
+        &self,
+        contact: &ContactId,
+        target: &MessageId,
+        outgoing: bool,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM messages WHERE contact = ?1 AND id = ?2 AND outgoing = ?3",
+            rusqlite::params![&contact.as_bytes()[..], &target.as_bytes()[..], outgoing],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Efface définitivement (`secure_delete`) les messages et pièces jointes échus à `now`. Renvoie le
     /// nombre de messages effacés.
     pub fn purge_expired(&self, now: u64) -> Result<usize> {
@@ -300,7 +358,41 @@ impl Store {
              PRAGMA user_version = 2;
              COMMIT;",
         )?;
+        self.migrate_to_v3()
+    }
+
+    /// Version 3 (tâche 19) : instantané de l'état de la messagerie.
+    fn migrate_to_v3(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE state (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 snapshot BLOB NOT NULL
+             );
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )?;
         Ok(())
+    }
+
+    /// Remplace l'instantané de l'état (écriture atomique ; l'ancien est écrasé, `secure_delete`).
+    pub(crate) fn save_state(&self, snapshot: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO state (id, snapshot) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot",
+            [snapshot],
+        )?;
+        Ok(())
+    }
+
+    /// Instantané de l'état, s'il y en a un.
+    pub(crate) fn load_state(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT snapshot FROM state WHERE id = 1", [], |r| {
+                r.get::<_, Vec<u8>>(0).map(Zeroizing::new)
+            })
+            .optional()?)
     }
 
     fn generate_identity(&self) -> Result<()> {
@@ -418,6 +510,29 @@ mod tests {
         s.push_str("'\";");
         assert!(s.len() <= PRAGMA_KEY_CAPACITY);
         assert_eq!(s.capacity(), PRAGMA_KEY_CAPACITY);
+    }
+
+    #[test]
+    fn a_version_2_vault_is_migrated_and_keeps_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = Passphrase::new(b"p").unwrap();
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), &pass, &device, kdf).unwrap();
+        let id = store.identity().unwrap().public_key().unwrap();
+        store.save_state(b"ancien").unwrap();
+        store
+            .conn
+            .execute_batch("DROP TABLE state; PRAGMA user_version = 2;")
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path(), &pass, &device).unwrap();
+        assert_eq!(store.identity().unwrap().public_key().unwrap(), id);
+        assert!(store.load_state().unwrap().is_none());
+        store.save_state(b"neuf").unwrap();
+        assert_eq!(&store.load_state().unwrap().unwrap()[..], b"neuf");
+        store.save_state(b"remplace").unwrap();
+        assert_eq!(&store.load_state().unwrap().unwrap()[..], b"remplace");
     }
 
     #[test]

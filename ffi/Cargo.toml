@@ -1,0 +1,37 @@
+[package]
+name = "pm-ffi"
+description = "Liaison UniFFI du cœur de la messagerie (Kotlin, Swift)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "pm_ffi"
+
+[dependencies]
+pm-core = { path = "../core" }
+pm-proto = { path = "../proto" }
+pm-transport = { path = "../transport" }
+thiserror = "2.0.18"
+uniffi = "=0.33.0"
+# Fonctionnalité `in-process-relay` uniquement (tests des liaisons, jamais dans une application).
+pm-relay = { path = "../relay", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+pm-relay = { path = "../relay" }
+
+[features]
+# Relais en mémoire pour tester les liaisons sans réseau (voir src/in_process.rs). Désactivée par défaut.
+in-process-relay = ["dep:pm-relay"]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "bindings"
+required-features = ["in-process-relay"]

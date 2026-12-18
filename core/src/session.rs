@@ -28,6 +28,7 @@ use crate::contact_keys::{Identities, Sessions};
 use crate::error::{Error, Result};
 use crate::prekeys::{KyberStore, OneTimeStore, SignedStore};
 use crate::secrets::Identity;
+use crate::snapshot::{Reader, Writer};
 
 /// Taille maximale d'un message chiffré sur le réseau (octets).
 pub const MAX_WIRE_LEN: usize = 16 * 1024;
@@ -176,6 +177,64 @@ impl Client {
             local: ProtocolAddress::new("local".to_owned(), device_id()?),
             rng,
             contacts: HashMap::new(),
+        })
+    }
+
+    /// Instantané de l'état (coffre local uniquement ; la paire de clés d'identité vient du coffre).
+    pub(crate) fn write_state(&self, w: &mut Writer) -> Result<()> {
+        self.identity_store.write(w)?;
+        self.session_store.write(w)?;
+        crate::prekeys::write_all(w, &self.one_time, &self.signed, &self.kyber)?;
+        w.len(self.contacts.len())?;
+        for (id, state) in &self.contacts {
+            w.raw(id.as_bytes());
+            w.bool(state.verified);
+            w.bool(state.changed);
+            match &state.pending {
+                None => w.u8(0),
+                Some(key) => {
+                    w.u8(1);
+                    w.bytes(&key.serialize())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Relit l'état écrit par [`Client::write_state`] pour l'identité donnée.
+    pub(crate) fn read_state(identity: &Identity, r: &mut Reader<'_>) -> Result<Self> {
+        let key_pair = identity.key_pair()?;
+        let identity_store = Identities::read(r, key_pair)?;
+        let session_store = Sessions::read(r)?;
+        let (one_time, signed, kyber) = crate::prekeys::read_all(r)?;
+        let mut contacts = HashMap::new();
+        for _ in 0..r.count()? {
+            let id = ContactId(r.array()?);
+            let verified = r.bool()?;
+            let changed = r.bool()?;
+            let pending = match r.u8()? {
+                0 => None,
+                1 => Some(IdentityKey::decode(r.bytes()?).map_err(|_| Error::Corrupted)?),
+                _ => return Err(Error::Corrupted),
+            };
+            let state = ContactState {
+                verified,
+                changed,
+                pending,
+            };
+            if contacts.insert(id, state).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        Ok(Self {
+            identity_store,
+            session_store,
+            one_time,
+            signed,
+            kyber,
+            local: ProtocolAddress::new("local".to_owned(), device_id()?),
+            rng: StdRng::try_from_os_rng().map_err(|_| Error::Crypto)?,
+            contacts,
         })
     }
 

@@ -18,10 +18,16 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use libsignal_protocol::{
-    Direction, IdentityChange, IdentityKey, IdentityKeyPair, IdentityKeyStore, ProtocolAddress,
-    SessionRecord, SessionStore, SignalProtocolError,
+    DeviceId, Direction, IdentityChange, IdentityKey, IdentityKeyPair, IdentityKeyStore,
+    ProtocolAddress, SessionRecord, SessionStore, SignalProtocolError,
 };
 use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+use crate::snapshot::{Reader, Writer};
+
+/// Longueur maximale d'un nom d'adresse libsignal relu du coffre.
+const MAX_ADDRESS_NAME_LEN: usize = 64;
 
 type SignalResult<T> = std::result::Result<T, SignalProtocolError>;
 
@@ -29,7 +35,45 @@ type SignalResult<T> = std::result::Result<T, SignalProtocolError>;
 #[derive(Default)]
 pub(crate) struct Sessions(HashMap<ProtocolAddress, Zeroizing<Vec<u8>>>);
 
+/// Écrit une adresse (nom seulement : le numéro d'appareil est toujours 1).
+fn write_address(w: &mut Writer, address: &ProtocolAddress) -> Result<()> {
+    w.str(address.name())
+}
+
+fn read_address(r: &mut Reader<'_>) -> Result<ProtocolAddress> {
+    let name = r.str()?;
+    if name.is_empty() || name.len() > MAX_ADDRESS_NAME_LEN {
+        return Err(Error::Corrupted);
+    }
+    let device = DeviceId::new(1).map_err(|_| Error::Corrupted)?;
+    Ok(ProtocolAddress::new(name.to_owned(), device))
+}
+
 impl Sessions {
+    /// Instantané (coffre local uniquement).
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
+        w.len(self.0.len())?;
+        for (address, record) in &self.0 {
+            write_address(w, address)?;
+            w.bytes(record)?;
+        }
+        Ok(())
+    }
+
+    /// Relit un instantané ; chaque session est validée par libsignal.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let mut out = Self::default();
+        for _ in 0..r.count()? {
+            let address = read_address(r)?;
+            let record = Zeroizing::new(r.bytes()?.to_vec());
+            SessionRecord::deserialize(&record).map_err(|_| Error::Corrupted)?;
+            if out.0.insert(address, record).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        Ok(out)
+    }
+
     /// Supprime la session d'un contact (octets écrasés).
     pub(crate) fn remove(&mut self, address: &ProtocolAddress) {
         self.0.remove(address);
@@ -77,6 +121,30 @@ impl Identities {
             registration_id,
             known: HashMap::new(),
         }
+    }
+
+    /// Instantané des clés des contacts (la paire de clés de l'utilisateur vient du coffre).
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
+        w.u32(self.registration_id);
+        w.len(self.known.len())?;
+        for (address, key) in &self.known {
+            write_address(w, address)?;
+            w.bytes(&key.serialize())?;
+        }
+        Ok(())
+    }
+
+    /// Relit un instantané.
+    pub(crate) fn read(r: &mut Reader<'_>, key_pair: IdentityKeyPair) -> Result<Self> {
+        let mut out = Self::new(key_pair, r.u32()?);
+        for _ in 0..r.count()? {
+            let address = read_address(r)?;
+            let key = IdentityKey::decode(r.bytes()?).map_err(|_| Error::Corrupted)?;
+            if out.known.insert(address, key).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        Ok(out)
     }
 
     /// Oublie la clé d'identité d'un contact.

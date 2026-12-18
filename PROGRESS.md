@@ -614,3 +614,46 @@ secret journalisé ; métadonnées nouvelles dans THREAT_MODEL ; un message rés
 MLS prévues (commit de l'administrateur, Welcome sollicité) ; destinataires = feuilles de l'arbre MLS (test) ;
 aucun code dynamique. Limites : état MLS en mémoire non persisté ni effacé, pas de mise à jour périodique des
 feuilles (THREAT_MODEL).
+
+# Phase 5 — Applications
+
+- [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
+- [ ] Tâche 20 — App Android (Compose)
+- [ ] Tâche 21 — Notifications Android
+- [ ] Tâche 22 — App iOS + notifications aveugles
+
+## Tâche 19 — Bindings UniFFI (avec persistance de l'état)
+Statut : terminée
+Plan : (a) persistance de tout l'état de la messagerie dans le coffre (instantané strict, versionné, avec
+empreinte) ; (b) crate `pm-ffi` (UniFFI 0.33) : objet `PrivateMessenger` sur Tor, historique tenu dans le
+coffre, erreurs sans détail ; relais en mémoire (fonctionnalité de test) ; générateur `pm-ffi-bindgen` ;
+scénario Kotlin exécuté sur la JVM ; liaisons Swift générées.
+Fichiers touchés : `core/src/{snapshot,secrets,contact_keys,prekeys,session,messenger,group,store,lib}.rs`,
+`core/tests/persistence.rs`, `core/fuzz` (cible `snapshot`), `ffi/` (crate, tests, `bindgen`, `kotlin-test`),
+`scripts/kotlin-bindings-test.sh`, CI, `deny.toml`, `.cargo/audit.toml`, docs.
+Risques sécurité : secrets écrits hors du coffre ; état corrompu ou piégé relu sans contrôle ; secrets
+traversant la liaison ; chemin réseau hors Tor ; contact modifiant les messages de l'utilisateur ; clés
+d'un contact supprimé ressuscitées par un ancien état.
+Tests : `persistence.rs` (8 : conversation après redémarrage des deux appareils, invitation acceptée après
+redémarrage, réglages, contact supprimé ne revient pas, groupes et clés en attente, dépôts de groupe hors
+ligne, rien en clair sur le disque, mauvaise phrase de passe) ; unitaires (encodage, empreinte, troncatures,
+instantané altéré refusé, migration v2 → v3) ; `pm-ffi` (3 unitaires + 3 scénarios : historique,
+modification, suppression pour tous, auteur seul, redémarrage, éphémère, réglages, groupes) ; scénario
+Kotlin `BindingsTest` sur la JVM.
+Ordre : les tests de persistance ont été écrits après le code de sérialisation (écart à l'étape 2,
+signalé) ; ils ont révélé la panique d'OpenMLS sur une valeur altérée → empreinte (DECISIONS).
+Échecs en cours de tâche : `KeyPackageRef::from_slice` réservé aux tests d'OpenMLS (→ encodage TLS) ;
+test des numéros de sécurité faux (le QR diffère selon le côté, seuls les chiffres sont communs) ;
+avis RUSTSEC-2026-0374 (générateur seulement, exception justifiée).
+Démo : `scripts/kotlin-bindings-test.sh` — « Liaison Kotlin : conversation, vérification, historique et
+redémarrage OK » (JVM, liaisons générées, bibliothèque native) ; scénarios `ffi/tests/bindings.rs`.
+Résultat boucle : build ✅ (0 warning) tests ✅ (196 + 3 scénarios `pm-ffi`, 0 ignoré ; Kotlin 1/1) clippy ✅
+(aussi toutes fonctionnalités) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (`snapshot` : 20,5 M exécutions en
+311 s, aucun plantage) revue ✅ démo ✅.
+Revue (checklist §7) : aucune crypto ajoutée (SHA-256 de `sha2` pour l'intégrité) ; instantané lu
+strictement et borné ; aucun `unwrap` sur données externes ; secrets en `Zeroizing`/`ZeroizeOnDrop`,
+jamais exposés hors du crate ni par la liaison (sortants : identifiants opaques, textes, numéros de
+sécurité) ; aucune journalisation ; aucune nouvelle connexion (Tor seulement ; relais en mémoire réservé
+aux tests) ; aucun destinataire caché ; aucun code dynamique ; clés d'un contact supprimé absentes après
+rechargement (test). Limites : magasin OpenMLS qui panique (Phase 6), historique de groupe à tenir
+(tâche 20), Swift non compilé ici (tâche 22).

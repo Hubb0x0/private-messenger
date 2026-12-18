@@ -61,12 +61,22 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   d'insertion, messages échus jamais rendus) ; `Store::purge_expired(maintenant)` (efface les messages
   et pièces jointes échus) ; `Store::delete_conversation(contact)`. Effacement avec
   `secure_delete = ON`. Un coffre de schéma v1 (prototype) est refusé (`Corrupted`).
+- Schéma v3 (tâche 19) : table `state` (instantané de la messagerie) ; un coffre v2 est migré à
+  l'ouverture. `Store::edit_message(contact, message, sortant, texte)` et
+  `Store::delete_message(contact, message, sortant)` : modification et suppression pour tous dans
+  l'historique, limitées aux messages texte **du même auteur** (un contact ne touche jamais aux messages
+  de l'utilisateur).
+- `Messenger::save(&store)` / `Messenger::load(&store)` : enregistrement et rechargement de **tout**
+  l'état (sessions, pré-clés, contacts, invitations en cours, files, groupes MLS et leurs files
+  d'attente, réglages) ; `Messenger::restore(identité, instantané)` : relecture stricte (utilisée par
+  `load` et par la cible de fuzzing `snapshot`). Les conversations, invitations et groupes continuent
+  après un redémarrage.
 - Journalisation interne de SQLCipher désactivée (`cipher_log_level = NONE`).
 - `derive_storage_key` : dérivation Argon2id + HKDF de la clé de la base (deux facteurs).
 - `VaultParams::parse` / `to_bytes` : lecture et écriture strictes de l'en-tête du coffre.
 
 ### Sessions 1-à-1 (`pm_core::session`)
-- `Client::new(identité)` : client en mémoire (sessions non persistées pour l'instant).
+- `Client::new(identité)` : client libsignal (état persisté par `Messenger::save`, tâche 19).
 - `Client::prekey_bundle()` : génère un bundle de pré-clés neuf (unique, signée, Kyber1024) et n'en
   renvoie que la partie publique (`PublicKeyBundle`).
 - `Client::start_session(contact, bundle)` : établit une session PQXDH ; refuse une identité modifiée.
@@ -157,6 +167,36 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Parseurs publics, sans effet de bord, pour le fuzzing et les auditeurs : `FrameReader::feed` (blocs de
   boîte), `frames_of` (découpe), `check_member_card` (carte de membre). Cible `core/fuzz` :
   `group_frames`.
+
+## Liaisons pour les applications (tâche 19, crate `pm-ffi`)
+
+Interface UniFFI appelée par les applications Android (Kotlin) et iOS (Swift) ; elle ne fait que
+traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisés par un verrou) :
+- `create` / `open(dossier_coffre, dossier_tor, phrase_de_passe, secret_appareil)` : coffre chiffré
+  (Argon2id par défaut : 64 Mio, 3 itérations) et lien Tor (`pm-transport`) ; secret d'appareil de 32
+  octets fourni par le keystore matériel.
+- Contacts : `invite(relais)` → lien `pm://invite/…` (aussi contenu du QR) ; `accept(lien, mon_relais,
+  nom)` ; `contacts()` (connecté, vérifié, alerte de clé, durée éphémère) ; `rename` ; `delete_contact`
+  (clés, files et historique détruits) ; `pending_invitations()`.
+- Messages : `send_text(contact, texte, réponse_à)`, `edit_text`, `delete_for_everyone`,
+  `send_attachment`, `send_noise`, `poll()` → événements (`Message`, `MessageEdited`, `MessageDeleted`,
+  `ContactRequested`, `ContactConnected`, `IdentityChanged`, `InactivityWarning`, `ContactExpired`,
+  `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
+  `history(contact)` (messages échus exclus).
+- Vérification : `safety_number` (chiffres et QR), `verify_scanned`, `accept_identity_change`.
+- Réglages : `set_ephemeral`, `set_inactivity_limit` / `inactivity_limit`, `postpone_expiry`,
+  `set_queue_expiry`.
+- Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
+  `leave_group`, `groups`, `group_members`.
+- Après chaque opération qui modifie l'état, celui-ci est enregistré dans le coffre ; l'historique 1-à-1
+  y est tenu (envois, réceptions, modifications, suppressions pour tous, réglages éphémères, purge des
+  messages échus). Erreurs `MessengerError` sans détail (ni chemin, ni adresse, ni donnée reçue).
+- Fonctionnalité Cargo **`in-process-relay`** (désactivée par défaut, jamais dans une application) :
+  `InProcessRelay` et `create_in_process` / `open_in_process`, relais en mémoire pour tester les liaisons
+  sans réseau.
+- Outil de développement `pm-ffi-bindgen` (binaire `uniffi-bindgen`) : génère les sources Kotlin et
+  Swift depuis la bibliothèque compilée. `scripts/kotlin-bindings-test.sh` : génère les liaisons Kotlin et
+  exécute `ffi/kotlin-test` (scénario complet sur la JVM).
 
 ## Contrôles automatiques (CI)
 

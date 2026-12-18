@@ -22,8 +22,6 @@
 use std::collections::HashMap;
 
 use pm_proto::{Command, QueueLifetime, RecvId, Response, SendId};
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 
 use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
@@ -35,8 +33,10 @@ use crate::message::{
     AppMessage, AttachmentInfo, AttachmentKind, Body, CHUNK_LEN, MAX_CHUNKS, MessageId,
 };
 use crate::queue::{open_blob, seal_blob};
-use crate::secrets::{AuthKey, Identity, QueueKey};
-use crate::session::{Client, ContactId};
+use crate::secrets::{AuthKey, AuthSeed, Identity, QueueKey};
+use crate::session::{CONTACT_ID_LEN, Client, ContactId};
+use crate::snapshot::{Reader, Writer};
+use crate::store::Store;
 
 /// Longueur maximale d'une adresse de relais.
 pub const MAX_RELAY_ADDRESS_LEN: usize = 255;
@@ -217,16 +217,56 @@ pub(crate) struct RecvQueue {
     pub(crate) relay: RelayAddress,
     pub(crate) recv_id: RecvId,
     pub(crate) send_id: SendId,
-    pub(crate) auth: AuthKey,
+    pub(crate) auth: AuthSeed,
     pub(crate) key: QueueKey,
+}
+
+impl RecvQueue {
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
+        w.str(self.relay.as_str())?;
+        w.raw(self.recv_id.as_bytes());
+        w.raw(self.send_id.as_bytes());
+        w.raw(self.auth.expose());
+        w.raw(self.key.expose());
+        Ok(())
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            relay: RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?,
+            recv_id: RecvId::from_bytes(r.array()?),
+            send_id: SendId::from_bytes(r.array()?),
+            auth: AuthSeed::from_bytes(&r.array()?),
+            key: QueueKey::from_bytes(&r.array()?),
+        })
+    }
 }
 
 /// File dont on est l'expéditeur.
 struct SendQueue {
     relay: RelayAddress,
     send_id: SendId,
-    auth: AuthKey,
+    auth: AuthSeed,
     key: QueueKey,
+}
+
+impl SendQueue {
+    fn write(&self, w: &mut Writer) -> Result<()> {
+        w.str(self.relay.as_str())?;
+        w.raw(self.send_id.as_bytes());
+        w.raw(self.auth.expose());
+        w.raw(self.key.expose());
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            relay: RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?,
+            send_id: SendId::from_bytes(r.array()?),
+            auth: AuthSeed::from_bytes(&r.array()?),
+            key: QueueKey::from_bytes(&r.array()?),
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -259,6 +299,129 @@ struct Contact {
     warned: bool,
 }
 
+impl Stage {
+    fn write(self, w: &mut Writer) {
+        match self {
+            Self::Invited { expires_at } => {
+                w.u8(0);
+                w.u64(expires_at);
+            }
+            Self::AwaitingAccept => w.u8(1),
+            Self::AwaitingReady => w.u8(2),
+            Self::Ready => w.u8(3),
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.u8()? {
+            0 => Self::Invited {
+                expires_at: r.u64()?,
+            },
+            1 => Self::AwaitingAccept,
+            2 => Self::AwaitingReady,
+            3 => Self::Ready,
+            _ => return Err(Error::Corrupted),
+        })
+    }
+}
+
+impl Incoming {
+    fn write(&self, w: &mut Writer) -> Result<()> {
+        w.raw(&self.header.encode()?);
+        w.u16(self.next);
+        w.bytes(&self.data)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let header = AppMessage::decode(r.take(crate::message::APP_MESSAGE_LEN)?)
+            .map_err(|_| Error::Corrupted)?;
+        let Body::Attachment(info) = header.body() else {
+            return Err(Error::Corrupted);
+        };
+        let info = info.clone();
+        let next = r.u16()?;
+        let data = r.bytes()?.to_vec();
+        let size = usize::try_from(info.size()).map_err(|_| Error::Corrupted)?;
+        if next > info.chunks() || data.len() > size {
+            return Err(Error::Corrupted);
+        }
+        Ok(Self {
+            header,
+            info,
+            next,
+            data,
+        })
+    }
+}
+
+impl Contact {
+    fn write(&self, w: &mut Writer) -> Result<()> {
+        w.str(&self.name)?;
+        match &self.bundle {
+            None => w.u8(0),
+            Some(b) => {
+                w.u8(1);
+                w.bytes(b.as_bytes())?;
+            }
+        }
+        self.stage.write(w);
+        self.recv.write(w)?;
+        match &self.send {
+            None => w.u8(0),
+            Some(q) => {
+                w.u8(1);
+                q.write(w)?;
+            }
+        }
+        w.len(self.incoming.len())?;
+        for i in &self.incoming {
+            i.write(w)?;
+        }
+        w.u32(self.ephemeral);
+        w.u64(self.last_seen);
+        w.bool(self.warned);
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let name = r.str()?;
+        if name.len() > MAX_NAME_LEN {
+            return Err(Error::Corrupted);
+        }
+        let bundle = match r.u8()? {
+            0 => None,
+            1 => Some(PublicKeyBundle::decode(r.bytes()?).map_err(|_| Error::Corrupted)?),
+            _ => return Err(Error::Corrupted),
+        };
+        let stage = Stage::read(r)?;
+        let recv = RecvQueue::read(r)?;
+        let send = match r.u8()? {
+            0 => None,
+            1 => Some(SendQueue::read(r)?),
+            _ => return Err(Error::Corrupted),
+        };
+        let n = r.count()?;
+        if n > MAX_INCOMING_ATTACHMENTS {
+            return Err(Error::Corrupted);
+        }
+        let mut incoming = Vec::new();
+        for _ in 0..n {
+            incoming.push(Incoming::read(r)?);
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            bundle,
+            stage,
+            recv,
+            send,
+            incoming,
+            ephemeral: r.u32()?,
+            last_seen: r.u64()?,
+            warned: r.bool()?,
+        })
+    }
+}
+
 /// Messagerie : session libsignal, contacts et leurs files.
 pub struct Messenger {
     client: Client,
@@ -286,6 +449,88 @@ impl Messenger {
             inactivity_limit: None,
             queue_lifetime: QueueLifetime::Relay,
             groups: Groups::new(),
+        })
+    }
+
+    /// Enregistre tout l'état (sessions, pré-clés, contacts, files, groupes, réglages) dans le coffre
+    /// chiffré, en remplaçant l'état précédent (les anciennes pages sont écrasées : `secure_delete`).
+    /// À appeler après chaque opération qui modifie l'état (envoi, relève, réglage).
+    pub fn save(&self, store: &Store) -> Result<()> {
+        store.save_state(&self.snapshot()?)
+    }
+
+    /// Instantané de tout l'état (secrets compris) : réservé au coffre, jamais exposé hors du crate.
+    pub(crate) fn snapshot(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let mut w = Writer::new();
+        self.client.write_state(&mut w)?;
+        w.len(self.contacts.len())?;
+        for (id, contact) in &self.contacts {
+            w.raw(id.as_bytes());
+            contact.write(&mut w)?;
+        }
+        match self.inactivity_limit {
+            None => w.u8(0),
+            Some(days) => {
+                w.u8(1);
+                w.u32(days);
+            }
+        }
+        w.u8(match self.queue_lifetime {
+            QueueLifetime::Relay => 0,
+            QueueLifetime::Week => 1,
+            QueueLifetime::Month => 2,
+        });
+        self.groups.write(&mut w)?;
+        w.finish()
+    }
+
+    /// Recharge l'état enregistré dans le coffre, ou une messagerie neuve si aucun état n'y est encore.
+    pub fn load(store: &Store) -> Result<Self> {
+        let identity = store.identity()?;
+        match store.load_state()? {
+            Some(snapshot) => Self::restore(&identity, &snapshot),
+            None => Self::new(&identity),
+        }
+    }
+
+    /// Reconstruit une messagerie depuis un instantané écrit par [`Messenger::save`] (lecture stricte et
+    /// bornée : [`Error::Corrupted`] sinon). Utilisée par [`Messenger::load`] et par le fuzzing.
+    pub fn restore(identity: &Identity, snapshot: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(snapshot)?;
+        let client = Client::read_state(identity, &mut r)?;
+        let mut contacts = HashMap::new();
+        for _ in 0..r.count()? {
+            let id = ContactId::from_bytes(r.array::<CONTACT_ID_LEN>()?);
+            let contact = Contact::read(&mut r)?;
+            if contacts.insert(id, contact).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        let inactivity_limit = match r.u8()? {
+            0 => None,
+            1 => {
+                let days = r.u32()?;
+                if !(MIN_INACTIVITY_DAYS..=MAX_INACTIVITY_DAYS).contains(&days) {
+                    return Err(Error::Corrupted);
+                }
+                Some(days)
+            }
+            _ => return Err(Error::Corrupted),
+        };
+        let queue_lifetime = match r.u8()? {
+            0 => QueueLifetime::Relay,
+            1 => QueueLifetime::Week,
+            2 => QueueLifetime::Month,
+            _ => return Err(Error::Corrupted),
+        };
+        let groups = Groups::read(&mut r)?;
+        r.end()?;
+        Ok(Self {
+            client,
+            contacts,
+            inactivity_limit,
+            queue_lifetime,
+            groups,
         })
     }
 
@@ -500,14 +745,14 @@ impl Messenger {
         contact: &ContactId,
         invitation: &Invitation,
         my_relay: &RelayAddress,
-    ) -> Result<(RecvQueue, AuthKey)> {
+    ) -> Result<(RecvQueue, AuthSeed)> {
         let recv = create_queue(link, my_relay, self.queue_lifetime)?;
         let sender = random_auth()?;
         let request = Handshake::Request {
             relay: my_relay.clone(),
             send_id: recv.send_id,
             queue_key: recv.key.clone(),
-            sender_pub: sender.public(),
+            sender_pub: sender.key().public(),
         };
         let wire = self.client.encrypt(contact, &request.encode()?)?;
         let blob = seal_blob(invitation.queue_key(), invitation.send_id(), &wire)?;
@@ -533,6 +778,12 @@ impl Messenger {
     }
 
     /// Vérifie qu'un contact existe et que la poignée de main est terminée.
+    /// Vrai si la poignée de main avec ce contact est terminée (on peut lui écrire).
+    pub fn is_connected(&self, contact: &ContactId) -> Result<bool> {
+        let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
+        Ok(c.stage == Stage::Ready)
+    }
+
     pub(crate) fn check_ready(&self, contact: &ContactId) -> Result<()> {
         let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
         if c.stage != Stage::Ready {
@@ -762,7 +1013,7 @@ impl Messenger {
                 send_id: send.send_id,
                 blob,
             },
-            Some(&send.auth),
+            Some(send.auth.key()),
         ))
     }
 
@@ -796,7 +1047,7 @@ impl Messenger {
                     Command::Recv {
                         recv_id: c.recv.recv_id,
                     },
-                    Some(&c.recv.auth),
+                    Some(c.recv.auth.key()),
                 )?;
                 let Response::Msg { blob_id, blob } = response else {
                     break;
@@ -819,7 +1070,7 @@ impl Messenger {
                 let Some(c) = self.contacts.get(&id) else {
                     break;
                 };
-                expect_ok(link.request(&relay, ack, Some(&c.recv.auth)))?;
+                expect_ok(link.request(&relay, ack, Some(c.recv.auth.key())))?;
             }
         }
         self.poll_groups(link, &mut events)?;
@@ -946,7 +1197,7 @@ impl Messenger {
         self.register_sender(link, id, sender_pub)?;
         let sender = random_auth()?;
         let accept = Handshake::Accept {
-            sender_pub: sender.public(),
+            sender_pub: sender.key().public(),
         };
         let wire = self.client.encrypt(id, &accept.encode()?)?;
         let blob = seal_blob(&queue_key, &send_id, &wire)?;
@@ -981,7 +1232,7 @@ impl Messenger {
                 recv_id: c.recv.recv_id,
                 sender_pub,
             },
-            Some(&c.recv.auth),
+            Some(c.recv.auth.key()),
         ))
     }
 
@@ -999,13 +1250,8 @@ impl Messenger {
     }
 }
 
-pub(crate) fn random_auth() -> Result<AuthKey> {
-    let mut seed = zeroize::Zeroizing::new([0u8; pm_proto::secrets::AUTH_SEED_LEN]);
-    OsRng
-        .try_fill_bytes(&mut *seed)
-        .map_err(|_| Error::Crypto)?;
-    // `from_seed` efface la graine : aucune copie ne subsiste.
-    Ok(AuthKey::from_seed(&mut seed))
+pub(crate) fn random_auth() -> Result<AuthSeed> {
+    AuthSeed::random()
 }
 
 pub(crate) fn create_queue(
@@ -1017,10 +1263,10 @@ pub(crate) fn create_queue(
     let response = link.request(
         relay,
         Command::New {
-            recipient_pub: auth.public(),
+            recipient_pub: auth.key().public(),
             lifetime,
         },
-        Some(&auth),
+        Some(auth.key()),
     )?;
     let Response::Ids { recv_id, send_id } = response else {
         return Err(Error::Relay);
@@ -1035,7 +1281,11 @@ pub(crate) fn create_queue(
 }
 
 pub(crate) fn delete_queue(link: &mut dyn RelayLink, q: &RecvQueue) -> Result<()> {
-    expect_ok(link.request(&q.relay, Command::Del { recv_id: q.recv_id }, Some(&q.auth)))
+    expect_ok(link.request(
+        &q.relay,
+        Command::Del { recv_id: q.recv_id },
+        Some(q.auth.key()),
+    ))
 }
 
 pub(crate) fn expect_ok(r: Result<Response>) -> Result<()> {

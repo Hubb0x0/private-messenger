@@ -1,0 +1,257 @@
+//! Interface exposée aux applications (tâche 19), exercée de bout en bout sur le relais en mémoire :
+//! conversation, historique (modification, suppression pour tous, éphémère), redémarrage, groupes.
+// Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use pm_ffi::{
+    Content, InProcessRelay, MessengerError, MessengerEvent, PrivateMessenger, QueueExpiry,
+};
+
+const RELAY: &str = "relais.test:5223";
+const DEVICE: [u8; 32] = [7; 32];
+
+fn user(dir: &tempfile::TempDir, relay: &Arc<InProcessRelay>) -> Arc<PrivateMessenger> {
+    PrivateMessenger::create_in_process(
+        dir.path().to_str().unwrap().to_owned(),
+        b"phrase".to_vec(),
+        DEVICE.to_vec(),
+        Arc::clone(relay),
+    )
+    .unwrap()
+}
+
+fn connect(a: &PrivateMessenger, b: &PrivateMessenger) -> (String, String) {
+    let link = a.invite(RELAY.into()).unwrap();
+    assert!(link.starts_with("pm://invite/"));
+    let a_for_b = b.accept(link, RELAY.into(), "Alice".into()).unwrap();
+    let [MessengerEvent::ContactRequested { contact: b_for_a }] = &a.poll().unwrap()[..] else {
+        panic!()
+    };
+    assert!(matches!(
+        &b.poll().unwrap()[..],
+        [MessengerEvent::ContactConnected { .. }]
+    ));
+    a.poll().unwrap();
+    (b_for_a.clone(), a_for_b)
+}
+
+fn text(c: &Content) -> &str {
+    match c {
+        Content::Text { text } => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn conversation_history_and_restart_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    let (b, a) = connect(&alice, &bob);
+
+    let contacts = alice.contacts().unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert!(contacts[0].connected && !contacts[0].verified);
+    assert_eq!(
+        alice.safety_number(b.clone()).unwrap().digits,
+        bob.safety_number(a.clone()).unwrap().digits
+    );
+    let qr = bob.safety_number(a.clone()).unwrap().qr;
+    assert!(alice.verify_scanned(b.clone(), qr).unwrap());
+    assert!(alice.contacts().unwrap()[0].verified);
+
+    let first = alice.send_text(b.clone(), "bonjour".into(), None).unwrap();
+    let second = alice
+        .send_text(b.clone(), "à effacer".into(), None)
+        .unwrap();
+    let events = bob.poll().unwrap();
+    assert_eq!(events.len(), 2);
+    let MessengerEvent::Message { message, .. } = &events[0] else {
+        panic!()
+    };
+    assert_eq!(message.id, first);
+    assert_eq!(text(&message.content), "bonjour");
+
+    alice
+        .edit_text(b.clone(), first.clone(), "bonjour !".into())
+        .unwrap();
+    alice
+        .delete_for_everyone(b.clone(), second.clone())
+        .unwrap();
+    let events = bob.poll().unwrap();
+    assert_eq!(
+        events,
+        vec![
+            MessengerEvent::MessageEdited {
+                contact: a.clone(),
+                target: first.clone()
+            },
+            MessengerEvent::MessageDeleted {
+                contact: a.clone(),
+                target: second.clone()
+            }
+        ]
+    );
+    for h in [
+        alice.history(b.clone()).unwrap(),
+        bob.history(a.clone()).unwrap(),
+    ] {
+        assert_eq!(h.len(), 1, "message effacé des deux côtés");
+        assert_eq!(text(&h[0].content), "bonjour !");
+    }
+    assert!(alice.history(b.clone()).unwrap()[0].outgoing);
+    assert!(!bob.history(a.clone()).unwrap()[0].outgoing);
+
+    // Bob répond en citant ; ce qu'il tente de modifier chez Alice ne touche que ses propres messages.
+    let reply = bob
+        .send_text(a.clone(), "salut".into(), Some(first.clone()))
+        .unwrap();
+    bob.edit_text(a.clone(), first.clone(), "piraté".into())
+        .unwrap();
+    alice.poll().unwrap();
+    let h = alice.history(b.clone()).unwrap();
+    assert_eq!(text(&h[0].content), "bonjour !", "message d'Alice intact");
+    assert_eq!(h[1].id, reply);
+    assert_eq!(h[1].reply_to.as_deref(), Some(first.as_str()));
+
+    // Redémarrage : même coffre, même état, mêmes historiques.
+    drop(alice);
+    let alice = PrivateMessenger::open_in_process(
+        da.path().to_str().unwrap().to_owned(),
+        b"phrase".to_vec(),
+        DEVICE.to_vec(),
+        Arc::clone(&relay),
+    )
+    .unwrap();
+    assert_eq!(alice.history(b.clone()).unwrap().len(), 2);
+    assert!(alice.contacts().unwrap()[0].verified);
+    alice.send_text(b.clone(), "après".into(), None).unwrap();
+    let events = bob.poll().unwrap();
+    let [MessengerEvent::Message { message, .. }] = &events[..] else {
+        panic!()
+    };
+    assert_eq!(text(&message.content), "après");
+
+    // Mauvaise phrase de passe : refus sans détail.
+    assert!(matches!(
+        PrivateMessenger::open_in_process(
+            db.path().to_str().unwrap().to_owned(),
+            b"autre".to_vec(),
+            DEVICE.to_vec(),
+            Arc::clone(&relay),
+        ),
+        Err(MessengerError::WrongCredentials)
+    ));
+}
+
+#[test]
+fn ephemeral_settings_and_deletion_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    let (b, a) = connect(&alice, &bob);
+
+    alice.set_ephemeral(b.clone(), 300).unwrap();
+    let events = bob.poll().unwrap();
+    let [MessengerEvent::Message { message, .. }] = &events[..] else {
+        panic!()
+    };
+    assert_eq!(message.content, Content::EphemeralTimer { seconds: 300 });
+    assert_eq!(bob.contacts().unwrap()[0].ephemeral_secs, 300);
+    bob.send_text(a.clone(), "éphémère".into(), None).unwrap();
+    let events = alice.poll().unwrap();
+    let [MessengerEvent::Message { message, .. }] = &events[..] else {
+        panic!()
+    };
+    assert_eq!(message.expires_at, Some(message.at + 300));
+
+    alice.set_inactivity_limit(Some(30)).unwrap();
+    assert_eq!(alice.inactivity_limit().unwrap(), Some(30));
+    assert!(matches!(
+        alice.set_inactivity_limit(Some(3)),
+        Err(MessengerError::InvalidInput)
+    ));
+    alice.set_queue_expiry(QueueExpiry::Week).unwrap();
+
+    assert!(matches!(
+        alice.send_text("00".into(), "x".into(), None),
+        Err(MessengerError::NotFound)
+    ));
+    alice.delete_contact(b.clone()).unwrap();
+    assert!(alice.contacts().unwrap().is_empty());
+    assert!(alice.history(b.clone()).unwrap().is_empty());
+}
+
+#[test]
+fn groups_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let dirs = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let alice = user(&dirs[0], &relay);
+    let bob = user(&dirs[1], &relay);
+    let carol = user(&dirs[2], &relay);
+    let (b, a_b) = connect(&alice, &bob);
+    let (c, a_c) = connect(&alice, &carol);
+    bob.share_group_key(a_b, RELAY.into(), "Bob".into())
+        .unwrap();
+    carol
+        .share_group_key(a_c, RELAY.into(), "Carol".into())
+        .unwrap();
+    let keys = alice.poll().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert!(
+        keys.iter()
+            .all(|e| matches!(e, MessengerEvent::GroupKeyReceived { .. }))
+    );
+
+    let g = alice.create_group(RELAY.into(), "Alice".into()).unwrap();
+    alice.add_member(g.clone(), b).unwrap();
+    bob.poll().unwrap();
+    alice.add_member(g.clone(), c).unwrap();
+    bob.poll().unwrap();
+    assert!(
+        carol
+            .poll()
+            .unwrap()
+            .contains(&MessengerEvent::GroupJoined { group: g.clone() })
+    );
+    let members = carol.group_members(g.clone()).unwrap();
+    let names: Vec<_> = members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Alice", "Bob", "Carol"]);
+    assert!(members[0].admin && members[2].me);
+
+    bob.send_group_text(g.clone(), "à tous".into()).unwrap();
+    for user in [&alice, &carol] {
+        let events = user.poll().unwrap();
+        let [
+            MessengerEvent::GroupMessage {
+                sender, message, ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*sender, 1);
+        assert_eq!(text(&message.content), "à tous");
+    }
+    assert!(matches!(
+        bob.remove_member(g.clone(), 2),
+        Err(MessengerError::NotAdmin)
+    ));
+    alice.remove_member(g.clone(), 2).unwrap();
+    assert!(
+        carol
+            .poll()
+            .unwrap()
+            .contains(&MessengerEvent::GroupRemoved { group: g.clone() })
+    );
+    assert!(carol.groups().unwrap().is_empty());
+    assert_eq!(alice.groups().unwrap(), vec![g]);
+}

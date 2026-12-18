@@ -29,6 +29,37 @@ jobs:
       - run: cargo build --all-targets --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
+      # Tâche 19 : interface des liaisons, avec le relais en mémoire (fonctionnalité de test).
+      - run: cargo clippy -p pm-ffi --all-targets --features in-process-relay --locked -- -D warnings
+      - run: cargo test -p pm-ffi --features in-process-relay --locked
+
+  # Tâche 19 : liaisons générées par UniFFI. Kotlin : scénario complet exécuté sur la JVM (relais en
+  # mémoire, sans réseau). Swift : génération vérifiée (aucune compilation Swift possible sur Linux ici).
+  bindings:
+    name: Liaisons UniFFI (Kotlin exécuté, Swift généré)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (version figée par rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: protoc (requis par le build de libsignal)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "8.14.3"
+      - name: Scénario Kotlin à travers les liaisons générées
+        run: scripts/kotlin-bindings-test.sh
+      - name: Génération des liaisons Swift
+        run: |
+          cargo run -q -p pm-ffi-bindgen -- generate --library target/debug/libpm_ffi.so \
+              --language swift --no-format --out-dir target/swift-bindings
+          test -s target/swift-bindings/pm_ffi.swift
 
   deps:
     name: cargo audit + cargo deny

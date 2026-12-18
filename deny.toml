@@ -35,6 +35,10 @@ ignore = [
     # n'active qu'avec un compilateur nightly. Les binaires livrés sont compilés en stable ; aucune
     # version 4.x corrigée, la 5.x n'est pas encore utilisée par openmls_rust_crypto.
     { id = "RUSTSEC-2026-0620", reason = "moteur AVX-512 nightly uniquement ; binaires livrés en stable" },
+    # basic-toml non maintenu (tâche 19) : lu à la compilation par les macros de gabarits d'askama, dans
+    # le seul générateur de liaisons (`pm-ffi-bindgen`, outil de développement) ; absent de la
+    # bibliothèque livrée (`cargo tree -p pm-ffi -e normal`). Aucune vulnérabilité connue.
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml : générateur de liaisons seulement, macro de compilation" },
 ]
 
 [licenses]

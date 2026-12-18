@@ -64,7 +64,12 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   matériel (StrongBox / Secure Enclave) ; verrouillage de l'app, verrouillage automatique ; aucune sauvegarde
   cloud ; messages éphémères (effacés du coffre à l'échéance, pièces jointes comprises, avec
   `secure_delete`) ; expiration de l'identité côté relais.
-- **Risques résiduels** : appareil déverrouillé saisi pendant l'usage ; phrase de passe faible (le keystore
+- **État persisté (tâche 19)** : sessions, pré-clés, clés de file et état MLS ne sont écrits que dans le
+  coffre chiffré (instantané remplacé à chaque opération, anciennes pages écrasées) ; rien en clair sur
+  le disque (test `the_saved_state_is_never_written_in_clear`).
+- **Risques résiduels** : appareil déverrouillé saisi pendant l'usage ; la phrase de passe et le secret
+  d'appareil passent par la liaison sous forme de tableaux d'octets : l'application doit effacer ses
+  copies (la JVM ne garantit pas l'effacement de la mémoire) ; phrase de passe faible (le keystore
   matériel limite les attaques hors ligne mais pas les attaques sur l'appareil lui-même si le keystore est
   contourné).
 
@@ -200,3 +205,15 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   retirer le membre pour faire tourner les clés (les dépôts vers la boîte supprimée sont refusés).
 - **État MLS en mémoire** (`MemoryStorage` d'OpenMLS) non effacé par `zeroize` ; persistance chiffrée et
   effacement à traiter avec la persistance de l'état du `Messenger` (Phase 5).
+
+## Persistance et liaisons (tâche 19) — limites
+
+- **Magasin MLS d'OpenMLS** (`MemoryStorage`) : il panique sur une valeur mal formée ; en version livrée
+  (`panic = abort`), un instantané corrompu ferait donc s'arrêter l'application au chargement. Seul
+  notre propre code écrit ces valeurs, le coffre est authentifié par SQLCipher (HMAC par page) et
+  l'instantané porte une empreinte SHA-256 vérifiée avant toute lecture : un adversaire sans la clé du
+  coffre ne peut pas l'atteindre. Remplacement par un magasin qui renvoie des erreurs : Phase 6.
+- **Historique de groupe** non encore enregistré dans le coffre (événements seulement) : à faire avec
+  l'interface des groupes (tâche 20).
+- **Enregistrement complet à chaque opération** : coûteux pour un très grand nombre de contacts ou de
+  pièces jointes en cours (au plus 2 par contact, 1 Mio chacune) ; à découper en tables si nécessaire.

@@ -47,6 +47,16 @@ Chaque installation génère localement, au premier lancement :
   forme `[type u8] || message sérialisé` (`1` = PreKey, `2` = Signal), ≤ 16 Kio ; texte clair ≤ 12 Kio.
   Les adresses libsignal sont des identifiants de contact locaux aléatoires. Une clé d'identité différente
   de celle connue pour un contact est refusée.
+- **État persisté** (implémenté, tâche 19 : `Messenger::save` / `load`) : table `state` du coffre
+  (schéma v3, migration automatique depuis v2), une ligne remplacée à chaque enregistrement
+  (`secure_delete`). Instantané `PMST ‖ version 1 ‖ SHA-256(corps) ‖ corps` ; corps : état libsignal
+  (identifiant d'enregistrement, sessions et clés d'identité des contacts, pré-clés restantes, états de
+  confiance), contacts (nom, bundle publié, étape, files avec graines d'authentification et clés de
+  file, pièces jointes en cours, réglage éphémère, dernier signe de vie), réglages, état MLS (magasin
+  OpenMLS, groupes, boîtes, réassemblages, files d'attente, clés en attente et reçues). Entiers
+  big-endian, octets préfixés par une longueur `u32`, lecture stricte (empreinte vérifiée d'abord, aucun
+  octet en trop, nombres d'éléments bornés). L'instantané ne quitte jamais le coffre chiffré ; la paire
+  d'identité reste dans sa table.
 - La clé d'identité **n'est jamais envoyée à un relais**. Elle n'est transmise qu'aux contacts, dans le
   canal chiffré ou dans l'invitation.
 - Le **numéro de sécurité** (implémenté, tâche 6) est calculé avec le `Fingerprint` de libsignal (version 2,

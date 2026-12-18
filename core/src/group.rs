@@ -43,7 +43,8 @@ use crate::messenger::{
 };
 use crate::queue::{MAX_BLOB_PAYLOAD, open_blob, seal_blob};
 use crate::secrets::QueueKey;
-use crate::session::ContactId;
+use crate::session::{CONTACT_ID_LEN, ContactId};
+use crate::snapshot::{Reader as SnapReader, Writer};
 
 /// Suite MLS des groupes (hybride ML-KEM-768 + X25519).
 pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519;
@@ -57,7 +58,8 @@ pub const MAX_PENDING_JOINS: usize = 4;
 /// Type d'extension de feuille privé (plage 0xF000–0xFFFF de la RFC 9420) : carte de membre.
 const MEMBER_EXTENSION: u16 = 0xF0A1;
 const CARD_VERSION: u8 = 1;
-const GROUP_ID_LEN: usize = 16;
+/// Longueur d'un identifiant de groupe.
+pub const GROUP_ID_LEN: usize = 16;
 const SEED_LEN: usize = 32;
 const KEY_LEN: usize = 32;
 const MAX_PAST_EPOCHS: usize = 3;
@@ -71,10 +73,24 @@ const MAX_FRAMES: usize = 8;
 const MAX_PARTIALS: usize = 8;
 const MAX_EARLY: usize = 32;
 const MAX_OUTBOX: usize = 256;
+/// Nombre maximal de groupes relus d'un instantané (garde-fou).
+const MAX_GROUPS: usize = 4096;
 
 /// Identifiant d'un groupe (identifiant MLS aléatoire, commun aux membres, jamais envoyé au relais).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct GroupId([u8; GROUP_ID_LEN]);
+
+impl GroupId {
+    /// Octets de l'identifiant (identifiant de groupe MLS, aléatoire ; pour l'application locale).
+    pub fn as_bytes(&self) -> &[u8; GROUP_ID_LEN] {
+        &self.0
+    }
+
+    /// Reconstruit un identifiant (fourni par l'application locale).
+    pub fn from_bytes(bytes: [u8; GROUP_ID_LEN]) -> Self {
+        Self(bytes)
+    }
+}
 
 impl std::fmt::Debug for GroupId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -316,6 +332,111 @@ impl Reassembly {
     }
 }
 
+impl Reassembly {
+    fn write(&self, w: &mut Writer) -> Result<()> {
+        w.len(self.0.len())?;
+        for p in &self.0 {
+            w.raw(&p.id);
+            w.len(p.parts.len())?;
+            for part in &p.parts {
+                match part {
+                    None => w.u8(0),
+                    Some(b) => {
+                        w.u8(1);
+                        w.bytes(b)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read(r: &mut SnapReader<'_>) -> Result<Self> {
+        let n = r.count()?;
+        if n > MAX_PARTIALS {
+            return Err(Error::Corrupted);
+        }
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let id = r.array()?;
+            let count = r.count()?;
+            if count == 0 || count > MAX_FRAMES {
+                return Err(Error::Corrupted);
+            }
+            let mut parts = Vec::new();
+            for _ in 0..count {
+                parts.push(match r.u8()? {
+                    0 => None,
+                    1 => {
+                        let b = r.bytes()?;
+                        if b.is_empty() || b.len() > FRAME_CAPACITY {
+                            return Err(Error::Corrupted);
+                        }
+                        Some(b.to_vec())
+                    }
+                    _ => return Err(Error::Corrupted),
+                });
+            }
+            out.push(Partial { id, parts });
+        }
+        Ok(Self(out))
+    }
+}
+
+fn write_list(w: &mut Writer, list: &[Vec<u8>]) -> Result<()> {
+    w.len(list.len())?;
+    list.iter().try_for_each(|b| w.bytes(b))
+}
+
+fn read_list(r: &mut SnapReader<'_>, max: usize) -> Result<Vec<Vec<u8>>> {
+    let n = r.count()?;
+    if n > max {
+        return Err(Error::Corrupted);
+    }
+    (0..n).map(|_| Ok(r.bytes()?.to_vec())).collect()
+}
+
+/// Écrit une clé de signature MLS : passe par un magasin OpenMLS temporaire (seule façon d'obtenir sa
+/// forme sérialisée), aussitôt détruit.
+fn write_signer(w: &mut Writer, signer: &SignatureKeyPair) -> Result<()> {
+    let tmp = openmls_rust_crypto::MemoryStorage::default();
+    signer.store(&tmp).map_err(|_| Error::Crypto)?;
+    w.bytes(signer.public())?;
+    write_storage(w, &tmp)
+}
+
+fn read_signer(r: &mut SnapReader<'_>) -> Result<SignatureKeyPair> {
+    let public = r.bytes()?.to_vec();
+    let tmp = openmls_rust_crypto::MemoryStorage::default();
+    read_storage(r, &tmp)?;
+    SignatureKeyPair::read(&tmp, &public, CIPHERSUITE.signature_algorithm()).ok_or(Error::Corrupted)
+}
+
+fn write_storage(w: &mut Writer, storage: &openmls_rust_crypto::MemoryStorage) -> Result<()> {
+    let values = storage.values.read().map_err(|_| Error::Crypto)?;
+    w.len(values.len())?;
+    for (k, v) in values.iter() {
+        w.bytes(k)?;
+        w.bytes(v)?;
+    }
+    Ok(())
+}
+
+fn read_storage(
+    r: &mut SnapReader<'_>,
+    storage: &openmls_rust_crypto::MemoryStorage,
+) -> Result<()> {
+    let mut values = storage.values.write().map_err(|_| Error::Crypto)?;
+    for _ in 0..r.count()? {
+        let k = r.bytes()?.to_vec();
+        let v = r.bytes()?.to_vec();
+        if values.insert(k, v).is_some() {
+            return Err(Error::Corrupted);
+        }
+    }
+    Ok(())
+}
+
 /// Lecteur public des blocs d'une boîte de groupe : la même lecture stricte et le même réassemblage
 /// borné que la relève, exposés pour le fuzzing et les auditeurs (voir docs/FEATURES.md). Ne fait
 /// rien d'autre que décoder.
@@ -382,6 +503,109 @@ impl Groups {
             pending: Vec::new(),
             received: HashMap::new(),
         }
+    }
+
+    /// Instantané : état MLS (magasin OpenMLS), groupes, clés en attente, clés reçues.
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
+        write_storage(w, self.provider.storage())?;
+        w.len(self.groups.len())?;
+        for (id, st) in &self.groups {
+            w.raw(&id.0);
+            write_signer(w, &st.signer)?;
+            st.inbox.write(w)?;
+            st.reassembly.write(w)?;
+            write_list(w, &st.early)?;
+            w.len(st.outbox.len())?;
+            for o in &st.outbox {
+                w.bytes(&o.card.encode()?)?;
+                w.bytes(&o.frame)?;
+            }
+        }
+        w.len(self.pending.len())?;
+        for p in &self.pending {
+            p.inbox.write(w)?;
+            write_signer(w, &p.signer)?;
+            w.bytes(
+                &p.key_package
+                    .tls_serialize_detached()
+                    .map_err(|_| Error::Crypto)?,
+            )?;
+            p.reassembly.write(w)?;
+            write_list(w, &p.early)?;
+        }
+        w.len(self.received.len())?;
+        for (contact, kp) in &self.received {
+            w.raw(contact.as_bytes());
+            w.bytes(&kp.tls_serialize_detached().map_err(|_| Error::Crypto)?)?;
+        }
+        Ok(())
+    }
+
+    /// Relit un instantané écrit par [`Groups::write`].
+    pub(crate) fn read(r: &mut SnapReader<'_>) -> Result<Self> {
+        let mut out = Self::new();
+        read_storage(r, out.provider.storage())?;
+        let n = r.count()?;
+        if n > MAX_GROUPS {
+            return Err(Error::Corrupted);
+        }
+        for _ in 0..n {
+            let id = GroupId(r.array()?);
+            let signer = read_signer(r)?;
+            let mls = MlsGroup::load(out.provider.storage(), &MlsGroupId::from_slice(&id.0))
+                .map_err(|_| Error::Corrupted)?
+                .ok_or(Error::Corrupted)?;
+            let inbox = RecvQueue::read(r)?;
+            let reassembly = Reassembly::read(r)?;
+            let early = read_list(r, MAX_EARLY)?;
+            let k = r.count()?;
+            if k > MAX_OUTBOX {
+                return Err(Error::Corrupted);
+            }
+            let mut outbox = Vec::new();
+            for _ in 0..k {
+                let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                let frame = r.bytes()?.to_vec();
+                parse_frame(&frame).map_err(|_| Error::Corrupted)?;
+                outbox.push(Outgoing { card, frame });
+            }
+            let state = GroupState {
+                mls,
+                signer,
+                inbox,
+                reassembly,
+                early,
+                outbox,
+            };
+            if out.groups.insert(id, state).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        let n = r.count()?;
+        if n > MAX_PENDING_JOINS {
+            return Err(Error::Corrupted);
+        }
+        for _ in 0..n {
+            out.pending.push(PendingJoin {
+                inbox: RecvQueue::read(r)?,
+                signer: read_signer(r)?,
+                key_package: KeyPackageRef::tls_deserialize_exact(r.bytes()?)
+                    .map_err(|_| Error::Corrupted)?,
+                reassembly: Reassembly::read(r)?,
+                early: read_list(r, MAX_EARLY)?,
+            });
+        }
+        for _ in 0..r.count()? {
+            let contact = ContactId::from_bytes(r.array::<CONTACT_ID_LEN>()?);
+            let kp = KeyPackageIn::tls_deserialize_exact(r.bytes()?)
+                .map_err(|_| Error::Corrupted)?
+                .validate(out.provider.crypto(), ProtocolVersion::Mls10)
+                .map_err(|_| Error::Corrupted)?;
+            if out.received.insert(contact, kp).is_some() {
+                return Err(Error::Corrupted);
+            }
+        }
+        Ok(out)
     }
 
     /// Oublie la clé de groupe reçue d'un contact supprimé.
@@ -457,7 +681,7 @@ fn create_inbox(
             recv_id: inbox.recv_id,
             sender_pub: sender.public(),
         },
-        Some(&inbox.auth),
+        Some(inbox.auth.key()),
     ));
     if let Err(e) = registered {
         let _ = delete_queue(link, &inbox);
@@ -1044,7 +1268,7 @@ fn next_message(
         Command::Recv {
             recv_id: inbox.recv_id,
         },
-        Some(&inbox.auth),
+        Some(inbox.auth.key()),
     )?;
     let Response::Msg { blob_id, blob } = response else {
         return Ok(None);
@@ -1058,7 +1282,7 @@ fn next_message(
             recv_id: inbox.recv_id,
             blob_id,
         },
-        Some(&inbox.auth),
+        Some(inbox.auth.key()),
     ))?;
     Ok(Some(complete))
 }
@@ -1153,6 +1377,32 @@ mod tests {
 
     fn text(t: &str) -> AppMessage {
         AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Text(t.into())).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_snapshot_is_rejected_without_panicking() {
+        let (mut net, mut alice, _bob, _carol, g) = world();
+        alice.send_group(&mut net, &g, &text("état")).unwrap();
+        let identity = Identity::generate().unwrap();
+        let snap = alice.snapshot().unwrap();
+        // L'instantané complet se relit et se réécrit à l'identique (taille : l'ordre des tables varie).
+        let back = Messenger::restore(&identity, &snap).unwrap();
+        assert_eq!(back.snapshot().unwrap().len(), snap.len());
+        assert_eq!(back.groups(), vec![g.clone()]);
+        // Toute troncature et toute altération sont refusées (empreinte vérifiée avant lecture).
+        let step = (snap.len() / 3000).max(1);
+        for cut in (0..snap.len()).step_by(step) {
+            assert!(
+                Messenger::restore(&identity, &snap[..cut]).is_err(),
+                "{cut}"
+            );
+            let mut bad = snap.to_vec();
+            bad[cut] ^= 0x41;
+            assert!(Messenger::restore(&identity, &bad).is_err(), "{cut}");
+        }
+        let mut longer = snap.to_vec();
+        longer.push(0);
+        assert!(Messenger::restore(&identity, &longer).is_err());
     }
 
     #[test]

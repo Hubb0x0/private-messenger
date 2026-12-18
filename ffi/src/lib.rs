@@ -1,0 +1,981 @@
+//! Liaison UniFFI du cœur (tâche 19) : l'interface que les applications Android (Kotlin) et iOS (Swift)
+//! appellent. Elle ne fait que traduire : toute la logique et la cryptographie restent dans `pm-core`.
+//!
+//! Principes :
+//! - **aucun secret ne traverse la liaison** dans le sens sortant : identifiants opaques (hex), textes,
+//!   numéros de sécurité et contenus de messages seulement. Entrants : la phrase de passe et le secret
+//!   d'appareil (tirés du keystore matériel par l'application), copiés dans des types effacés à la
+//!   destruction ; l'application doit effacer ses propres copies ;
+//! - **tout le trafic passe par Tor** (`pm-transport`) ; la seule autre liaison est le relais en
+//!   mémoire de la fonctionnalité `in-process-relay`, réservée aux tests des liaisons et jamais
+//!   compilée dans une application ;
+//! - **l'état est enregistré dans le coffre chiffré après chaque opération** qui le modifie, et
+//!   l'historique des conversations y est tenu (messages, modifications, suppressions, échéances) ;
+//! - appels **bloquants**, à faire hors du fil d'interface ; un verrou interne sérialise les appels.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pm_core::group::{GROUP_ID_LEN, GroupId};
+use pm_core::invitation::Invitation;
+use pm_core::keys::KdfParams;
+use pm_core::message::{AppMessage, AttachmentKind, Body, MessageId};
+use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress, RelayLink};
+use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
+use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
+use pm_core::store::{Store, StoredMessage};
+use pm_proto::QueueLifetime;
+
+#[cfg(feature = "in-process-relay")]
+mod in_process;
+#[cfg(feature = "in-process-relay")]
+pub use in_process::InProcessRelay;
+
+uniffi::setup_scaffolding!();
+
+/// Erreur rendue à l'application. Volontairement grossière : ni chemin, ni adresse, ni donnée reçue.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum MessengerError {
+    /// Phrase de passe ou secret d'appareil incorrect.
+    #[error("identifiants invalides")]
+    WrongCredentials,
+    /// Coffre absent (ouverture) ou déjà présent (création).
+    #[error("coffre absent ou déjà présent")]
+    Vault,
+    /// Contact, groupe ou message inconnu.
+    #[error("introuvable")]
+    NotFound,
+    /// Entrée refusée (lien, adresse de relais, nom, texte, pièce jointe…).
+    #[error("entrée invalide")]
+    InvalidInput,
+    /// Invitation expirée.
+    #[error("invitation expirée")]
+    Expired,
+    /// L'identité du contact ne correspond pas à son invitation.
+    #[error("identité non conforme à l'invitation")]
+    IdentityMismatch,
+    /// La clé du contact a changé : envoi bloqué jusqu'à validation explicite.
+    #[error("clé du contact changée")]
+    IdentityChanged,
+    /// Contact pas encore connecté.
+    #[error("contact pas encore connecté")]
+    NotReady,
+    /// Relais injoignable (réessayer plus tard ; rien n'est perdu).
+    #[error("réseau indisponible")]
+    Network,
+    /// Le relais a refusé l'opération.
+    #[error("refusé par le relais")]
+    Relay,
+    /// Réservé à l'administrateur du groupe.
+    #[error("réservé à l'administrateur")]
+    NotAdmin,
+    /// Groupe complet.
+    #[error("groupe complet")]
+    GroupFull,
+    /// Coffre ou état incohérent.
+    #[error("données corrompues")]
+    Corrupted,
+    /// Autre erreur interne (stockage, cryptographie).
+    #[error("erreur interne")]
+    Internal,
+}
+
+impl From<pm_core::Error> for MessengerError {
+    fn from(e: pm_core::Error) -> Self {
+        use pm_core::Error as E;
+        match e {
+            E::WrongCredentials => Self::WrongCredentials,
+            E::AlreadyExists => Self::Vault,
+            E::NotFound | E::NoSession | E::NoPendingChange => Self::NotFound,
+            E::InvalidParams | E::Malformed => Self::InvalidInput,
+            E::Expired => Self::Expired,
+            E::IdentityMismatch => Self::IdentityMismatch,
+            E::IdentityChanged => Self::IdentityChanged,
+            E::NotReady => Self::NotReady,
+            E::Network => Self::Network,
+            E::Relay => Self::Relay,
+            E::NotAdmin => Self::NotAdmin,
+            E::GroupFull => Self::GroupFull,
+            E::Corrupted => Self::Corrupted,
+            _ => Self::Internal,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, MessengerError>;
+
+/// Durée de conservation des files nouvellement créées (expiration de l'identité sur les relais).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum QueueExpiry {
+    /// Limite du relais.
+    Relay,
+    /// 7 jours sans relève.
+    Week,
+    /// 30 jours sans relève.
+    Month,
+}
+
+/// Genre de pièce jointe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AttachmentType {
+    /// Image JPEG ou PNG (métadonnées retirées avant l'envoi).
+    Image,
+    /// Fichier.
+    File,
+    /// Note vocale.
+    Voice,
+}
+
+impl From<AttachmentType> for AttachmentKind {
+    fn from(t: AttachmentType) -> Self {
+        match t {
+            AttachmentType::Image => Self::Image,
+            AttachmentType::File => Self::File,
+            AttachmentType::Voice => Self::Voice,
+        }
+    }
+}
+
+impl From<AttachmentKind> for AttachmentType {
+    fn from(k: AttachmentKind) -> Self {
+        match k {
+            AttachmentKind::Image => Self::Image,
+            AttachmentKind::File => Self::File,
+            AttachmentKind::Voice => Self::Voice,
+        }
+    }
+}
+
+/// Contenu d'un message tel que l'application l'affiche.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Content {
+    /// Texte.
+    Text {
+        /// Texte.
+        text: String,
+    },
+    /// Pièce jointe.
+    Attachment {
+        /// Genre.
+        kind: AttachmentType,
+        /// Type MIME.
+        mime: String,
+        /// Nom proposé.
+        name: Option<String>,
+        /// Contenu.
+        data: Vec<u8>,
+    },
+    /// Changement de la durée des messages éphémères (0 = désactivés).
+    EphemeralTimer {
+        /// Durée en secondes.
+        seconds: u32,
+    },
+}
+
+/// Message de l'historique.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MessageView {
+    /// Identifiant (hex).
+    pub id: String,
+    /// Envoyé par l'utilisateur.
+    pub outgoing: bool,
+    /// Instant local (secondes Unix).
+    pub at: u64,
+    /// Échéance d'effacement (secondes Unix), pour un message éphémère.
+    pub expires_at: Option<u64>,
+    /// Message auquel il répond (hex).
+    pub reply_to: Option<String>,
+    /// Contenu.
+    pub content: Content,
+}
+
+/// Contact.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ContactView {
+    /// Identifiant local (hex, jamais transmis).
+    pub id: String,
+    /// Nom local.
+    pub name: String,
+    /// Poignée de main terminée.
+    pub connected: bool,
+    /// Numéro de sécurité vérifié pour la clé actuelle.
+    pub verified: bool,
+    /// Alerte : la clé du contact a changé depuis la dernière vérification.
+    pub identity_changed: bool,
+    /// Durée des messages éphémères (0 = désactivés).
+    pub ephemeral_secs: u32,
+}
+
+/// Numéro de sécurité d'une conversation.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SafetyNumberView {
+    /// 60 chiffres à comparer.
+    pub digits: String,
+    /// Contenu du QR de vérification.
+    pub qr: Vec<u8>,
+}
+
+/// Membre d'un groupe.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MemberView {
+    /// Indice de feuille MLS.
+    pub index: u32,
+    /// Nom choisi par le membre (non vérifié).
+    pub name: String,
+    /// Administrateur.
+    pub admin: bool,
+    /// L'utilisateur lui-même.
+    pub me: bool,
+}
+
+/// Événement issu d'une relève.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MessengerEvent {
+    /// Quelqu'un a accepté une invitation.
+    ContactRequested {
+        /// Contact.
+        contact: String,
+    },
+    /// Contact connecté.
+    ContactConnected {
+        /// Contact.
+        contact: String,
+    },
+    /// Clé du contact changée : alerte, envoi bloqué jusqu'à validation.
+    IdentityChanged {
+        /// Contact.
+        contact: String,
+    },
+    /// Message reçu (déjà enregistré dans l'historique).
+    Message {
+        /// Contact.
+        contact: String,
+        /// Message.
+        message: MessageView,
+    },
+    /// Message modifié par son auteur (historique mis à jour).
+    MessageEdited {
+        /// Contact.
+        contact: String,
+        /// Message modifié (hex).
+        target: String,
+    },
+    /// Message supprimé pour tous par son auteur (effacé de l'historique).
+    MessageDeleted {
+        /// Contact.
+        contact: String,
+        /// Message effacé (hex).
+        target: String,
+    },
+    /// Contact inactif : il sera détruit à `deletes_at` sans signe de vie.
+    InactivityWarning {
+        /// Contact.
+        contact: String,
+        /// Instant (secondes Unix).
+        deletes_at: u64,
+    },
+    /// Contact détruit pour inactivité (historique effacé).
+    ContactExpired {
+        /// Contact.
+        contact: String,
+    },
+    /// Un contact a partagé sa clé de groupe.
+    GroupKeyReceived {
+        /// Contact.
+        contact: String,
+    },
+    /// Ajouté à un groupe.
+    GroupJoined {
+        /// Groupe.
+        group: String,
+    },
+    /// Message de groupe.
+    GroupMessage {
+        /// Groupe.
+        group: String,
+        /// Indice de l'expéditeur.
+        sender: u32,
+        /// Message.
+        message: MessageView,
+    },
+    /// Membres modifiés.
+    GroupMembersChanged {
+        /// Groupe.
+        group: String,
+    },
+    /// Retiré du groupe.
+    GroupRemoved {
+        /// Groupe.
+        group: String,
+    },
+}
+
+/// Messagerie d'un utilisateur : coffre chiffré, état, lien vers les relais.
+#[derive(uniffi::Object)]
+pub struct PrivateMessenger {
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    store: Store,
+    messenger: Messenger,
+    link: Box<dyn RelayLink + Send>,
+}
+
+impl std::fmt::Debug for PrivateMessenger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateMessenger(<masqué>)")
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn secrets(passphrase: &[u8], device_secret: &[u8]) -> Result<(Passphrase, DeviceSecret)> {
+    let passphrase = Passphrase::new(passphrase).map_err(|_| MessengerError::InvalidInput)?;
+    let mut raw: [u8; KEY_LEN] = device_secret
+        .try_into()
+        .map_err(|_| MessengerError::InvalidInput)?;
+    // `from_bytes` efface `raw`.
+    Ok((passphrase, DeviceSecret::from_bytes(&mut raw)))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
+    let bytes = s.as_bytes();
+    if bytes.len() != N.saturating_mul(2) {
+        return Err(MessengerError::NotFound);
+    }
+    let mut out = [0u8; N];
+    for (o, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        let text = std::str::from_utf8(pair).map_err(|_| MessengerError::NotFound)?;
+        *o = u8::from_str_radix(text, 16).map_err(|_| MessengerError::NotFound)?;
+    }
+    Ok(out)
+}
+
+fn contact_id(s: &str) -> Result<ContactId> {
+    Ok(ContactId::from_bytes(unhex::<CONTACT_ID_LEN>(s)?))
+}
+
+fn group_id(s: &str) -> Result<GroupId> {
+    Ok(GroupId::from_bytes(unhex::<GROUP_ID_LEN>(s)?))
+}
+
+fn message_id(s: &str) -> Result<MessageId> {
+    Ok(MessageId::from_bytes(unhex(s)?))
+}
+
+fn relay(s: &str) -> Result<RelayAddress> {
+    RelayAddress::new(s).map_err(|_| MessengerError::InvalidInput)
+}
+
+/// Vue d'un message (le contenu affichable seulement) ; `None` pour les messages de service.
+fn view(
+    message: &AppMessage,
+    outgoing: bool,
+    at: u64,
+    attachment: Option<&[u8]>,
+) -> Option<MessageView> {
+    let content = match message.body() {
+        Body::Text(text) => Content::Text { text: text.clone() },
+        Body::Attachment(info) => Content::Attachment {
+            kind: info.kind().into(),
+            mime: info.mime().to_owned(),
+            name: info.name().map(str::to_owned),
+            data: attachment.map(<[u8]>::to_vec).unwrap_or_default(),
+        },
+        Body::SetEphemeral { seconds } => Content::EphemeralTimer { seconds: *seconds },
+        _ => return None,
+    };
+    Some(MessageView {
+        id: hex(message.id().as_bytes()),
+        outgoing,
+        at,
+        expires_at: message.expires_at(at),
+        reply_to: message.reply_to().map(|r| hex(r.as_bytes())),
+        content,
+    })
+}
+
+impl PrivateMessenger {
+    /// Construit sur un lien quelconque (Tor pour l'application ; relais en mémoire pour les tests).
+    fn with_link(store: Store, link: Box<dyn RelayLink + Send>) -> Result<Arc<Self>> {
+        let messenger = Messenger::load(&store)?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(Inner {
+                store,
+                messenger,
+                link,
+            }),
+        }))
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
+        self.inner.lock().map_err(|_| MessengerError::Internal)
+    }
+
+    /// Exécute une opération puis enregistre l'état, qu'elle ait réussi ou non (une opération qui
+    /// échoue peut avoir avancé l'état : file créée, ratchet, file d'attente hors ligne).
+    fn run<T>(&self, op: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
+        let mut inner = self.lock()?;
+        let out = op(&mut inner);
+        inner.messenger.save(&inner.store)?;
+        out
+    }
+
+    fn create_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
+        let (p, d) = secrets(passphrase, device_secret)?;
+        Ok(Store::create(Path::new(dir), &p, &d, KdfParams::default())?)
+    }
+
+    fn open_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
+        let (p, d) = secrets(passphrase, device_secret)?;
+        Ok(Store::open(Path::new(dir), &p, &d)?)
+    }
+}
+
+impl Inner {
+    /// Envoie un message à un contact et l'ajoute à l'historique.
+    fn send_and_record(&mut self, contact: &ContactId, message: &AppMessage) -> Result<()> {
+        self.messenger.send(self.link.as_mut(), contact, message)?;
+        let at = now();
+        self.store.save_message(&StoredMessage {
+            contact: contact.clone(),
+            outgoing: true,
+            at,
+            expires_at: message.expires_at(at),
+            message: message.clone(),
+            attachment: None,
+        })?;
+        Ok(())
+    }
+
+    /// Traduit un événement et tient l'historique à jour.
+    fn record(&mut self, event: Event, at: u64) -> Result<Option<MessengerEvent>> {
+        Ok(Some(match event {
+            Event::ContactRequested { contact } => MessengerEvent::ContactRequested {
+                contact: hex(contact.as_bytes()),
+            },
+            Event::ContactConnected { contact } => MessengerEvent::ContactConnected {
+                contact: hex(contact.as_bytes()),
+            },
+            Event::IdentityChanged { contact } => MessengerEvent::IdentityChanged {
+                contact: hex(contact.as_bytes()),
+            },
+            Event::Message { contact, message } => {
+                let id = hex(contact.as_bytes());
+                match message.body() {
+                    // Un contact ne modifie et n'efface que ses propres messages (`outgoing = false`).
+                    Body::Edit { target, text } => {
+                        if !self.store.edit_message(&contact, target, false, text)? {
+                            return Ok(None);
+                        }
+                        MessengerEvent::MessageEdited {
+                            contact: id,
+                            target: hex(target.as_bytes()),
+                        }
+                    }
+                    Body::Delete { target } => {
+                        if !self.store.delete_message(&contact, target, false)? {
+                            return Ok(None);
+                        }
+                        MessengerEvent::MessageDeleted {
+                            contact: id,
+                            target: hex(target.as_bytes()),
+                        }
+                    }
+                    _ => {
+                        let Some(v) = view(&message, false, at, None) else {
+                            return Ok(None);
+                        };
+                        self.store.save_message(&StoredMessage {
+                            contact,
+                            outgoing: false,
+                            at,
+                            expires_at: message.expires_at(at),
+                            message,
+                            attachment: None,
+                        })?;
+                        MessengerEvent::Message {
+                            contact: id,
+                            message: v,
+                        }
+                    }
+                }
+            }
+            Event::Attachment {
+                contact,
+                header,
+                data,
+            } => {
+                let Some(v) = view(&header, false, at, Some(&data)) else {
+                    return Ok(None);
+                };
+                self.store.save_message(&StoredMessage {
+                    contact: contact.clone(),
+                    outgoing: false,
+                    at,
+                    expires_at: header.expires_at(at),
+                    message: header,
+                    attachment: Some(data),
+                })?;
+                MessengerEvent::Message {
+                    contact: hex(contact.as_bytes()),
+                    message: v,
+                }
+            }
+            Event::InactivityWarning {
+                contact,
+                deletes_at,
+            } => MessengerEvent::InactivityWarning {
+                contact: hex(contact.as_bytes()),
+                deletes_at,
+            },
+            Event::ContactExpired { contact } => {
+                self.store.delete_conversation(&contact)?;
+                MessengerEvent::ContactExpired {
+                    contact: hex(contact.as_bytes()),
+                }
+            }
+            Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {
+                contact: hex(contact.as_bytes()),
+            },
+            Event::GroupJoined { group } => MessengerEvent::GroupJoined {
+                group: hex(group.as_bytes()),
+            },
+            Event::GroupMessage {
+                group,
+                sender,
+                message,
+            } => {
+                let Some(v) = view(&message, false, at, None) else {
+                    return Ok(None);
+                };
+                MessengerEvent::GroupMessage {
+                    group: hex(group.as_bytes()),
+                    sender,
+                    message: v,
+                }
+            }
+            Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
+                group: hex(group.as_bytes()),
+            },
+            Event::GroupRemoved { group } => MessengerEvent::GroupRemoved {
+                group: hex(group.as_bytes()),
+            },
+            // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
+            #[allow(unreachable_patterns)]
+            _ => return Ok(None),
+        }))
+    }
+}
+
+#[uniffi::export]
+impl PrivateMessenger {
+    /// Crée un coffre neuf dans `vault_dir` (dossier existant, vide) et démarre Tor (données Tor dans
+    /// `tor_dir`). `device_secret` : 32 octets protégés par le keystore matériel.
+    #[uniffi::constructor]
+    pub fn create(
+        vault_dir: String,
+        tor_dir: String,
+        passphrase: Vec<u8>,
+        device_secret: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
+        let link =
+            pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
+        Self::with_link(store, Box::new(link))
+    }
+
+    /// Ouvre un coffre existant et démarre Tor.
+    #[uniffi::constructor]
+    pub fn open(
+        vault_dir: String,
+        tor_dir: String,
+        passphrase: Vec<u8>,
+        device_secret: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
+        let link =
+            pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
+        Self::with_link(store, Box::new(link))
+    }
+
+    /// Publie une invitation (file créée sur `relay`) ; renvoie le lien à usage unique (aussi contenu du
+    /// QR code). Valable 7 jours.
+    pub fn invite(&self, relay_address: String) -> Result<String> {
+        let relay = relay(&relay_address)?;
+        self.run(|i| {
+            let inv = i
+                .messenger
+                .create_invitation(i.link.as_mut(), &relay, now())?;
+            Ok(inv.to_link())
+        })
+    }
+
+    /// Accepte une invitation (lien ou QR) ; la file de réponse est créée sur `my_relay`. Renvoie le
+    /// contact.
+    pub fn accept(&self, link: String, my_relay: String, name: String) -> Result<String> {
+        let invitation = Invitation::from_link(&link).map_err(|e| match e {
+            pm_core::Error::IdentityMismatch => MessengerError::IdentityMismatch,
+            _ => MessengerError::InvalidInput,
+        })?;
+        let relay = relay(&my_relay)?;
+        self.run(|i| {
+            let c = i.messenger.accept_invitation(
+                i.link.as_mut(),
+                &invitation,
+                &relay,
+                &name,
+                now(),
+            )?;
+            Ok(hex(c.as_bytes()))
+        })
+    }
+
+    /// Relève toutes les files ; tient l'historique à jour et renvoie les événements.
+    pub fn poll(&self) -> Result<Vec<MessengerEvent>> {
+        self.run(|i| {
+            let at = now();
+            let events = i.messenger.poll(i.link.as_mut(), at)?;
+            let mut out = Vec::new();
+            for e in events {
+                if let Some(e) = i.record(e, at)? {
+                    out.push(e);
+                }
+            }
+            i.store.purge_expired(at)?;
+            Ok(out)
+        })
+    }
+
+    /// Envoie un texte (durée éphémère de la conversation appliquée). Renvoie son identifiant.
+    pub fn send_text(
+        &self,
+        contact: String,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<String> {
+        let c = contact_id(&contact)?;
+        let reply = reply_to.as_deref().map(message_id).transpose()?;
+        self.run(|i| {
+            let m = i.messenger.compose(&c, Body::Text(text), reply)?;
+            i.send_and_record(&c, &m)?;
+            Ok(hex(m.id().as_bytes()))
+        })
+    }
+
+    /// Modifie un de ses messages, chez soi et chez le contact.
+    pub fn edit_text(&self, contact: String, target: String, text: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        let t = message_id(&target)?;
+        self.run(|i| {
+            let m = i.messenger.compose(
+                &c,
+                Body::Edit {
+                    target: t,
+                    text: text.clone(),
+                },
+                None,
+            )?;
+            i.messenger.send(i.link.as_mut(), &c, &m)?;
+            i.store.edit_message(&c, &t, true, &text)?;
+            Ok(())
+        })
+    }
+
+    /// Supprime un de ses messages pour tous.
+    pub fn delete_for_everyone(&self, contact: String, target: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        let t = message_id(&target)?;
+        self.run(|i| {
+            let m = i.messenger.compose(&c, Body::Delete { target: t }, None)?;
+            i.messenger.send(i.link.as_mut(), &c, &m)?;
+            i.store.delete_message(&c, &t, true)?;
+            Ok(())
+        })
+    }
+
+    /// Envoie une pièce jointe (métadonnées d'image retirées). Renvoie son identifiant.
+    pub fn send_attachment(
+        &self,
+        contact: String,
+        kind: AttachmentType,
+        mime: String,
+        name: Option<String>,
+        data: Vec<u8>,
+    ) -> Result<String> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            let out = OutgoingAttachment {
+                kind: kind.into(),
+                mime: &mime,
+                name: name.as_deref(),
+                data: &data,
+                reply_to: None,
+            };
+            let id = i.messenger.send_attachment(i.link.as_mut(), &c, &out)?;
+            Ok(hex(id.as_bytes()))
+        })
+    }
+
+    /// Envoie un message factice (bruit de trafic) à un contact choisi au hasard. Faux si aucun contact.
+    pub fn send_noise(&self) -> Result<bool> {
+        self.run(|i| Ok(i.messenger.send_noise(i.link.as_mut())?))
+    }
+
+    /// Contacts.
+    pub fn contacts(&self) -> Result<Vec<ContactView>> {
+        let mut inner = self.lock()?;
+        let ids = inner.messenger.contacts();
+        let mut out = Vec::new();
+        for c in ids {
+            let connected = inner.messenger.is_connected(&c)?;
+            let name = inner.messenger.name(&c)?.to_owned();
+            let ephemeral_secs = inner.messenger.ephemeral(&c)?;
+            let client = inner.messenger.client_mut();
+            let (verified, identity_changed) = if connected {
+                (
+                    client.trust(&c)? == Trust::Verified,
+                    client.identity_changed(&c)?,
+                )
+            } else {
+                (false, false)
+            };
+            out.push(ContactView {
+                id: hex(c.as_bytes()),
+                name,
+                connected,
+                verified,
+                identity_changed,
+                ephemeral_secs,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Nombre d'invitations publiées sans réponse.
+    pub fn pending_invitations(&self) -> Result<u32> {
+        let inner = self.lock()?;
+        u32::try_from(inner.messenger.pending_invitations()).map_err(|_| MessengerError::Internal)
+    }
+
+    /// Renomme un contact (nom local seulement).
+    pub fn rename(&self, contact: String, name: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.set_name(&c, &name)?))
+    }
+
+    /// Supprime un contact : clés, files et historique détruits.
+    pub fn delete_contact(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            i.messenger.delete_contact(i.link.as_mut(), &c)?;
+            i.store.delete_conversation(&c)?;
+            Ok(())
+        })
+    }
+
+    /// Historique d'une conversation (messages échus exclus).
+    pub fn history(&self, contact: String) -> Result<Vec<MessageView>> {
+        let c = contact_id(&contact)?;
+        let inner = self.lock()?;
+        Ok(inner
+            .store
+            .messages(&c, now())?
+            .iter()
+            .filter_map(|m| view(&m.message, m.outgoing, m.at, m.attachment.as_deref()))
+            .collect())
+    }
+
+    /// Numéro de sécurité de la conversation.
+    pub fn safety_number(&self, contact: String) -> Result<SafetyNumberView> {
+        let c = contact_id(&contact)?;
+        let mut inner = self.lock()?;
+        let n = inner.messenger.client_mut().safety_number(&c)?;
+        Ok(SafetyNumberView {
+            digits: n.displayable().to_owned(),
+            qr: n.scannable().to_vec(),
+        })
+    }
+
+    /// Compare le QR de vérification scanné chez le contact ; vrai (et contact vérifié) s'il correspond.
+    pub fn verify_scanned(&self, contact: String, scanned: Vec<u8>) -> Result<bool> {
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.client_mut().verify_scanned(&c, &scanned)?))
+    }
+
+    /// Accepte explicitement la nouvelle clé d'un contact (débloque l'envoi).
+    pub fn accept_identity_change(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.client_mut().accept_identity_change(&c)?))
+    }
+
+    /// Règle les messages éphémères de la conversation (0 = désactivés), chez soi et chez le contact.
+    pub fn set_ephemeral(&self, contact: String, seconds: u32) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            let m = i.messenger.set_ephemeral(i.link.as_mut(), &c, seconds)?;
+            let at = now();
+            i.store.save_message(&StoredMessage {
+                contact: c.clone(),
+                outgoing: true,
+                at,
+                expires_at: None,
+                message: m,
+                attachment: None,
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Expiration des contacts inactifs, en jours (`None` = désactivée).
+    pub fn set_inactivity_limit(&self, days: Option<u32>) -> Result<()> {
+        self.run(|i| Ok(i.messenger.set_inactivity_limit(days)?))
+    }
+
+    /// Réglage actuel de l'expiration des contacts inactifs.
+    pub fn inactivity_limit(&self) -> Result<Option<u32>> {
+        Ok(self.lock()?.messenger.inactivity_limit())
+    }
+
+    /// Garde un contact inactif (relance son décompte).
+    pub fn postpone_expiry(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.postpone_expiry(&c, now())?))
+    }
+
+    /// Durée de conservation des files créées ensuite.
+    pub fn set_queue_expiry(&self, expiry: QueueExpiry) -> Result<()> {
+        self.run(|i| {
+            i.messenger.set_queue_lifetime(match expiry {
+                QueueExpiry::Relay => QueueLifetime::Relay,
+                QueueExpiry::Week => QueueLifetime::Week,
+                QueueExpiry::Month => QueueLifetime::Month,
+            });
+            Ok(())
+        })
+    }
+
+    /// Partage sa clé de groupe avec un contact (consentement à être ajouté) ; boîte de groupe sur
+    /// `relay`, `display_name` visible des membres.
+    pub fn share_group_key(
+        &self,
+        contact: String,
+        relay_address: String,
+        display_name: String,
+    ) -> Result<()> {
+        let c = contact_id(&contact)?;
+        let r = relay(&relay_address)?;
+        self.run(|i| {
+            Ok(i.messenger
+                .share_key_package(i.link.as_mut(), &c, &r, &display_name)?)
+        })
+    }
+
+    /// Crée un groupe (on en est l'administrateur). Renvoie son identifiant.
+    pub fn create_group(&self, relay_address: String, display_name: String) -> Result<String> {
+        let r = relay(&relay_address)?;
+        self.run(|i| {
+            let g = i
+                .messenger
+                .create_group(i.link.as_mut(), &r, &display_name)?;
+            Ok(hex(g.as_bytes()))
+        })
+    }
+
+    /// Ajoute un contact qui a partagé sa clé de groupe.
+    pub fn add_member(&self, group: String, contact: String) -> Result<()> {
+        let g = group_id(&group)?;
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.add_member(i.link.as_mut(), &g, &c)?))
+    }
+
+    /// Retire un membre (rotation des clés).
+    pub fn remove_member(&self, group: String, index: u32) -> Result<()> {
+        let g = group_id(&group)?;
+        self.run(|i| Ok(i.messenger.remove_member(i.link.as_mut(), &g, index)?))
+    }
+
+    /// Envoie un texte au groupe. Renvoie son identifiant.
+    pub fn send_group_text(&self, group: String, text: String) -> Result<String> {
+        let g = group_id(&group)?;
+        self.run(|i| {
+            let m = AppMessage::new(MessageId::random()?, None, 0, Body::Text(text))?;
+            i.messenger.send_group(i.link.as_mut(), &g, &m)?;
+            Ok(hex(m.id().as_bytes()))
+        })
+    }
+
+    /// Quitte un groupe (état local et boîte détruits).
+    pub fn leave_group(&self, group: String) -> Result<()> {
+        let g = group_id(&group)?;
+        self.run(|i| Ok(i.messenger.leave_group(i.link.as_mut(), &g)?))
+    }
+
+    /// Groupes.
+    pub fn groups(&self) -> Result<Vec<String>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .messenger
+            .groups()
+            .iter()
+            .map(|g| hex(g.as_bytes()))
+            .collect())
+    }
+
+    /// Membres d'un groupe.
+    pub fn group_members(&self, group: String) -> Result<Vec<MemberView>> {
+        let g = group_id(&group)?;
+        let inner = self.lock()?;
+        Ok(inner
+            .messenger
+            .group_members(&g)?
+            .into_iter()
+            .map(|m| MemberView {
+                index: m.index,
+                name: m.name,
+                admin: m.admin,
+                me: m.me,
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_roundtrip_and_garbage_is_refused() {
+        let c = ContactId::random().unwrap();
+        assert_eq!(contact_id(&hex(c.as_bytes())).unwrap(), c);
+        assert!(contact_id("").is_err());
+        assert!(contact_id("zz").is_err());
+        assert!(contact_id(&"g".repeat(32)).is_err());
+        assert!(contact_id(&"0".repeat(31)).is_err());
+        assert!(contact_id("é1234567890123456789012345678901").is_err());
+        assert!(group_id(&"ab".repeat(16)).is_ok());
+    }
+
+    #[test]
+    fn secrets_are_checked() {
+        assert!(secrets(b"p", &[0; 31]).is_err());
+        assert!(secrets(b"p", &[0; 33]).is_err());
+        assert!(secrets(b"p", &[0; 32]).is_ok());
+    }
+
+    #[test]
+    fn errors_never_carry_details() {
+        let e: MessengerError = pm_core::Error::Io(std::io::ErrorKind::PermissionDenied).into();
+        assert_eq!(e.to_string(), "erreur interne");
+    }
+}
