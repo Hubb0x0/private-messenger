@@ -182,3 +182,38 @@ fn unreachable_relay_gives_generic_network_error() {
         Err(Error::Network)
     ));
 }
+
+/// Connecteur qui retient les écritures jusqu'au `flush`, comme le flux de données d'Arti (qui n'émet une
+/// cellule partielle qu'au `flush`). Tampon plus grand qu'un bloc : sans `flush`, rien ne part.
+#[derive(Clone, Default)]
+struct Buffering;
+
+impl Connector for Buffering {
+    type Stream = tokio::io::BufWriter<TcpStream>;
+
+    fn accepts(&self, relay: &RelayAddress) -> bool {
+        relay.as_str().starts_with("127.0.0.1:")
+    }
+
+    async fn connect(
+        &self,
+        relay: &RelayAddress,
+        _isolation: &IsolationKey,
+    ) -> io::Result<Self::Stream> {
+        let tcp = TcpStream::connect(relay.as_str()).await?;
+        Ok(tokio::io::BufWriter::with_capacity(4 * 16384, tcp))
+    }
+}
+
+#[test]
+fn every_block_is_flushed_on_buffered_streams() {
+    let relay = start_relay(60);
+    let mut l = Link::new(Buffering).unwrap();
+    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
+    let started = std::time::Instant::now();
+    alice.create_invitation(&mut l, &relay, now()).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "bloc envoyé sans attendre un délai"
+    );
+}

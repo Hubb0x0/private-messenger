@@ -56,7 +56,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
                 .ok_or(Failure::Broken)?;
         }
         let block = signed.encode();
-        match tokio::time::timeout(OPERATION_TIMEOUT, self.stream.write_all(&block[..])).await {
+        // `flush` obligatoire : le flux d'Arti retient une cellule partielle jusqu'au `flush`.
+        let send = async {
+            self.stream.write_all(&block[..]).await?;
+            self.stream.flush().await
+        };
+        match tokio::time::timeout(OPERATION_TIMEOUT, send).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return Err(Failure::Closed),
             Err(_) => return Err(Failure::Broken),

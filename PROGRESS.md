@@ -419,7 +419,12 @@ fournisseur `ring`, commentaire renvoyant à DECISIONS. Test réel ajouté : `tr
 (fonctionnalité `tor-network-tests`) — deux liens `tor_link` (Alice, Bob), amorçage d'Arti, invitation,
 demande de contact, connexion dans les deux sens et messages dans les deux sens via un relais `pm-relay`
 publié en service onion par le démon `tor` du job CI `tor` (`PM_TEST_ONION`).
-Résultat boucle (local) : build ✅ (0 warning) tests ✅ (130, 0 ignoré) clippy ✅ (y compris avec
+Échec CI n° 1 : le flux de données d'Arti retient la dernière cellule partielle jusqu'au `flush` ; la
+session de blocs ne faisait que `write_all` (suffisant en TCP), donc chaque bloc restait incomplet et chaque
+requête expirait. Diagnostic par étapes ajouté au test réel (Arti seul : amorçage 13,6 s, flux onion
+8,5 s), puis test de régression `every_block_is_flushed_on_buffered_streams` (flux tamponné comme Arti :
+échec avant correction) et correction (`flush` après chaque bloc, dans le même délai).
+Résultat boucle (local) : build ✅ (0 warning) tests ✅ (131, 0 ignoré) clippy ✅ (y compris avec
 `--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun nouveau parseur)
 revue ✅ (aucune connexion hors `.onion`, circuit isolé par connexion, aucun journal, aucun secret
 transmis) démo : job CI `tor` (à confirmer).
