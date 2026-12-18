@@ -251,3 +251,27 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
 - Les serveurs relais testés sont le vrai code (`pm_relay::server::bind`) sur un port local, avec une
   difficulté de preuve de travail réduite (12 bits) pour la rapidité en mode debug.
 - Aucune nouvelle dépendance externe (tokio et tempfile, déjà utilisés, en dépendances de développement).
+
+## 2026-12-18 — Tâche 11 (en cours) : Arti
+- `arti-client` 0.49.0 (MIT OR Apache-2.0), fonctionnalités `tokio`, `rustls`, `compression`,
+  `onion-service-client` ; `tor-rtcompat` 0.49.0 (même licence) pour le type de runtime. Alternatives :
+  `tor` C piloté par un processus (pas embarquable proprement sur iOS, surface d'attaque C), Arti avec
+  TLS natif (dépend du système).
+- **`rusqlite` 0.44 → 0.42** dans `pm-core` : Arti (tor-dirmgr) exige `rusqlite` 0.42, et deux versions de
+  la bibliothèque native SQLite ne peuvent pas coexister dans un même binaire. Le coffre et le cache
+  d'annuaire d'Arti partagent donc la même bibliothèque SQLCipher (le cache, public, reste non chiffré).
+  Tous les tests du coffre passent à l'identique.
+- **Exceptions d'advisories** (deny.toml, .cargo/audit.toml) : RUSTSEC-2023-0071 (`rsa`, attaque Marvin :
+  vise le déchiffrement RSA ; un client Tor ne fait que vérifier des signatures RSA publiques — vérifié dans
+  `tor-llcrypto`), RUSTSEC-2026-0387 (`crypto-bigint`, via `rsa` sur données publiques), crates non
+  maintenues sans vulnérabilité (`paste`, `humantime`, `bincode`, `chrono`). Licences ajoutées : `CC0-1.0`,
+  `Unlicense` (domaine public).
+- `rand` 0.9 dans `pm-transport` (clés d'isolation jetables) — déjà présent dans l'arbre.
+- **Question ouverte : TLS du lien Tor.** rustls 0.23 impose de choisir un fournisseur cryptographique ;
+  celui de `ring` est déprécié depuis 0.23.48 (« pas de post-quantique »). Ce TLS ne protège que le lien
+  client ↔ premier relais Tor ; le contenu est déjà protégé de bout en bout (PQXDH de libsignal + chiffrement
+  de file) et les circuits Tor eux-mêmes (ntor) ne sont de toute façon pas post-quantiques. Options :
+  (a) `aws-lc-rs` : non déprécié, échange hybride X25519MLKEM768, mais bibliothèque C hors de la liste
+  de la règle 1 et chaîne de compilation plus lourde (Android/iOS) ; (b) `ring` (règle 1) avec
+  `#[allow(deprecated)]` justifié — désactive localement un lint (règle 6) ; (c) TLS natif (OpenSSL
+  embarqué / Security.framework). Recommandation : (b), décision demandée au propriétaire (règle 10).

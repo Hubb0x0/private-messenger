@@ -341,3 +341,33 @@ Notes :
   `contacts_on_two_relays_and_many_messages`, `only_fixed_size_blocks_cross_the_network`,
   `deleted_contact_can_no_longer_write`, `invitation_cannot_be_used_twice_over_the_network` : ok.
 - Revue de phase 2 ajoutée à `docs/AUDIT.md`.
+
+## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
+Statut : bloquée (question de sécurité posée, règle 10)
+Plan :
+- `pm-transport` : `Link<C>` implémente `RelayLink` (interface synchrone du cœur) au-dessus d'un runtime
+  tokio interne et d'un `Connector`. `TorConnector` (Arti 0.49, client de services onion) : n'accepte que
+  des relais `.onion`, chaque connexion sur un **circuit isolé** (`IsolationToken` neuf).
+- Une connexion par **file** (clé d'isolation locale dérivée de l'identifiant de file de la commande,
+  jamais transmise) : deux files ne partagent jamais connexion ni circuit (PROTOCOL §3.4). `NEW` utilise
+  une connexion jetable.
+- Session de blocs partagée (`HELLO`, signature, preuve de travail, délais) ; reconnexion unique et sûre si
+  une connexion réutilisée a été fermée par le relais (inactivité) avant toute réponse.
+- Aucun journal : aucun abonné `tracing` installé ; erreurs génériques (`Error::Network`).
+- Dépendances : `arti-client` 0.49 (rustls, sans TLS système), alignement de `rusqlite` sur 0.42 (même
+  bibliothèque SQLCipher pour le coffre et le cache d'annuaire d'Arti), exceptions d'advisories analysées.
+Fichiers touchés : `transport/`, `core/Cargo.toml`, `deny.toml`, `.cargo/audit.toml`, docs.
+Risques sécurité : connexion hors Tor (adresse non onion, fuite DNS) ; corrélation de files par un circuit
+ou une connexion partagés ; journaux d'Arti ; dépendances massives (≈ 350 crates) ; état d'Arti sur disque
+(gardes, cache d'annuaire).
+Tests prévus : refus de toute adresse non `.onion` par le connecteur Tor sans connexion ; client Arti créé
+hors ligne sans démarrage ; `Link` sur un connecteur TCP de test et un vrai relais : poignée de main
+complète, une connexion distincte par file, connexion jetable pour `NEW`, reprise après fermeture pour
+inactivité, adresse refusée → erreur sans connexion.
+État : `Link`, session de blocs et `TorConnector` écrits ; 108 tests verts (dont 6 de transport) ; audit,
+deny, fmt verts. **Clippy échoue** : le fournisseur `ring` de rustls 0.23.49 (TLS du lien client ↔ relais
+Tor, exigé par Arti) est déprécié faute d'échange de clés post-quantique. Choix à trancher par le
+propriétaire (voir DECISIONS, « Question ouverte : TLS du lien Tor ») : `aws-lc-rs` (post-quantique, mais
+bibliothèque C hors de la liste de la règle 1) ou `ring` (liste de la règle 1, mais nécessite
+`#[allow(deprecated)]`, soit désactiver un lint — règle 6) ou TLS natif.
+Non testable ici : connexion réelle au réseau Tor (accès réseau de l'environnement refusé).

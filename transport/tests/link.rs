@@ -1,0 +1,184 @@
+//! Tests de `Link` : connecteur TCP de test (sans Tor) vers de vrais serveurs relais locaux.
+// Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use libsignal_protocol::IdentityKeyPair;
+use pm_core::Error;
+use pm_core::message::{AppMessage, Body, MessageId};
+use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
+use pm_proto::{AuthKey, Command, Response};
+use pm_relay::config::Config;
+use pm_transport::{Connector, IsolationKey, Link};
+use tokio::net::TcpStream;
+
+/// Connecteur de test : TCP local direct, enregistre chaque connexion ouverte.
+#[derive(Clone, Default)]
+struct LocalTcp {
+    opened: Arc<Mutex<Vec<(String, IsolationKey)>>>,
+}
+
+impl Connector for LocalTcp {
+    type Stream = TcpStream;
+
+    fn accepts(&self, relay: &RelayAddress) -> bool {
+        relay.as_str().starts_with("127.0.0.1:")
+    }
+
+    async fn connect(
+        &self,
+        relay: &RelayAddress,
+        isolation: &IsolationKey,
+    ) -> io::Result<TcpStream> {
+        self.opened
+            .lock()
+            .unwrap()
+            .push((relay.as_str().to_owned(), isolation.clone()));
+        TcpStream::connect(relay.as_str()).await
+    }
+}
+
+fn start_relay(idle_secs: u64) -> RelayAddress {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let config = Config {
+        listen: "127.0.0.1:0".into(),
+        pow_bits: 8,
+        idle_timeout_secs: idle_secs,
+        ..Config::default()
+    };
+    let (addr, server) = rt.block_on(pm_relay::server::bind(config)).unwrap();
+    std::thread::spawn(move || rt.block_on(server));
+    RelayAddress::new(&addr.to_string()).unwrap()
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn link(c: &LocalTcp) -> Link<LocalTcp> {
+    Link::new(c.clone()).unwrap()
+}
+
+#[test]
+fn messenger_works_over_link_with_one_connection_per_queue() {
+    let relay = start_relay(60);
+    let (ca, cb) = (LocalTcp::default(), LocalTcp::default());
+    let (mut la, mut lb) = (link(&ca), link(&cb));
+    let mut alice = Messenger::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap();
+    let mut bob = Messenger::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap();
+
+    let inv = alice.create_invitation(&mut la, &relay, now()).unwrap();
+    let a = bob
+        .accept_invitation(&mut lb, &inv, &relay, "Alice", now())
+        .unwrap();
+    let Event::ContactRequested { contact: b } = alice.poll(&mut la, now()).unwrap()[0].clone()
+    else {
+        panic!()
+    };
+    bob.poll(&mut lb, now()).unwrap();
+    alice.poll(&mut la, now()).unwrap();
+    for i in 0..5 {
+        let m = AppMessage::new(
+            MessageId::random().unwrap(),
+            None,
+            0,
+            Body::Text(format!("{i}")),
+        )
+        .unwrap();
+        alice.send(&mut la, &b, &m).unwrap();
+        bob.send(&mut lb, &a, &m).unwrap();
+    }
+    assert_eq!(bob.poll(&mut lb, now()).unwrap().len(), 5);
+    assert_eq!(alice.poll(&mut la, now()).unwrap().len(), 5);
+
+    // Alice : NEW (jetable), sa file de réception, la file de réponse de Bob où elle écrit.
+    // Bob : NEW (jetable), sa file de réception, la file d'invitation d'Alice où il écrit.
+    for c in [&ca, &cb] {
+        let opened = c.opened.lock().unwrap().clone();
+        assert_eq!(
+            opened.len(),
+            3,
+            "une connexion par file + une jetable pour NEW"
+        );
+        let mut keys: Vec<_> = opened.iter().map(|(_, k)| k.clone()).collect();
+        keys.dedup();
+        assert_eq!(keys.len(), 3, "clés d'isolation toutes distinctes");
+    }
+}
+
+#[test]
+fn non_accepted_relay_is_refused_without_connecting() {
+    let c = LocalTcp::default();
+    let mut l = link(&c);
+    let onion = RelayAddress::new("exemple.onion:5223").unwrap();
+    let key = AuthKey::from_bytes([1; 32]);
+    let r = l.request(
+        &onion,
+        Command::New {
+            recipient_pub: key.public(),
+        },
+        Some(&key),
+    );
+    assert!(matches!(r, Err(Error::Network)));
+    assert!(c.opened.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reconnects_after_relay_closed_idle_connection() {
+    let relay = start_relay(1);
+    let c = LocalTcp::default();
+    let mut l = link(&c);
+    let key = AuthKey::from_bytes([2; 32]);
+    let Response::Ids { recv_id, .. } = l
+        .request(
+            &relay,
+            Command::New {
+                recipient_pub: key.public(),
+            },
+            Some(&key),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        l.request(&relay, Command::Recv { recv_id }, Some(&key))
+            .unwrap(),
+        Response::Empty
+    );
+    std::thread::sleep(Duration::from_millis(2500)); // le relais ferme la connexion inactive
+    assert_eq!(
+        l.request(&relay, Command::Recv { recv_id }, Some(&key))
+            .unwrap(),
+        Response::Empty
+    );
+}
+
+#[test]
+fn unreachable_relay_gives_generic_network_error() {
+    let c = LocalTcp::default();
+    let mut l = link(&c);
+    let dead = RelayAddress::new("127.0.0.1:1").unwrap();
+    let key = AuthKey::from_bytes([3; 32]);
+    assert!(matches!(
+        l.request(
+            &dead,
+            Command::New {
+                recipient_pub: key.public()
+            },
+            Some(&key)
+        ),
+        Err(Error::Network)
+    ));
+}

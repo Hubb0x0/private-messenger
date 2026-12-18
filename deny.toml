@@ -14,6 +14,18 @@ ignore = [
     # hax-lib-macros (annotations de vérification formelle de libcrux, ML-KEM de libsignal). Aucune
     # vulnérabilité connue, aucun code embarqué dans le binaire. Voir DECISIONS.md (2026-12-17).
     { id = "RUSTSEC-2026-0173", reason = "macro de compilation via libcrux/libsignal, sans vulnérabilité connue" },
+    # Arti (tâche 11), voir DECISIONS.md (2026-12-18). Chaque exception est à réévaluer à chaque mise à jour.
+    # rsa (Marvin) : vise le déchiffrement / la signature RSA ; un client Tor ne fait que vérifier des
+    # signatures RSA publiques de relais (tor-llcrypto : « RSA signing is only needed for relays »).
+    { id = "RUSTSEC-2023-0071", reason = "Arti client : RSA uniquement en vérification de signatures publiques" },
+    # crypto-bigint : variations de temps sur des opérations voulues constantes ; utilisé par rsa sur des
+    # données publiques (vérification), et seulement présent dans le graphe toutes-fonctionnalités.
+    { id = "RUSTSEC-2026-0387", reason = "via rsa sur données publiques ; absent du graphe compilé par défaut" },
+    # Crates non maintenues tirées par Arti, sans vulnérabilité connue.
+    { id = "RUSTSEC-2024-0436", reason = "paste : macro de compilation (Arti)" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime : analyse de durées de configuration (Arti)" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode : graphe toutes-fonctionnalités d'Arti, non compilé" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono : graphe toutes-fonctionnalités d'Arti, non compilé" },
 ]
 
 [licenses]
@@ -26,6 +38,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # Dédicaces au domaine public (Arti : notify, async_executors) : compatibles AGPL.
+    "CC0-1.0",
     "ISC",
     "LGPL-2.1-or-later",
     "LGPL-3.0-only",
@@ -33,6 +47,7 @@ allow = [
     "MIT",
     "MPL-2.0",
     "Unicode-3.0",
+    "Unlicense",
     "Zlib",
 ]
 confidence-threshold = 0.93
