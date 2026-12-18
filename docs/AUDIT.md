@@ -7,14 +7,14 @@ toute diffusion publique.
 
 | Protection (THREAT_MODEL) | État |
 |---|---|
-| Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté en mémoire** (tâche 4) ; persistance des sessions : à faire (voir revue de phase 2) |
-| Groupes (MLS) | non implémenté (Phase 4) |
-| Vérification des clés, alerte de changement | **implémenté** dans le cœur (tâche 6) ; affichage : Phase 5 |
+| Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté** (tâche 4), état persistant dans le coffre (tâche 19) |
+| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18) ; interface des applications : à faire |
+| Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans les applications (tâches 20, 22) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
 | Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9) |
 | Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut |
-| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; keystore matériel réel : Phase 5 |
+| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel (Android, tâche 20) et Secure Enclave (iOS, tâche 22, non vérifié sur appareil) |
 | Builds reproductibles, mises à jour signées | non implémenté (Phase 6) |
 | Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) |
 
@@ -31,14 +31,14 @@ toute diffusion publique.
 | B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
 | B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | `stealing_current_state_does_not_reveal_past_messages` |
 | C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente ; événement `IdentityChanged` | `sending_is_blocked_until_identity_change_is_accepted` ; `replaced_contact_key_blocks_sending_until_explicit_approval` |
-| C10 groupes MLS uniquement | à faire (tâche 18) | à faire (tâche 18) |
+| C10 groupes MLS uniquement | `pm_core::group` (OpenMLS), aucune clé de groupe distribuée | tests de groupe de la tâche 18 |
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
-| D13 pas de canal de mise à jour propre | aucun code de mise à jour dans l'application | à vérifier par test en Phase 5/6 |
+| D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règles semgrep `android.yml`, `ios.yml` (aucun réseau depuis Kotlin/Swift) ; test dédié : Phase 6 |
 | D14 clés de release hors ligne, journal | à faire | tâches 23–24 |
 | E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
 | E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker + service onion) | test e2e à deux relais (tâche 10) ; via Tor sur deux relais de déploiements différents (tâche 14) |
-| F17 correctif de sécurité de l'OS | à faire | Phase 5 (Android) |
+| F17 correctif de sécurité de l'OS | avertissement Android (`SECURITY_PATCH` > 90 jours) et iOS (version majeure) | `UnitTest.kt`, `FormatTests` (Swift) |
 | F18 aucun identifiant d'appareil au relais | commandes limitées à des identifiants de file et clés jetables | `relay_never_receives_a_device_identifier` |
 | F19 README honnête | section protège / ne protège pas | `tests/tests/readme.rs` |
 
@@ -231,3 +231,46 @@ de lire la nouvelle époque, destinataires d'un message de groupe = feuilles de 
    (`THREAT_MODEL.md`) ; mémoire flash : anciennes pages chiffrées possibles.
 5. **Restent des phases précédentes** : reprise d'une poignée de main interrompue, rotation de la pré-clé
    signée, déni de service par calcul, TLS non post-quantique vers le garde Tor (aws-lc-rs, Phase 5).
+
+## Revue de phase 5 — Applications (2026-12-18)
+
+**Livré** : persistance de tout l'état du `Messenger` dans le coffre SQLCipher (instantané versionné,
+schéma v4) et liaisons UniFFI Kotlin/Swift avec erreurs sans détail (tâche 19) ; application Android
+Compose complète, clavier incognito, `FLAG_SECURE`, aucune sauvegarde, secret d'appareil en keystore
+matériel, avertissement de correctif ancien (tâche 20) ; connexion persistante optionnelle avec
+notifications sans contenu (tâche 21) ; application iOS SwiftUI avec le même modèle, Secure Enclave,
+cache d'écran, claviers tiers refusés (tâche 22). 197 tests Rust, 6 `pm-ffi`, 21 Android (Robolectric),
+9 Swift, 0 ignoré ; règles semgrep Android et iOS.
+
+**Contrôles effectués** : CI à chaque tâche (APK de release, tests Robolectric et lint ; scénario Kotlin
+et paquet Swift contre le vrai cœur) ; dépendances Gradle vérifiées par empreinte (test de
+falsification fait : build refusé) ; un test Swift a trouvé un écart de la liaison (coffre absent →
+`NotFound`), corrigé.
+
+**Réexamen demandé : `ring` → `aws-lc-rs` (dérogation de la tâche 11)**. Constat :
+- l'enjeu est le seul TLS entre le client et le garde Tor ; la cryptographie des circuits Tor (ntor v3)
+  n'est pas post-quantique non plus, donc un échange TLS hybride ne protège pas les circuits contre un
+  adversaire qui enregistre tout ; le contenu reste protégé par PQXDH/MLS hybride de bout en bout ;
+- `aws-lc-rs` ajoute une bibliothèque C/assembleur volumineuse (CMake, compilation croisée Android et
+  iOS), une licence supplémentaire (OpenSSL/ISC) à valider par `cargo deny`, et un second fournisseur
+  cryptographique dans le binaire ;
+- **recommandation : garder `ring`** (dérogation d'une ligne inchangée) jusqu'à ce qu'Arti propose des
+  circuits post-quantiques, puis réévaluer. Décision laissée au propriétaire (règle 10) ; rien n'a été
+  changé.
+
+**Risques restants / points d'attention**
+1. **Rien n'a tourné sur un vrai appareil** : APK testé sous Robolectric uniquement (pas de KVM ici) ;
+   vues iOS, Secure Enclave et caméra jamais compilées (job CI macOS manuel, non lancé : coût).
+   À valider sur appareil avant toute diffusion.
+2. **Notifications** : UnifiedPush (Android) et réveils APNs (iOS) non implémentés, question ouverte
+   (DECISIONS, tâche 21). Sans eux : connexion persistante sur Android, rien en arrière-plan sur iOS.
+3. **Mode connecté en arrière-plan** (Android, désactivé par défaut) : coffre ouvert pendant le
+   verrouillage de l'interface.
+4. **Interface incomplète** : pas d'écran de groupes (cœur et liaison prêts), pas d'export de
+   sauvegarde chiffrée (§5.6), un seul relais par invitation.
+5. **Dépendances Android** : vérifiées par empreinte mais pas encore contrôlées contre une base de
+   vulnérabilités (OSV) : prévu en tâche 25. Captures d'écran non bloquables sur iOS (cache seulement).
+6. **État OpenMLS** : stockage en mémoire qui peut paniquer sur données corrompues (instantané
+   authentifié par le coffre, mais à durcir) ; campagne de fuzzing longue en tâche 25.
+7. **Restent des phases précédentes** : reprise d'une poignée de main interrompue, rotation de la
+   pré-clé signée, déni de service par calcul ; points 2–4 de la revue de phase 4 (groupes, horloge).
