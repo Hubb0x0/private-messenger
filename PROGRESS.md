@@ -386,7 +386,7 @@ Revue (checklist §7) : aucun type secret sérialisable ; aucun message réseau 
 caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
-Statut : en cours — terminée seulement quand le job CI `tor` (réseau Tor réel) est vert
+Statut : terminée (job CI `tor` vert, run 50233583772)
 Plan :
 - `pm-transport` : `Link<C>` implémente `RelayLink` (interface synchrone du cœur) au-dessus d'un runtime
   tokio interne et d'un `Connector`. `TorConnector` (Arti 0.49, client de services onion) : n'accepte que
@@ -427,4 +427,5 @@ requête expirait. Diagnostic par étapes ajouté au test réel (Arti seul : amo
 Résultat boucle (local) : build ✅ (0 warning) tests ✅ (131, 0 ignoré) clippy ✅ (y compris avec
 `--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun nouveau parseur)
 revue ✅ (aucune connexion hors `.onion`, circuit isolé par connexion, aucun journal, aucun secret
-transmis) démo : job CI `tor` (à confirmer).
+transmis) démo ✅ : job CI `tor`, réseau Tor réel — amorçage d'Arti 17,1 s, flux vers le service onion 4,4 s,
+conversation complète (invitation, connexion, messages dans les deux sens) : 2 tests verts en 72 s.
