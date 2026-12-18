@@ -296,6 +296,12 @@ identifiant d'appareil.
   cœur Rust) ; `scripts/ios-build.sh` (macOS + Xcode : xcframework, tests sur simulateur, application).
   Les vues SwiftUI et le code propre à iOS ne sont compilés que par ce second script.
 
+## Builds reproductibles (tâche 23, outils de build, jamais livrés)
+
+- `scripts/reproducible-build.sh` : construit le relais, la bibliothèque Android et l'APK non signé du
+  commit courant et écrit `SHA256SUMS` ; `scripts/verify-build.sh` : reconstruit et compare à un
+  `SHA256SUMS` publié. Détails : `docs/BUILD.md`.
+
 ## Contrôles automatiques (CI)
 
 - Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par
@@ -307,6 +313,8 @@ identifiant d'appareil.
 - Règle semgrep `.semgrep/dynamic-code.yml` (règle D12) : interdit tout chargement de code dynamique
   (Rust : `libloading`, `dlopen`, `Command::new` côté client ; Android : chargeurs de classes, réflexion,
   WebView ; iOS : `dlopen`, `NSClassFromString`, WebKit, JavaScriptCore), avec fixtures de test.
+- Job `reproducible` (tâche 23) : chaque commit construit deux fois depuis deux dossiers
+  différents ; empreintes identiques exigées (relais, `libpm_ffi.so`, APK non signé).
 - Job `android` (tâche 20) : bibliothèque Rust pour arm64-v8a (NDK), liaisons Kotlin, APK de release,
   tests Robolectric et lint ; dépendances Gradle vérifiées par empreinte
   (`android/gradle/verification-metadata.xml`).

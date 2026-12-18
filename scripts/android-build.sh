@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 : "${ANDROID_HOME:?ANDROID_HOME doit pointer vers le SDK Android}"
 NDK_VERSION="${NDK_VERSION:-29.0.14206865}"
 API=28
-NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+NDK="${NDK:-$ANDROID_HOME/ndk/$NDK_VERSION}"
 TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 TARGET=aarch64-linux-android
 
@@ -19,17 +19,19 @@ export AR_aarch64_linux_android="$TC/llvm-ar"
 export RANLIB_aarch64_linux_android="$TC/llvm-ranlib"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/${TARGET}${API}-clang"
 
-cargo build -p pm-ffi --release --target "$TARGET"
+cargo build -p pm-ffi --release --locked --target "$TARGET"
 
 out=android/app/build/rust
 rm -rf "$out"
 mkdir -p "$out/jniLibs/arm64-v8a" "$out/bindings"
-cp "target/$TARGET/release/libpm_ffi.so" "$out/jniLibs/arm64-v8a/"
+cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/libpm_ffi.so" "$out/jniLibs/arm64-v8a/"
 # La bibliothèque de release est dépouillée de ses symboles (profil release) : les métadonnées UniFFI
 # sont lues dans la même bibliothèque compilée pour l'hôte, sans fonctionnalité de test (même interface).
-cargo build -p pm-ffi
-cargo run -q -p pm-ffi-bindgen -- generate --library target/debug/libpm_ffi.so \
+cargo build -p pm-ffi --locked
+cargo run -q -p pm-ffi-bindgen -- generate --library "${CARGO_TARGET_DIR:-target}/debug/libpm_ffi.so" \
     --language kotlin --no-format --config android/uniffi-android.toml --out-dir "$out/bindings"
 
 cd android
-gradle --no-daemon "${@:-assembleRelease}" testDebugUnitTest lintDebug
+# ANDROID_CHECKS="" : APK seul (build reproductible, scripts/reproducible-build.sh).
+# shellcheck disable=SC2086
+gradle --no-daemon "${@:-assembleRelease}" ${ANDROID_CHECKS-testDebugUnitTest lintDebug}

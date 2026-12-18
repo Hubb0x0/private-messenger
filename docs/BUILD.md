@@ -45,8 +45,27 @@ scripts/ios-build.sh                  # macOS + Xcode + XcodeGen : xcframework, 
 
 Le xcframework (`ios/build/`), les liaisons générées et le projet Xcode ne sont jamais versionnés.
 
-## Builds reproductibles
-Prévus en Phase 6 (tâche 23) : script `scripts/` de construction et de vérification d'empreinte.
+## Builds reproductibles (tâche 23)
+
+```sh
+scripts/reproducible-build.sh out relay android   # construit le commit courant, écrit out/SHA256SUMS
+git checkout <tag> && scripts/verify-build.sh SHA256SUMS   # reconstruit et compare à une release
+```
+
+Artefacts couverts : binaire du relais `pm-relay` (Linux x86_64), bibliothèque native Android
+(`libpm_ffi.so`, arm64-v8a) et APK **non signé**. Prérequis : ceux de l'application Android pour
+`android`, et rien d'autre que la chaîne Rust pour `relay`. Le script refuse un arbre de travail
+modifié, compile toujours sous `/tmp/pm-repro` (vidé à chaque fois : l'OpenSSL embarqué par SQLCipher
+grave son dossier de compilation et le chemin du compilateur dans la bibliothèque), réécrit le chemin
+du dépôt (`--remap-path-prefix`), fixe `RUSTFLAGS` et `SOURCE_DATE_EPOCH` (date du commit) ; versions
+figées par `rust-toolchain.toml`, `Cargo.lock`, Gradle, le SDK et `verification-metadata.xml`.
+
+Un APK signé diffère de l'APK non signé par son seul bloc de signature : pour le comparer, retirer la
+signature (`apksigcopier compare` ou équivalent) ; la signature et la publication des empreintes sont
+l'objet de la tâche 24. La CI (job `reproducible`) construit chaque commit deux fois, depuis deux
+dossiers différents, et exige des empreintes identiques. Non couverts : l'image Docker du relais (images
+de base non figées par empreinte) et l'application iOS (Xcode n'est pas reproductible bit à bit ; App
+Store re-signe).
 
 ## Relais en service onion (Docker)
 

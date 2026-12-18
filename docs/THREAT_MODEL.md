@@ -88,6 +88,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   transparence public en ajout seul (toute version ciblée y serait visible ou refusée par le client).
 - **Risques résiduels** : magasins d'applications qui re-signent les binaires ; utilisateurs qui n'activent
   pas la vérification.
+- **État (tâche 23)** : relais, bibliothèque Android et APK non signé reproductibles bit à bit (vérifié
+  en CI à chaque commit depuis deux dossiers différents ; `scripts/verify-build.sh`). Non couverts :
+  image Docker du relais, application iOS. Une reproduction par la même chaîne d'outils (rustc, NDK,
+  Gradle téléchargés) ne protège pas contre une chaîne d'outils compromise en amont.
 
 ### A6 — Homme du milieu lors de l'ajout d'un contact
 - **Capacités** : intercepte ou remplace une invitation (lien relayé par un canal non sûr).

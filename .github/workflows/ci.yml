@@ -95,8 +95,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      # Pas de setup-gradle ici : son cache (propriétaire) ajoute au classpath des artefacts absents de
-      # android/gradle/verification-metadata.xml. Distribution officielle vérifiée par SHA-256.
+      # Pas de setup-gradle : son cache repose sur un fournisseur propriétaire. Distribution officielle
+      # de Gradle vérifiée par empreinte SHA-256 figée.
       - name: Gradle 8.14.3 (empreinte SHA-256 figée)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
@@ -110,6 +110,52 @@ jobs:
               "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
       - name: APK, tests et lint
         run: scripts/android-build.sh
+
+  # Tâche 23 : builds reproductibles. Le même commit est construit deux fois, depuis deux dossiers
+  # différents, et les empreintes du relais, de la bibliothèque Android et de l'APK doivent être égales.
+  reproducible:
+    name: Builds reproductibles (relais, APK)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: a
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: b/un/chemin/plus/long
+      - name: Libérer de l'espace disque (le SDK Android préinstallé est conservé)
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - name: Toolchain (version figée par rust-toolchain.toml) et cible Android
+        run: (cd a && rustup toolchain install) && rustup target add aarch64-linux-android
+      - name: protoc (requis par le build de libsignal)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Pas de setup-gradle : son cache repose sur un fournisseur propriétaire. Distribution officielle
+      # de Gradle vérifiée par empreinte SHA-256 figée.
+      - name: Gradle 8.14.3 (empreinte SHA-256 figée)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          echo "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.14.3/bin" >> "$GITHUB_PATH"
+      - name: SDK Android (versions figées)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
+      - name: Premier build (dossier a)
+        working-directory: a
+        run: scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android
+      - name: Second build (autre dossier)
+        working-directory: b/un/chemin/plus/long
+        run: scripts/reproducible-build.sh "$RUNNER_TEMP/out-b" relay android
+      - name: Empreintes identiques
+        run: diff "$RUNNER_TEMP/out-a/SHA256SUMS" "$RUNNER_TEMP/out-b/SHA256SUMS" && cat "$RUNNER_TEMP/out-a/SHA256SUMS"
 
   deps:
     name: cargo audit + cargo deny

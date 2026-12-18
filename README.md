@@ -26,9 +26,10 @@ Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MOD
   sécurité, et tout changement de clé d'un contact bloque l'envoi jusqu'à votre validation explicite.
 - **Identification par un compte** : ni numéro de téléphone, ni e-mail, ni identifiant global.
 - **Relier vos conversations entre elles** (côté relais) : une file différente par contact et par sens,
-  éventuellement sur des relais différents ; trafic client via Tor (en cours d'intégration).
+  éventuellement sur des relais différents ; tout le trafic client passe par Tor.
 - **Éditeur de l'application** : aucune clé maîtresse ni destinataire caché, relais interchangeables et
-  auto-hébergeables, aucun code téléchargé à l'exécution (builds reproductibles prévus).
+  auto-hébergeables, aucun code téléchargé à l'exécution ; relais et APK reconstruits à l'identique par n'importe qui
+  (`scripts/verify-build.sh`, builds reproductibles vérifiés en CI).
 
 ## Contre quoi elle ne protège pas
 

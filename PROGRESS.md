@@ -751,3 +751,21 @@ vues, Secure Enclave et caméra non compilées faute de macOS ; job CI `ios` man
 Revue (checklist §7) : aucune crypto maison (CryptoKit/Security pour le secret d'appareil, ECIES du
 système) ; aucun réseau ni journal en Swift ; aucun identifiant d'appareil ; erreurs sans détail ;
 coffre exclu des sauvegardes ; limites documentées (THREAT_MODEL).
+
+## Tâche 23 — Builds reproductibles + script de vérification
+Statut : terminée (relais et APK non signé ; image Docker et iOS hors portée, documentés)
+Plan : script de build depuis un commit propre avec chemins et environnement fixés, empreintes
+`SHA256SUMS`, script de vérification d'une release, job CI qui construit deux fois depuis deux dossiers.
+Fichiers touchés : `scripts/{reproducible-build,verify-build,android-build}.sh`,
+`.github/workflows/ci.yml`, `README.md`, docs.
+Risques sécurité : fausse impression de reproductibilité (comparer un build avec lui-même) ;
+chemins locaux gravés dans les binaires ; chaîne d'outils compromise (hors portée, documenté).
+Tests : relais construit depuis deux clones aux chemins différents → SHA-256 identiques ;
+`verify-build.sh` accepte ; APK et `.so` : premier essai **différent** (chemins d'OpenSSL), corrigé
+par le dossier fixe, puis identiques (`d16552a2…` / `e322a6e1…`) depuis deux dossiers ; empreinte du
+relais inchangée avec un autre `CARGO_HOME` ; job CI `reproducible`.
+Résultat boucle : build ✅ tests ✅ (aucun code Rust modifié) clippy ✅ fmt ✅ audit ✅ deny ✅ (aucune
+dépendance) semgrep ✅ fuzz n.a. revue ✅ démo ✅ (empreintes identiques ci-dessus).
+Revue (checklist §7) : aucun secret ni donnée utilisateur dans les chaînes gravées ; aucun réseau
+ajouté aux applications ; le script refuse un arbre modifié ; les deux builds de la CI partent de deux
+extractions distinctes.
