@@ -275,3 +275,21 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   de la règle 1 et chaîne de compilation plus lourde (Android/iOS) ; (b) `ring` (règle 1) avec
   `#[allow(deprecated)]` justifié — désactive localement un lint (règle 6) ; (c) TLS natif (OpenSSL
   embarqué / Security.framework). Recommandation : (b), décision demandée au propriétaire (règle 10).
+- **Décision (propriétaire, 2026-12-18) : option (b).** Fournisseur `ring` pour rustls, avec
+  `#[allow(deprecated)]` **uniquement sur la ligne** qui l'installe (pas sur le module ni le crate), commentée
+  avec un renvoi ici. Justification : le lien TLS vers le garde Tor n'apporte qu'un gain post-quantique
+  marginal — les circuits Tor ne sont pas post-quantiques, et les messages le sont déjà via libsignal (PQXDH).
+  `ring` reste dans la liste de la règle 1. **À réexaminer en Phase 5** : passer à `aws-lc-rs` au moment des
+  builds Android/iOS, ou plus tôt si rustls retire le fournisseur `ring`.
+- **Condition de fin de la tâche 11** (propriétaire) : un test d'intégration démarre vraiment Arti et passe
+  par le réseau Tor (amorçage, puis connexion à un service `.onion` de test) en CI GitHub Actions.
+
+## 2026-12-18 — Règles anti-compromission (CLAUDE.md §1 bis)
+Demandées par le propriétaire après analyse de Sky ECC, EncroChat et ANOM : aucun n'a été cassé par la
+cryptographie, tous sont tombés par l'infrastructure, les mises à jour ou l'éditeur. Les règles A1–F19 sont
+ajoutées à CLAUDE.md, ainsi que cinq points de la checklist de revue et la tâche 10 bis (« test relais
+hostile »). Chaque règle doit être appliquée par le code **et** vérifiée par un test. Les règles qui portent
+sur des phases futures (D13–D14 : distribution et signature ; F17 : correctif de l'OS ; C10 : MLS) seront
+testées dans la phase concernée ; leur état est suivi dans `docs/AUDIT.md`.
+Ordre de travail : (1) ces décisions ; (2) audit du code des phases 1–2 contre A, B, C, E, avec un test par
+correction ; (3) tâche 10 bis ; (4) reprise de la tâche 11.

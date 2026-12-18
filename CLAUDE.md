@@ -30,6 +30,55 @@ Tu travailles **par petites tâches**, et tu ne passes jamais à la tâche suiva
 
 ---
 
+## 1 bis. Règles anti-compromission
+
+Leçons de Sky ECC, EncroChat et ANOM : aucun n'a été cassé par la cryptographie, tous sont tombés par
+l'infrastructure, les mises à jour ou l'éditeur. **Chaque règle est appliquée par le code ET vérifiée par
+un test** (ou, pour les règles qui concernent des phases futures, par le test prévu dans cette phase).
+
+**A. Le serveur ne peut jamais faire sortir une clé**
+1. Les types secrets (clés privées, clés de chaîne, graines, phrase de passe) n'implémentent ni
+   `Serialize`, ni `Debug`, ni `Display` ; ils implémentent `Zeroize` + `ZeroizeOnDrop` et vivent dans un
+   module `secrets` qui n'expose jamais leurs octets.
+2. Seules des clés publiques sortent de l'appareil, via un type dédié `PublicKeyBundle`.
+3. Le client n'accepte qu'une liste fermée de types de messages (enum exhaustif, version stricte). Type
+   inconnu, champ en trop ou mauvaise version = rejeté sans réponse.
+4. Aucun message réseau ne déclenche autre chose que « stocker un blob chiffré ». Pas de commande à
+   distance, pas de push de contrôle, pas d'export ou d'effacement à distance.
+
+**B. Voler une clé aujourd'hui ne doit pas relire le passé**
+5. Double Ratchet (libsignal) en 1-à-1, MLS en groupe. Jamais de clé statique qui chiffre directement les
+   messages.
+6. Les clés de chaîne, prekeys consommées et clés de messages déjà déchiffrés sont effacées immédiatement
+   (mémoire et base), avec un test qui vérifie leur absence.
+7. Pré-clés signées renouvelées régulièrement, anciennes supprimées.
+8. Hypothèse : tout le trafic chiffré est enregistré par un adversaire. D'où la couche post-quantique.
+
+**C. Pas d'homme du milieu invisible**
+9. Un changement de clé d'un contact bloque l'envoi jusqu'à validation explicite par l'utilisateur.
+10. Groupes uniquement via MLS : jamais de clé de groupe distribuée par un « propriétaire » via le serveur.
+11. Les invitations contiennent l'empreinte de la clé d'identité ; session refusée si elle ne correspond pas.
+
+**D. Pas de code poussé par le serveur**
+12. Aucun chargement de code dynamique (DexClassLoader, plugins, scripts ou WebView distants). Règle
+    semgrep dédiée en CI.
+13. Pas de canal de mise à jour propre à l'app : uniquement F-Droid, Accrescent, stores ou releases
+    GitHub, avec builds reproductibles.
+14. Clés de signature des releases hors ligne ; hash de chaque release publié dans un journal de
+    transparence.
+
+**E. L'éditeur n'est pas un point de confiance**
+15. Aucune clé maîtresse, aucun destinataire caché. Test : chaque message n'est chiffré que pour les clés
+    des vrais destinataires.
+16. Relais interchangeables et auto-hébergeables, aucun serveur officiel obligatoire.
+
+**F. Terminal et métadonnées**
+17. Avertir si le correctif de sécurité de l'OS est trop ancien ; recommander GrapheneOS dans la doc.
+18. Aucun identifiant d'appareil (IMEI, ID publicitaire, modèle) envoyé au relais.
+19. Le README dit précisément contre quoi l'app protège et contre quoi non. Jamais « inviolable ».
+
+---
+
 ## 2. Modèle de menace (à maintenir dans `docs/THREAT_MODEL.md`)
 
 Adversaires couverts :
@@ -39,6 +88,10 @@ Adversaires couverts :
 - Contact qui devient inactif (clés laissées à l'abandon).
 - Mise à jour piégée envoyée à quelques utilisateurs ciblés.
 - Attaque de l'homme du milieu lors de l'ajout d'un contact.
+- Relais qui forge des messages pour extraire des clés.
+- Adversaire qui enregistre tout le trafic et vole une clé plus tard.
+- Canal de distribution qui pousse du code.
+- Éditeur malveillant (ou contraint).
 
 Hors périmètre (à documenter honnêtement) :
 - Téléphone déjà infecté par un logiciel espion.
@@ -185,6 +238,11 @@ Pour **chaque tâche**, exécute ces étapes dans l'ordre. Une tâche n'est term
 - [ ] Aucune nouvelle connexion réseau hors de Tor.
 - [ ] Aucune nouvelle métadonnée exposée (taille, horaire, fréquence) sans justification dans `THREAT_MODEL.md`.
 - [ ] Le comportement est conforme à `docs/PROTOCOL.md`.
+- [ ] Aucun type secret sérialisable (ni `Serialize`, ni `Debug`, ni `Display`).
+- [ ] Aucun message réseau ne déclenche d'action (au-delà du stockage et des étapes de protocole prévues).
+- [ ] Clés usagées effacées (pré-clés consommées, clés de message, anciennes pré-clés signées).
+- [ ] Aucun code dynamique.
+- [ ] Aucun destinataire caché.
 
 ---
 
@@ -207,6 +265,9 @@ Chaque phase se termine par une **revue de phase** : tous les tests verts, `docs
 8. Modèle de files par contact, invitations QR / lien à usage unique.
 9. Anti-spam anonyme (preuve de travail ou jetons).
 10. Test e2e : 2 clients + 1 relais en local.
+10 bis. Test relais hostile : un relais simulé forge des messages, rejoue, demande des clés et remplace une
+   clé de contact. On vérifie qu'aucun secret ne sort, que l'envoi est bloqué au changement de clé, et que
+   les anciens messages restent illisibles après le vol simulé d'une clé actuelle.
 
 **Phase 3 — Transport anonyme**
 11. Intégration Arti : tout le trafic client passe par Tor.

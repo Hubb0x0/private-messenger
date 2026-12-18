@@ -85,6 +85,41 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   que par la vérification du numéro de sécurité (l'invitation étant à usage unique, le vrai contact verra
   toutefois un échec).
 
+### A7 — Relais qui forge des messages pour extraire des clés
+- **Capacités** : dépose des blobs forgés, rejoue d'anciens blobs, imite des messages de contrôle
+  (« envoie ta clé », « efface », « exporte »), remplace la clé d'identité d'un contact.
+- **Protections** (règles A1–A4, C9, C11) : aucun message réseau ne déclenche autre chose que le stockage
+  et les étapes prévues de la poignée de main ; liste fermée de types, version stricte, rejet silencieux ;
+  types secrets sans `Debug`/`Serialize`, jamais exposés hors du module `secrets` ; seules des clés
+  publiques quittent l'appareil (`PublicKeyBundle`) ; changement de clé = envoi bloqué jusqu'à validation ;
+  empreinte de la clé d'identité dans l'invitation. Vérifié par le test « relais hostile » (tâche 10 bis).
+- **Risques résiduels** : déni de service (le relais peut toujours jeter les blobs).
+
+### A8 — Adversaire qui enregistre tout le trafic et vole une clé plus tard
+- **Capacités** : archive tous les blobs chiffrés (« récolter maintenant, déchiffrer plus tard »), puis
+  obtient l'état courant de l'appareil (saisie, vol) ou dispose plus tard d'un ordinateur quantique.
+- **Protections** (règles B5–B8) : Double Ratchet (confidentialité persistante), effacement immédiat des
+  clés de message, prekeys consommées et anciennes pré-clés signées ; PQXDH (ML-KEM) contre le déchiffrement
+  quantique de l'échange initial ; chiffrement de file par une clé jetée avec le contact.
+- **Risques résiduels** : messages conservés en clair dans l'historique local de l'appareil saisi ; les
+  circuits Tor ne sont pas post-quantiques (seul le contenu l'est).
+
+### A9 — Canal de distribution qui pousse du code
+- **Capacités** : le relais, un serveur de mise à jour ou une page distante tente de faire exécuter du code
+  par l'application.
+- **Protections** (règles D12–D14) : aucun chargement de code dynamique (règle semgrep en CI) ; pas de
+  canal de mise à jour propre à l'app ; distribution uniquement par F-Droid, Accrescent, stores ou releases
+  GitHub, builds reproductibles, clés de signature hors ligne, journal de transparence.
+- **Risques résiduels** : compromission du magasin lui-même (voir A5).
+
+### A10 — Éditeur malveillant ou contraint
+- **Capacités** : l'éditeur ajoute une clé maîtresse, un destinataire caché, un relais obligatoire, ou
+  publie une version piégée.
+- **Protections** (règles E15–E16, D13–D14) : code ouvert ; aucune clé maîtresse (testé : chaque message
+  n'est envoyé qu'à la file du vrai destinataire, chiffré pour sa seule session) ; relais interchangeables
+  et auto-hébergeables, aucun serveur officiel ; builds reproductibles et journal de transparence.
+- **Risques résiduels** : utilisateurs qui ne vérifient pas les builds ; audit externe encore à faire.
+
 ## 4. Hors périmètre (documenté honnêtement)
 
 - **Appareil déjà infecté** par un logiciel espion (lecture de l'écran, du clavier ou de la mémoire).
