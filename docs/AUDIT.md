@@ -389,5 +389,5 @@ de dépendances de l'APK, test Robolectric `the_app_runs_without_any_google_serv
    propre à l'API 37 n'est vérifié que par lint et le build ; à valider sur un vrai téléphone.
 2. **Toujours rien sur appareil réel** (keystore matériel, caméra, Tor, UnifiedPush).
 3. **AGP 9** : saut de version majeure de la chaîne d'outils ; dépendances revérifiées par empreinte
-   (`verification-metadata.xml` régénéré, 451 composants) et contre OSV (aucune vulnérabilité livrée).
+   (`verification-metadata.xml` régénéré, 455 composants) et contre OSV (aucune vulnérabilité livrée).
 
