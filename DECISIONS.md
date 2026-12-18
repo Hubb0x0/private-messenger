@@ -653,3 +653,7 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   le quota n'est pas consultable d'ici. Le job `ios` ne tourne que sur `workflow_dispatch` ; les tests
   Swift sur Linux tournent à chaque push (job `bindings`).
 - **Notifications aveugles : non implémentées**, même question ouverte que UnifiedPush (tâche 21).
+- **CI Android (correctif)** : le job `android` échouait à la vérification des dépendances Gradle,
+  car `setup-gradle` ajoute au classpath du build des artefacts de son cache (fournisseur propriétaire)
+  absents de `verification-metadata.xml`. Plutôt que d'élargir la liste de confiance, le job installe la
+  distribution officielle de Gradle vérifiée par empreinte SHA-256 figée, sans `setup-gradle`.
