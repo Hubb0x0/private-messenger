@@ -55,6 +55,7 @@ Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MOD
 - `docs/SECURITY.md` — signaler une vulnérabilité.
 - `docs/BUILD.md` — construction et vérifications.
 - `docs/AUDIT.md` — risques restants, état des protections.
+- `docs/EXTERNAL_AUDIT.md` — préparation de l'audit externe : zones critiques, questions ouvertes.
 - `CLAUDE.md` — spécification complète et plan de travail ; `PROGRESS.md`, `DECISIONS.md` — suivi.
 
 > **Un audit de sécurité externe par des spécialistes est obligatoire avant toute diffusion publique.**

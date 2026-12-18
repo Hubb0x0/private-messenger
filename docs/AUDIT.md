@@ -301,3 +301,65 @@ cœur, FFI, bout en bout TCP, Android, Swift) ; fuzz `wake_state`, `blocks`, `ap
    information, mais écart à la lettre de « réveil vide » (voir DECISIONS).
 7. **Non exécuté sur appareil réel** ni contre un vrai distributeur UnifiedPush ou APNs.
 
+
+## Audit final — tâche 25 (2026-12-18)
+
+**Campagne de fuzzing longue** (libFuzzer, 900 s par cible, `-rss_limit_mb=3072`) : **16 cibles, aucun
+plantage** (code de sortie 0 pour chacune).
+
+| Cible | Exécutions | Cible | Exécutions |
+|---|---|---|---|
+| core/app_message (types 1–14) | 13 194 487 | core/public_bundle | 111 864 325 |
+| core/handshake | 14 608 720 | core/media | 68 538 138 |
+| core/group_frames | 26 248 260 | core/queue_blob | 1 960 452 |
+| core/invitation | 87 410 314 | core/scanned_fingerprint | 2 911 122 |
+| core/session_wire | 1 112 934 | core/snapshot (v2) | 60 038 090 |
+| core/vault_params | 360 071 357 | core/mls_storage | 465 397 |
+| relay/blocks (avec réveils) | 5 036 600 | relay/relay_state | 97 493 |
+| wake/wake_state | 122 777 | release/release_log | 5 845 452 |
+
+Les cibles touchées après la première campagne (réveils, magasin OpenMLS, version d'instantané 2) ont
+été relancées ; les chiffres ci-dessus sont ceux de la dernière exécution. Première campagne de
+`app_message` et `snapshot` (avant les réveils) : 11 350 119 et 57 015 269 exécutions.
+
+**Revue complète** (checklist CLAUDE.md §7, sur tout le dépôt) :
+- aucune primitive cryptographique implémentée ; seules libsignal, OpenMLS, RustCrypto (XChaCha20-
+  Poly1305, Argon2id, HKDF, P-256), `ring` (via rustls), `ece`/OpenSSL (RFC 8291) et SQLCipher ;
+- aucun `unwrap`/`expect`/`panic`/indexation directe hors tests (lints `deny` sur tout le workspace) ;
+  seules exceptions `allow` : la ligne du fournisseur `ring` (dérogation documentée), un
+  `unreachable_patterns` de la liaison FFI et le module de test de `pm-release` ;
+- aucune journalisation dans le code Rust, Kotlin ou Swift ; aucun réseau côté Kotlin/Swift (semgrep) ;
+- toutes les entrées réseau bornées et décodées strictement (fuzzées ci-dessus) ;
+- types secrets non sérialisables, effacés (`zeroize`), vérifiés à la compilation (A1) ;
+- dépendances : `cargo audit` et `cargo deny` verts (exceptions justifiées dans `deny.toml` et
+  DECISIONS) ; Android contre OSV (une vulnérabilité livrée trouvée et corrigée, Guava) ; copie corrigée
+  de `sysinfo` vérifiée contre le crate officiel ;
+- 257 tests Rust, 25 Android, 12 Swift (Linux), 0 ignoré ; Tor réel, builds reproductibles et
+  journal de transparence vérifiés en CI.
+
+**Corrections apportées pendant la tâche 25** : magasin OpenMLS qui paniquait sur un état corrompu et
+gardait les clés après destruction (remplacé, bogue amont de `clear_proposal_queue` corrigé) ;
+dépendance Android vulnérable (Guava) ; compilation iOS (`sysinfo` + version minimale iOS pour le code
+C) ; garde contre la réinscription inutile d'un même jeton de push.
+
+**Risques restants consolidés** (détails dans les revues de phase ci-dessus)
+1. **Aucun audit externe** : obligatoire avant diffusion ; préparation dans `docs/EXTERNAL_AUDIT.md`.
+2. **Rien n'a tourné sur un vrai appareil** ; l'app iOS complète (vues, Secure Enclave, APNs) n'a pas
+   encore été compilée avec succès en CI : correctifs poussés, dernière exécution bloquée par la
+   facturation GitHub Actions (job macOS manuel).
+3. **Métadonnées** : corrélation dépôt/relève sur un relais commun quand le bruit est désactivé (défaut) ;
+   volume par file ; usage de Tor visible (pas de ponts) ; réveils (désactivés par défaut) corrélables
+   par un adversaire qui voit relais et service de push.
+4. **Groupes** : pas d'interface dans les applications ; pas de mise à jour périodique des feuilles ;
+   administrateur unique ; aucun réveil de groupe ; suite post-quantique issue d'un brouillon IETF.
+5. **Appareil** : coffre ouvert en mode connecté en arrière-plan (Android, option) et dans l'app iOS
+   suspendue ; captures d'écran non bloquables sur iOS ; protection de fichiers iOS « complète »
+   (réveils inopérants téléphone verrouillé, décision du propriétaire).
+6. **Protocole** : pas de reprise d'une poignée de main interrompue ; preuve de travail fixe (déni de
+   service par calcul) ; éphémère et expiration dépendants de l'horloge locale et de l'honnêteté du
+   contact.
+7. **Chaîne d'approvisionnement** : ~680 crates ; libsignal en dépendance git ; exceptions d'advisories
+   à revoir à chaque mise à jour ; correctif `sysinfo` à retirer dès qu'arti le permet ; TLS vers le
+   garde Tor non post-quantique (`ring`).
+8. **Distribution** : clé de release à générer hors ligne par le propriétaire, aucune release publiée ;
+   image Docker et build iOS non reproductibles ; export de sauvegarde chiffrée non implémenté.

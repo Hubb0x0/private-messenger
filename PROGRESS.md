@@ -620,7 +620,7 @@ feuilles (THREAT_MODEL).
 - [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 - [x] Tâche 20 — App Android (Compose)
 - [x] Tâche 21 — Notifications Android (connexion persistante ; UnifiedPush en attente de décision)
-- [x] Tâche 22 — App iOS (vues non compilées ici, CI macOS manuelle ; notifications aveugles en attente de décision)
+- [ ] Tâche 22 — App iOS : **bloquée** — compilation macOS pas encore réussie (correctifs poussés ; job CI refusé par la facturation GitHub Actions) ; notifications : réveils APNs (tâche 21/22 bis)
 
 ## Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 Statut : terminée
@@ -731,8 +731,12 @@ aucun journal ; phrase de passe effacée (Kotlin et Rust) ; aucun identifiant d'
 mode connecté documenté (THREAT_MODEL) et désactivé par défaut.
 
 ## Tâche 22 — App iOS (SwiftUI) + notifications aveugles
-Statut : terminée pour l'application (modèle testé ; vues non compilées ici) ; notifications aveugles
-en attente de la décision UnifiedPush/APNs (règle 10, voir DECISIONS tâche 21)
+Statut : bloquée — terminée seulement après une compilation réussie du job CI macOS (décision du
+propriétaire). Tentative 1 : `sysinfo` incompatible iOS (corrigé, DECISIONS « sysinfo iOS ») ;
+tentative 2 : version minimale iOS différente entre Rust et le code C (`___chkstk_darwin`, corrigé dans
+`scripts/ios-build.sh`) ; tentative 3 : **non exécutée**, GitHub refuse de démarrer les jobs (« recent
+account payments have failed or your spending limit needs to be increased »). Notifications : réveils
+APNs livrés (tâche 21/22 bis).
 Plan : paquet Swift `ios/` (PmFFI, PMKit, tests), modèle identique à Android, Secure Enclave, cache
 d'écran, clavier, exclusion de sauvegarde, scripts de build Linux et macOS, CI.
 Fichiers touchés : `ios/**`, `scripts/{swift-install,swift-test,ios-build}.sh`, `ffi/src/lib.rs`,
@@ -756,8 +760,8 @@ coffre exclu des sauvegardes ; limites documentées (THREAT_MODEL).
 
 - [x] Tâche 23 — Builds reproductibles + script de vérification (relais, APK non signé)
 - [x] Tâche 24 — Mises à jour signées + journal de transparence (clé de release à générer hors ligne par le propriétaire)
-- [ ] Tâche 25 — Campagne de fuzzing longue, revue complète, `docs/AUDIT.md` final
-- [ ] Tâche 26 — Préparation d'un audit externe
+- [x] Tâche 25 — Campagne de fuzzing longue, revue complète, `docs/AUDIT.md` final
+- [x] Tâche 26 — Préparation d'un audit externe (`docs/EXTERNAL_AUDIT.md`)
 
 ## Tâche 23 — Builds reproductibles + script de vérification
 Statut : terminée (relais et APK non signé ; image Docker et iOS hors portée, documentés)
@@ -803,7 +807,7 @@ externes ; graine effacée (`Zeroizing`, `ZeroizeOnDrop`) ; clé secrète jamais
 outil jamais livré dans les applications (D13).
 
 ## Tâche 25 — Campagne de fuzzing longue, revue complète, `docs/AUDIT.md` final
-Statut : en cours
+Statut : terminée
 
 ### 25 a — Magasin d'état OpenMLS (erreur au lieu de plantage, effacement à la destruction)
 Plan : remplacer `openmls_memory_storage::MemoryStorage` (qui panique sur une donnée corrompue ou un
@@ -843,7 +847,7 @@ Contre-épreuve : l'ancien arbre fait échouer le script. Build Android complet 
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅.
 
 ## Tâche 21/22 bis — Réveils groupés (notifications, option c)
-Statut : terminée (job iOS macOS à lancer : tâche 22)
+Statut : terminée (partie iOS compilée uniquement par le job macOS : voir tâche 22, bloquée)
 Décision du propriétaire (règle 10) : option (c), une seule file de réveil par appareil, **désactivée
 par défaut** ; par défaut Android garde la connexion persistante et iOS n'a pas de notification
 application fermée.
@@ -904,3 +908,33 @@ Notes :
 - Limites ouvertes (AUDIT) : messages de groupe sans réveil ; iOS : réveil sans effet téléphone
   verrouillé tant que la protection de données « complète » est gardée (décision du propriétaire).
 
+
+### 25 c — Campagne longue, revue complète, AUDIT final
+Plan : 900 s par cible de fuzzing (toutes, puis relance des cibles modifiées par les réveils et le
+magasin OpenMLS) ; revue de tout le dépôt contre la checklist §7 ; `docs/AUDIT.md` : état des
+protections à jour, résultats, risques restants consolidés.
+Résultat boucle : build ✅ (0 warning) tests ✅ (257 Rust, 25 Android, 12 Swift, 0 ignoré) clippy ✅
+fmt ✅ audit ✅ deny ✅ semgrep ✅ (0 alerte, 150 fichiers) fuzz ✅ (16 cibles × 900 s, 0 plantage)
+revue ✅ démo ✅ (CI : Tor réel, builds reproductibles, journal).
+Notes :
+- Fuzz (exécutions) : app_message 13 194 487, handshake 14 608 720, group_frames 26 248 260,
+  invitation 87 410 314, public_bundle 111 864 325, media 68 538 138, queue_blob 1 960 452,
+  scanned_fingerprint 2 911 122, session_wire 1 112 934, snapshot 60 038 090, vault_params
+  360 071 357, mls_storage 465 397, blocks 5 036 600, relay_state 97 493, wake_state 122 777,
+  release_log 5 845 452.
+- Revue : aucune primitive maison ; aucun `unwrap`/`panic` hors tests ; trois `allow` justifiés ;
+  aucune journalisation ; aucun réseau côté Kotlin/Swift ; entrées réseau bornées ; secrets non
+  sérialisables et effacés.
+- Job « Liaisons UniFFI » : disque du runner saturé (artefacts de débogage) → `line-tables-only`
+  comme le job Android (aucun test retiré).
+
+## Tâche 26 — Préparation d'un audit externe
+Statut : terminée
+Plan : document destiné aux auditeurs : périmètre, mise en route, zones critiques par priorité avec
+fichiers et points à vérifier, questions ouvertes, limites déjà connues, attentes du rapport.
+Fichiers touchés : `docs/EXTERNAL_AUDIT.md` (nouveau), `docs/AUDIT.md`, `README.md`.
+Résultat boucle : documentation seule (aucun code) ; build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅
+fuzz n.a. revue ✅ démo n.a.
+Notes : 11 zones critiques (libsignal, machine d'état, chiffrement de file, MLS, coffre, relais, Tor,
+réveils, applications, release, chaîne d'approvisionnement) ; 12 questions ouvertes, dont la protection
+de fichiers iOS et l'activation par défaut du bruit de trafic.
