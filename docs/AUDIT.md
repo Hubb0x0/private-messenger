@@ -201,3 +201,32 @@ avec un test de régression sur un flux tamponné.
    `DECISIONS.md` / `deny.toml`, à revoir à chaque mise à jour.
 7. **Restent de la phase 2** : persistance des sessions et contacts (points 2, 3, 7), reprise d'une
    poignée de main interrompue (point 4), déni de service par calcul (point 5).
+
+## Revue de phase 4 — Fonctionnalités de messagerie (2026-12-18)
+
+**Livré** : pièces jointes chiffrées en blocs indiscernables des messages, nettoyage des métadonnées
+JPEG/PNG par liste blanche (tâche 15) ; messages éphémères par conversation, échéance portée par le
+message et effacement du coffre sur les deux appareils (tâche 16) ; expiration des contacts inactifs
+(avertissement puis destruction des clés et des files) et classe d'inactivité des files sur le relais
+(tâche 17) ; groupes OpenMLS en suite hybride ML-KEM-768 + X25519, consentement par key package,
+boîtes de groupe par membre, administrateur unique (tâche 18). 181 tests, 0 ignoré ; cibles de fuzzing
+`group_frames` ajoutée, `app_message` relancée.
+
+**Contrôles effectués** : CI verte à chaque tâche (un échec intermittent du job Tor réel en tâche 16 :
+relais injoignable après 968 s ; relance verte sans changement de code, même code vert en tâche 17) ;
+tests adverses : commit de groupe forgé par un membre ignoré, ancien membre complice du relais incapable
+de lire la nouvelle époque, destinataires d'un message de groupe = feuilles de l'arbre MLS.
+
+**Risques restants / points d'attention**
+1. **Persistance** : l'état du `Messenger` (sessions, contacts, groupes MLS, réglages) est toujours en
+   mémoire ; l'état OpenMLS (`MemoryStorage`) n'est pas effacé par `zeroize`. Priorité de la Phase 5.
+2. **Groupes** : pas de mises à jour périodiques des feuilles (la récupération après compromission passe
+   par un commit de l'administrateur) ; administrateur unique non transférable ; départ non notifié ; un
+   ancien membre garde les cartes et peut remplir les boîtes de blobs rejetés jusqu'à leur rotation ;
+   plusieurs boîtes d'un même groupe sur un relais trahissent leur lien par la simultanéité des dépôts.
+3. **Dépendances MLS** : suite post-quantique issue d'un brouillon IETF (versions figées) ; exceptions
+   RUSTSEC-2026-0330/0331/0620 justifiées dans `DECISIONS.md`, à revoir à chaque mise à jour d'openmls.
+4. **Éphémère et expiration** reposent sur l'horloge locale et sur l'honnêteté du client du contact
+   (`THREAT_MODEL.md`) ; mémoire flash : anciennes pages chiffrées possibles.
+5. **Restent des phases précédentes** : reprise d'une poignée de main interrompue, rotation de la pré-clé
+   signée, déni de service par calcul, TLS non post-quantique vers le garde Tor (aws-lc-rs, Phase 5).
