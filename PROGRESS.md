@@ -486,6 +486,8 @@ Scénario : invitation par lien texte, acceptation, poignée de main sur deux re
 réutilisable (refus du relais, pas panne réseau), numéros de sécurité identiques et vérification par QR,
 texte / réponse / modification / accusé / suppression / texte long, rafale mêlée de bruit (seuls les vrais
 messages arrivent, dans l'ordre), suppression de contact (écriture refusée ensuite).
+Échec CI n° 1 : le coffre était créé dans un sous-dossier inexistant (`Store::create` attend un dossier
+existant) ; corrigé, et la mise en place du test vérifiée en local jusqu'à l'étape réseau.
 Résultat boucle (local) : build ✅ (0 warning) tests ✅ (138, 0 ignoré) clippy ✅ (y compris
 `--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo : job CI `tor`.
 Revue (checklist §7) : aucun code de production modifié ; aucun secret affiché (seules des durées) ;

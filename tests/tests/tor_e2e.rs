@@ -69,7 +69,7 @@ struct Client {
 fn client(device: u8) -> Client {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::create(
-        &dir.path().join("coffre"),
+        dir.path(),
         &Passphrase::new(b"phrase de passe").unwrap(),
         &DeviceSecret::from_bytes(&mut [device; 32]),
         KdfParams::new(256, 1, 1).unwrap(),
