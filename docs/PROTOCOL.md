@@ -418,10 +418,10 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
   de plus pour un réglage rare) ; elles suivent de toute façon la limite du relais.
 | Blobs non récupérés | relais | 14 jours max |
 
-## 11. Notifications et réveils groupés (tâches 21, 22, 21/22 bis : `pm-wake`, `pm_core::wake`)
+## 11. Notifications et réveils groupés (tâches 21, 21/22 bis : `pm-wake`, `pm_core::wake`)
 
-Par défaut : Android relève par une connexion persistante via Tor (tâche 21, réglage) ; iOS ne relève
-qu'au premier plan. Les **réveils groupés** sont une option, **désactivée par défaut**.
+Application Android uniquement. Par défaut, elle relève par une connexion persistante via Tor (tâche 21,
+réglage). Les **réveils groupés** (UnifiedPush) sont une option, **désactivée par défaut**.
 
 ### 11.1 Relais de réveil
 
@@ -442,8 +442,8 @@ Cible : `type(1) ‖ longueur(u16) ‖ octets`, décodage strict :
 - type 1, **UnifiedPush** : `p256dh`(65, point P-256 non compressé, `0x04 ‖ x ‖ y`, validé sur la courbe
   par le relais) ‖ `auth`(16) ‖ URL `https://` du point de terminaison (ASCII imprimable sans espace,
   ≤ 1000 octets) ;
-- type 2, **APNs** (3 : environnement de développement d'Apple) : jeton d'appareil, 16 à 128 octets ;
-  refusé si le relais n'a pas de clé APNs.
+- tout autre type est refusé (les types 2 et 3, APNs, ont été retirés avec l'abandon d'iOS ; ils ne
+  doivent pas être réutilisés).
 
 Ordonnancement (`WakeState::due`) : à un `WAKE`, si aucun push n'est prévu, un push est prévu après un
 délai uniforme dans [`min_delay_secs`, `max_delay_secs`] (défaut 5–60 s, plafond 900 s) ; sinon rien
@@ -452,20 +452,16 @@ même délai que les vrais. Plafond de `max_pushes_per_hour` (défaut 12, factic
 glissante d'une heure ; au-delà, un seul push reporté à la sortie de la fenêtre. Inscription effacée
 après `registration_ttl_days` (défaut 30) sans `WAKE_TOUCH`, ou dès que le service de push répond 404/410.
 
-Push envoyé (HTTPS direct, rustls) :
-- **UnifiedPush** : `POST` vers le point de terminaison, en-têtes `Content-Encoding: aes128gcm`,
+Push envoyé (HTTPS direct, rustls), **UnifiedPush** uniquement : `POST` vers le point de terminaison, en-têtes `Content-Encoding: aes128gcm`,
   `Content-Type: application/octet-stream`, `TTL: 86400`, aucun autre ; corps RFC 8291 (`aes128gcm`,
   bibliothèque `ece`) dont le clair est l'octet constant `0x00`, identique pour tous les réveils ; pas de
-  VAPID.
-- **APNs** : `POST https://api(.sandbox).push.apple.com/3/device/<jeton hexadécimal>`, en-têtes
-  `apns-push-type: background`, `apns-priority: 5`, `apns-topic`, `authorization: bearer <JWT ES256>` ;
-  corps `{"aps":{"content-available":1}}`.
+  VAPID. HTTP/1.1.
 
 ### 11.2 Appareil (`Messenger::enable_wake`, `disable_wake`, `handle_wake`)
 
 1. **Activation** (choix explicite de l'utilisateur, après l'écran d'explication) : Android obtient un
    point de terminaison de son distributeur UnifiedPush ; le cœur génère `p256dh` et `auth`
-   (`pm_core::wake::unified_push_target`) et **jette la clé privée**. iOS obtient un jeton APNs.
+   (`pm_core::wake::unified_push_target`) et **jette la clé privée**.
 2. L'appareil tire une clé de propriétaire, envoie `WAKE_REG` (circuit Tor isolé jetable), garde
    l'inscription dans l'état chiffré, supprime l'éventuelle inscription précédente (`WAKE_DEL`), puis
    envoie à chaque contact dont la clé n'est pas en attente de validation un message de type 13 (adresse

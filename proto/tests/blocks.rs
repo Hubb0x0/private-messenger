@@ -51,11 +51,6 @@ fn commands() -> Vec<Command> {
                 .unwrap(),
             cover: CoverRate::Low,
         },
-        Command::WakeRegister {
-            owner_pub: key(10).public(),
-            target: PushTarget::apns(&[0xAB; 32], true).unwrap(),
-            cover: CoverRate::High,
-        },
         Command::Wake {
             wake_id: WakeId::from_bytes([11; 32]),
         },
@@ -291,10 +286,6 @@ fn push_targets_are_validated() {
             "{bad}"
         );
     }
-    assert!(PushTarget::apns(&[1; 16], false).is_ok());
-    assert!(PushTarget::apns(&[1; 128], false).is_ok());
-    assert!(PushTarget::apns(&[1; 15], false).is_err());
-    assert!(PushTarget::apns(&[1; 129], false).is_err());
 }
 
 fn up(url: &[u8]) -> Vec<u8> {
@@ -335,9 +326,11 @@ fn wake_registration_decoding_is_strict() {
     assert!(
         SignedCommand::decode(&register_block(1, &up(b"http://push.example/x"), 0, None)).is_err()
     );
-    assert!(SignedCommand::decode(&register_block(2, &[7; 8], 0, None)).is_err());
-    assert!(SignedCommand::decode(&register_block(2, &[7; 32], 0, None)).is_ok());
-    assert!(SignedCommand::decode(&register_block(3, &[7; 32], 0, None)).is_ok());
+    // Anciens types APNs (2 et 3, iOS abandonné) : refusés comme tout type inconnu.
+    for kind in [2, 3] {
+        assert!(SignedCommand::decode(&register_block(kind, &[7; 32], 0, None)).is_err());
+        assert!(SignedCommand::decode(&register_block(kind, &up(url), 0, None)).is_err());
+    }
 }
 
 #[test]
@@ -349,7 +342,8 @@ fn wake_commands_that_anyone_can_send_need_a_proof_of_work() {
     let reg = SignedCommand::sign(
         Command::WakeRegister {
             owner_pub: key(1).public(),
-            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            target: PushTarget::unified_push("https://push.example/up/abc", P256DH, [2; 16])
+                .unwrap(),
             cover: CoverRate::Off,
         },
         &key(1),
@@ -371,9 +365,8 @@ fn wake_debug_output_hides_targets_and_ids() {
     let mut compressed = P256DH;
     compressed[0] = 0x02;
     assert!(PushTarget::unified_push("https://a", compressed, [2; 16]).is_err());
-    let apns = PushTarget::apns(&[0xAB; 32], false).unwrap();
     let id = WakeId::from_bytes([0xCD; 32]);
-    let all = format!("{up:?} {apns:?} {id:?}");
+    let all = format!("{up:?} {id:?}");
     assert!(!all.contains("secret") && !all.contains("171") && !all.contains("205"));
     assert!(!all.to_lowercase().contains("ab, ") && !all.contains("cd"));
 }
@@ -383,7 +376,8 @@ fn cover_rates_roundtrip_through_registration() {
     for cover in [CoverRate::Off, CoverRate::Low, CoverRate::High] {
         let cmd = Command::WakeRegister {
             owner_pub: key(1).public(),
-            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            target: PushTarget::unified_push("https://push.example/up/abc", P256DH, [2; 16])
+                .unwrap(),
             cover,
         };
         let block = SignedCommand::unsigned(cmd.clone()).encode();
@@ -403,7 +397,6 @@ fn wake_fuzz_seeds_are_valid_blocks() {
         "wake.bin",
         "wake_touch.bin",
         "wake_register_up.bin",
-        "wake_register_apns.bin",
         "wake_id_resp.bin",
     ] {
         let seed = std::fs::read(dir.join(name)).unwrap();
@@ -411,5 +404,5 @@ fn wake_fuzz_seeds_are_valid_blocks() {
         assert!(ok, "graine {name} invalide");
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 4);
 }

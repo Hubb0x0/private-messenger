@@ -30,7 +30,6 @@ fuzz_target!(|data: &[u8]| {
         max_pushes_per_hour: MAX_PER_HOUR,
         registration_ttl_hours: 5,
         pow_bits: 0,
-        apns: data.first().is_some_and(|b| b & 1 == 1),
     };
     let Ok(mut st) = WakeState::with_seed(limits, [3; 32]) else { return };
     let keys = [AuthKey::from_seed(&mut [1; 32]), AuthKey::from_seed(&mut [2; 32])];
@@ -46,7 +45,7 @@ fuzz_target!(|data: &[u8]| {
         let cmd = match op % 7 {
             0 => Command::WakeRegister {
                 owner_pub: key.public(),
-                target: if b & 1 == 0 {
+                target: {
                     // Clé valide (générateur) ou arbitraire (le plus souvent hors courbe : refusée).
                     let p256dh = if b & 2 == 0 {
                         P256_G
@@ -56,8 +55,6 @@ fuzz_target!(|data: &[u8]| {
                         k
                     };
                     PushTarget::UnifiedPush { endpoint: format!("https://push.example/{b}"), p256dh, auth: [a; 16] }
-                } else {
-                    PushTarget::Apns { token: vec![b; 32], sandbox: b & 2 == 2 }
                 },
                 cover: match b % 3 {
                     0 => CoverRate::Off,

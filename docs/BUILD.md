@@ -21,8 +21,8 @@ semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep
 
 ## Application Android (tâche 20)
 
-Prérequis : Java 21, Gradle 8.14, SDK Android (`platforms;android-36`, `build-tools;36.1.0`,
-`ndk;29.0.14206865`) désigné par `ANDROID_HOME`, cible Rust `aarch64-linux-android`
+Prérequis : Java 21, Gradle 9.6 (Android Gradle Plugin 9.5), SDK Android (`platforms;android-37.0`,
+`build-tools;37.0.0`, `ndk;29.0.14206865`) désigné par `ANDROID_HOME`, cible Rust `aarch64-linux-android`
 (`rustup target add aarch64-linux-android`).
 
 ```sh
@@ -34,16 +34,14 @@ APK : `android/app/build/outputs/apk/release/app-release-unsigned.apk` (signatur
 reproductible : tâches 23–24). La bibliothèque native et les liaisons générées sont produites dans
 `android/app/build/rust/` et ne sont jamais versionnées.
 
-## Application iOS (tâche 22)
+L'application cible **Android 17 (API 37)**, minimum Android 9 (API 28). Elle n'utilise aucun service
+Google : la CI refuse toute dépendance Google Play Services, Firebase ou Play Core dans l'APK, une règle
+semgrep les interdit dans le code, et un test Robolectric vérifie que l'application démarre sans ces
+classes. Système recommandé : GrapheneOS. Les tests Robolectric tournent sur l'API 36, la plus récente
+prise en charge par Robolectric stable.
 
-```sh
-scripts/swift-install.sh /opt/swift   # Linux : chaîne Swift officielle, signature GPG vérifiée
-SWIFT=/opt/swift/usr/bin/swift scripts/swift-test.sh   # liaisons Swift + tests du paquet PMKit
-scripts/ios-build.sh                  # macOS + Xcode + XcodeGen : xcframework, tests sur simulateur,
-                                      # compilation de l'application (non signée)
-```
-
-Le xcframework (`ios/build/`), les liaisons générées et le projet Xcode ne sont jamais versionnés.
+Il n'y a pas d'application iOS (DECISIONS.md, « Abandon d'iOS » ; code d'origine dans la branche
+`claude/ios-archive`).
 
 ## Builds reproductibles (tâche 23)
 
@@ -63,9 +61,8 @@ figées par `rust-toolchain.toml`, `Cargo.lock`, Gradle, le SDK et `verification
 Un APK signé diffère de l'APK non signé par son seul bloc de signature : pour le comparer, retirer la
 signature (`apksigcopier compare` ou équivalent) ; la signature et la publication des empreintes sont
 l'objet de la tâche 24. La CI (job `reproducible`) construit chaque commit deux fois, depuis deux
-dossiers différents, et exige des empreintes identiques. Non couverts : l'image Docker du relais (images
-de base non figées par empreinte) et l'application iOS (Xcode n'est pas reproductible bit à bit ; App
-Store re-signe).
+dossiers différents, et exige des empreintes identiques. Non couverte : l'image Docker du relais (images
+de base non figées par empreinte).
 
 ## Relais en service onion (Docker)
 

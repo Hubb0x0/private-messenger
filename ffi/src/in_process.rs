@@ -1,4 +1,4 @@
-//! Relais **en mémoire** pour tester les liaisons (Kotlin, Swift) sans réseau : fonctionnalité Cargo
+//! Relais **en mémoire** pour tester les liaisons (Kotlin) sans réseau : fonctionnalité Cargo
 //! `in-process-relay`, désactivée par défaut et jamais activée dans une application (aucune connexion
 //! réseau : le relais vit dans le processus de test). Voir docs/FEATURES.md.
 

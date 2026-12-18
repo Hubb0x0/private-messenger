@@ -651,7 +651,16 @@ fn message_relay_refuses_every_wake_command() {
     for cmd in [
         Command::WakeRegister {
             owner_pub: rk().public(),
-            target: PushTarget::apns(&[1; 32], false).unwrap(),
+            target: PushTarget::unified_push(
+                "https://push.example/up/abc",
+                {
+                    let mut k = [1; 65];
+                    k[0] = 0x04;
+                    k
+                },
+                [2; 16],
+            )
+            .unwrap(),
             cover: CoverRate::Off,
         },
         Command::Wake { wake_id: id },

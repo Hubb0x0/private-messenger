@@ -15,11 +15,3 @@ registration_ttl_days = 30   # effacement d'une inscription que son appareil ne 
 idle_timeout_secs = 120      # fermeture des connexions inactives (1 à 3600 s)
 max_connections = 1024       # connexions simultanées
 pow_bits = 20                # preuve de travail exigée pour s'inscrire et pour demander un réveil
-
-# Réveils iOS : clé d'authentification APNs du titulaire de l'identifiant de l'application (Apple
-# n'accepte les pushs que de lui). Sans cette section, les inscriptions iOS sont refusées.
-# [apns]
-# team_id = "ABCDE12345"
-# key_id = "KEY1234567"
-# topic = "org.example.privatemessenger"
-# key_file = "/run/secrets/apns.p8"

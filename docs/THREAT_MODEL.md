@@ -24,7 +24,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 - Le système d'exploitation de l'appareil n'est pas compromis au moment de l'usage.
 - Le réseau Tor fournit l'anonymat attendu contre un adversaire non global.
 - Les utilisateurs vérifient le numéro de sécurité de leurs contacts lorsque l'enjeu le justifie.
-- Aucun service tiers (push Google/Apple compris) n'est digne de confiance : il ne reçoit aucun contenu
+- Aucun service tiers (push Google compris ; l'application n'utilise aucun service Google) n'est digne de confiance : il ne reçoit aucun contenu
   ni identifiant de conversation.
 
 ## 3. Adversaires couverts
@@ -61,7 +61,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 ### A3 — Vol ou perte du téléphone verrouillé
 - **Capacités** : accès physique à l'appareil verrouillé ; extraction du stockage.
 - **Protections** : base SQLCipher dont la clé dépend d'une phrase de passe (Argon2id) **et** du keystore
-  matériel (StrongBox / Secure Enclave) ; verrouillage de l'app, verrouillage automatique ; aucune sauvegarde
+  matériel (StrongBox / TEE Android) ; verrouillage de l'app, verrouillage automatique ; aucune sauvegarde
   cloud ; messages éphémères (effacés du coffre à l'échéance, pièces jointes comprises, avec
   `secure_delete`) ; expiration de l'identité côté relais.
 - **État persisté (tâche 19)** : sessions, pré-clés, clés de file et état MLS ne sont écrits que dans le
@@ -90,7 +90,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   pas la vérification.
 - **État (tâche 23)** : relais, bibliothèque Android et APK non signé reproductibles bit à bit (vérifié
   en CI à chaque commit depuis deux dossiers différents ; `scripts/verify-build.sh`). Non couverts :
-  image Docker du relais, application iOS. Une reproduction par la même chaîne d'outils (rustc, NDK,
+  image Docker du relais. Une reproduction par la même chaîne d'outils (rustc, NDK,
   Gradle téléchargés) ne protège pas contre une chaîne d'outils compromise en amont.
 - **État (tâche 24)** : journal de transparence `transparency/releases.log` signé hors ligne et chaîné
   (`pm-release`, `docs/RELEASE.md`). Une version ciblée absente du journal, ou dont les empreintes
@@ -177,7 +177,7 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
 | Nombre de dépôts identiques au même moment dans plusieurs files (diffusion de groupe) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Révèle qu'elles appartiennent probablement à un même groupe et un ordre de grandeur de sa taille sur ce relais ; atténué par des boîtes sur des relais différents, Tor et le bruit de trafic ; le relais ne voit ni la liste complète ni la taille globale | Tâche 18 |
 | Rafale de blocs arrondie (taille d'un commit ou d'un Welcome) | Opérateur du relais | Puissance de deux de blocs : distingue grossièrement un changement de membres d'un message | Tâche 18 |
-| Instants de réveil d'un appareil (si réveils activés) | Apple (APNs) ou le distributeur et le serveur UnifiedPush ; opérateur du relais de réveil | Aucun contenu, aucune conversation, aucun compteur ; délai aléatoire, regroupement, plafond horaire, réveils factices optionnels ; désactivé par défaut (voir « Réveils ») | Tâches 21/22 bis |
+| Instants de réveil d'un appareil (si réveils activés) | Le distributeur et le serveur UnifiedPush ; opérateur du relais de réveil | Aucun contenu, aucune conversation, aucun compteur ; délai aléatoire, regroupement, plafond horaire, réveils factices optionnels ; désactivé par défaut (voir « Réveils ») | Tâches 21/22 bis |
 | Nombre de contacts qui réveillent une inscription (en volume) | Opérateur du relais de réveil | Les `WAKE` passent par Tor, sans signature ni identité ; le relais voit un volume, pas qui | Tâches 21/22 bis |
 
 ## 6. Suivi
@@ -270,41 +270,34 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **UnifiedPush** : implémenté comme option des réveils groupés (voir « Réveils », ci-dessous),
   désactivé par défaut.
 
-## Application iOS (tâche 22) — limites
+## Plate-forme : Android uniquement
 
-- **Captures d'écran** : iOS ne permet pas de les bloquer. Le cache couvre l'application pendant un
-  enregistrement d'écran et dans le sélecteur d'apps, mais une capture instantanée de l'écran affiché
-  reste possible (l'application n'en est même pas prévenue avant).
-- **Mémoire des chaînes** : Swift ne permet pas d'effacer de façon fiable une `String` ; la phrase de
-  passe est lue en `Data` et effacée, mais le texte saisi transite par le champ système.
-- **Secret d'appareil sur simulateur** : sans Secure Enclave, le secret est protégé par le trousseau
-  seulement (le simulateur n'est jamais une cible de diffusion).
-- **Notifications désactivées par défaut** : rien n'est relevé quand l'application n'est pas au premier
-  plan (iOS la suspend), sauf si l'utilisateur active les réveils APNs (voir « Réveils », ci-dessous).
-- **Non vérifié sur appareil** : les vues SwiftUI, la Secure Enclave, la caméra et le QR binaire
-  (ISO-8859-1) n'ont été ni compilés ni exécutés dans l'environnement de développement (Linux) ; le job
-  CI iOS (macOS) est manuel. À valider sur appareil avant toute diffusion.
+L'application iOS (tâche 22) est abandonnée (décision du propriétaire, `DECISIONS.md`, « Abandon
+d'iOS ») : notifications forcément via Apple (APNs), captures d'écran impossibles à bloquer, binaire
+re-signé par l'App Store donc non vérifiable contre un build reproductible. Système recommandé :
+**GrapheneOS** (correctifs rapides, Play Services absents ou isolés, durcissement mémoire). L'application
+ne dépend d'aucun service Google et fonctionne sans Play Services ; elle avertit si le correctif de
+sécurité du système est trop ancien (F17).
 
 ## Réveils (tâches 21/22 bis, option c) — ce que cela révèle et ce que cela ne révèle pas
 
-**Désactivés par défaut.** Activés, ils remplacent la relève périodique (Android) ou l'absence de
-notification (iOS) par un réveil envoyé par le service de push du système ou choisi par l'utilisateur.
+**Désactivés par défaut.** Activés, ils remplacent la relève périodique par un réveil UnifiedPush envoyé par le
+distributeur choisi par l'utilisateur.
 
-Ce que **le service de push** (Apple pour APNs ; le distributeur UnifiedPush et son serveur, par exemple
-ntfy, pour Android) apprend :
-- qu'**un appareil précis** (le sien : jeton APNs, compte ou point de terminaison UnifiedPush) a installé
+Ce que **le service de push** (le distributeur UnifiedPush et son serveur, par exemple ntfy) apprend :
+- qu'**un appareil précis** (le sien : compte ou point de terminaison UnifiedPush) a installé
   l'application et activé les réveils ;
 - **à quels instants** il est réveillé, à un délai aléatoire près (5 à 60 s par défaut), avec des
   réveils regroupés et, si activés, des réveils factices indiscernables ;
 - l'adresse IP du relais de réveil (serveur public).
 
 Ce qu'il **n'apprend pas** : ni contenu (le corps UnifiedPush est un octet constant chiffré pour une clé
-dont la partie privée a été détruite ; le corps APNs est le JSON fixe d'Apple), ni conversation, ni
+dont la partie privée a été détruite), ni conversation, ni
 expéditeur, ni nombre de messages, ni adresse de file ou de relais de messages, ni identité de
 l'utilisateur dans l'application.
 
-Ce que **l'opérateur du relais de réveil** apprend : le jeton ou point de terminaison de push de chaque
-inscription (donc, avec la coopération d'Apple ou du serveur de push, l'appareil), les instants de
+Ce que **l'opérateur du relais de réveil** apprend : le point de terminaison UnifiedPush de chaque
+inscription (donc, avec la coopération du serveur de push, l'appareil), les instants de
 `WAKE` reçus, lesquels sont factices (il les crée), et un volume de demandes. Il n'apprend ni qui
 demande un réveil (Tor, aucune signature, aucune identité), ni les files, ni le contenu. Il ne reçoit
 aucune donnée des relais de messages, qui refusent les commandes de réveil.
@@ -329,18 +322,7 @@ Risques et atténuations :
   effacer, ni modifier quoi que ce soit ; il coûte une relève via Tor.
 - **Groupes** : les messages de groupe ne réveillent pas (limite) ; ils sont relevés au réveil suivant,
   à l'ouverture ou par la connexion persistante.
-- **iOS** : Apple exige que le relais APNs détienne la clé d'authentification du titulaire de
-  l'identifiant de l'application ; les utilisateurs iOS dépendent donc du relais de réveil de l'éditeur
-  de leur build (règle E16 : les relais de messages restent interchangeables, et le réveil reste
-  facultatif). iOS limite aussi la fréquence des réveils en arrière-plan à sa discrétion.
 - **Coffre ouvert en arrière-plan** : un réveil ne peut relever que si le coffre est resté ouvert.
-  Android l'exige explicitement (mode « Rester connecté en arrière-plan ») ; sur iOS, le coffre reste
-  ouvert dans l'application suspendue jusqu'au retour au premier plan, où le délai de verrouillage
-  s'applique (comportement antérieur aux réveils, listé dans AUDIT). Application tuée ou verrouillée :
-  les réveils sont ignorés.
-- **iOS, téléphone verrouillé** : le coffre et les données de Tor sont protégés par la protection de
-  données « complète » d'iOS, illisibles quelques secondes après le verrouillage du téléphone ; un réveil
-  reçu téléphone verrouillé échoue donc sans rien relever. L'assouplir (« complète sauf si ouvert »)
-  rendrait les réveils utiles téléphone verrouillé au prix de cette seconde couche de protection :
-  décision de sécurité laissée au propriétaire (règle 10).
+  Android l'exige explicitement (mode « Rester connecté en arrière-plan »). Application tuée ou
+  verrouillée : les réveils sont ignorés.
 

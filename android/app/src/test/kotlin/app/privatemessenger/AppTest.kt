@@ -27,7 +27,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = TestApplication::class, sdk = [35])
+// API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
+// le comportement sur Android 17 se vérifie sur appareil (DECISIONS, « Android uniquement »).
+@Config(application = TestApplication::class, sdk = [36])
 class AppTest {
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
@@ -69,6 +71,30 @@ class AppTest {
     fun screenshots_and_recents_previews_are_blocked() {
         val flags = rule.activity.window.attributes.flags
         assertTrue(flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test
+    fun the_app_runs_without_any_google_service() {
+        // GrapheneOS sans Play Services : l'application démarre (règle de test), aucune classe des
+        // services Google n'est présente dans le chemin de classes (recherche du fichier .class, sans
+        // charger de code : règle D12), et le manifeste ne déclare ni bibliothèque partagée ni
+        // métadonnée Google.
+        assertNotNull(rule.activity)
+        val loader = rule.activity.classLoader
+        // Contre-épreuve : la même recherche trouve bien une classe présente.
+        assertNotNull(loader.getResource(rule.activity.javaClass.name.replace('.', '/') + ".class"))
+        for (path in listOf(
+            "com/google/android/gms/common/GoogleApiAvailability.class",
+            "com/google/firebase/FirebaseApp.class",
+            "com/google/firebase/messaging/FirebaseMessaging.class",
+            "com/google/android/play/core/integrity/IntegrityManagerFactory.class",
+        )) {
+            assertNull(path, loader.getResource(path))
+        }
+        val pm = rule.activity.packageManager
+        val info = pm.getApplicationInfo(rule.activity.packageName, android.content.pm.PackageManager.GET_META_DATA)
+        assertTrue(info.metaData?.keySet().orEmpty().none { it.startsWith("com.google") })
+        assertTrue(info.sharedLibraryFiles.orEmpty().isEmpty())
     }
 
     @Test

@@ -3,21 +3,26 @@
 Document mis à jour à chaque revue de phase. Il ne remplace **pas** un audit externe, obligatoire avant
 toute diffusion publique.
 
+**Plate-forme : Android uniquement** depuis le 2026-12-18 (décision du propriétaire, DECISIONS « Abandon
+d'iOS ») ; système recommandé : GrapheneOS. Les revues de phase antérieures mentionnent l'application
+iOS : elles sont conservées telles quelles comme historique ; l'état courant est celui des tableaux
+ci-dessous et de la section « Abandon d'iOS ».
+
 ## État des protections
 
 | Protection (THREAT_MODEL) | État |
 |---|---|
 | Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté** (tâche 4), état persistant dans le coffre (tâche 19) |
 | Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; interface des applications : **à faire** |
-| Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans les applications (tâches 20, 22) |
+| Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans l'application Android (tâche 20) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
 | Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9) |
 | Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut |
-| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel (Android, tâche 20) et Secure Enclave (iOS, tâche 22, compilé en CI macOS, non vérifié sur appareil) |
-| Notifications | **implémenté** : connexion persistante optionnelle (Android, tâche 21) ; réveils groupés UnifiedPush / APNs via relais de réveil séparé, désactivés par défaut (tâches 21/22 bis) |
-| Builds reproductibles, mises à jour signées | **implémenté** : relais et APK non signé reproductibles, vérifiés en CI (tâche 23) ; `pm-release` et journal de transparence signé et chaîné (tâche 24). Image Docker et iOS non reproductibles (documenté) ; clé de release à générer hors ligne par le propriétaire |
-| Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) ; dépendances Android contre OSV (tâche 25) ; code tiers vendu vérifié contre le crate officiel (tâche 22) ; job iOS macOS manuel, obligatoire avant release |
+| Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel Android (StrongBox / TEE, tâche 20), non vérifié sur appareil réel. (L'ancienne mention « Secure Enclave, compilé en CI macOS » était inexacte : le job iOS n'a jamais réussi ; iOS est abandonné.) |
+| Notifications | **implémenté** : connexion persistante optionnelle (Android, tâche 21) ; réveils groupés UnifiedPush via relais de réveil séparé, désactivés par défaut (tâches 21/22 bis) |
+| Builds reproductibles, mises à jour signées | **implémenté** : relais et APK non signé reproductibles, vérifiés en CI (tâche 23) ; `pm-release` et journal de transparence signé et chaîné (tâche 24). Image Docker non reproductible (documenté) ; clé de release à générer hors ligne par le propriétaire |
+| Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) ; dépendances Android contre OSV (tâche 25) ; aucun code tiers vendu ; aucun service Google (semgrep, étape CI sur l'arbre de l'APK, test Robolectric) |
 
 ## Règles anti-compromission (CLAUDE.md §1 bis) — état
 
@@ -35,11 +40,11 @@ toute diffusion publique.
 | C10 groupes MLS uniquement | `pm_core::group` (OpenMLS), aucune clé de groupe distribuée | tests de groupe de la tâche 18 |
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
-| D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règles semgrep `android.yml`, `ios.yml` (aucun réseau depuis Kotlin/Swift) ; `only_the_network_and_camera_permissions_are_requested` (aucune permission d'installation de paquets) ; le journal de transparence n'est lu par aucune application (tâche 24) |
+| D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règle semgrep `android.yml` (aucun réseau depuis Kotlin) ; `only_the_network_and_camera_permissions_are_requested` (aucune permission d'installation de paquets) ; le journal de transparence n'est lu par aucune application (tâche 24) |
 | D14 clés de release hors ligne, journal | `pm-release` : clé générée hors ligne, journal signé et chaîné ; builds reproductibles (tâche 23) | `release/tests/{log,cli}.rs` (falsification, réécriture, version absente, artefact piégé) ; job CI `reproducible` ; fuzzing `release_log` |
 | E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
 | E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker + service onion) | test e2e à deux relais (tâche 10) ; via Tor sur deux relais de déploiements différents (tâche 14) |
-| F17 correctif de sécurité de l'OS | avertissement Android (`SECURITY_PATCH` > 90 jours) et iOS (version majeure) | `UnitTest.kt`, `FormatTests` (Swift) |
+| F17 correctif de sécurité de l'OS | avertissement Android (`SECURITY_PATCH` > 90 jours) ; GrapheneOS recommandé (README, THREAT_MODEL) | `UnitTest.kt` |
 | F18 aucun identifiant d'appareil au relais | commandes limitées à des identifiants de file et clés jetables | `relay_never_receives_a_device_identifier` |
 | F19 README honnête | section protège / ne protège pas | `tests/tests/readme.rs` |
 
@@ -344,22 +349,45 @@ C) ; garde contre la réinscription inutile d'un même jeton de push.
 
 **Risques restants consolidés** (détails dans les revues de phase ci-dessus)
 1. **Aucun audit externe** : obligatoire avant diffusion ; préparation dans `docs/EXTERNAL_AUDIT.md`.
-2. **Rien n'a tourné sur un vrai appareil** ; l'app iOS complète (vues, Secure Enclave, APNs) n'a pas
-   encore été compilée avec succès en CI : correctifs poussés, dernière exécution bloquée par la
-   facturation GitHub Actions (job macOS manuel).
+2. **Rien n'a tourné sur un vrai téléphone** (Robolectric seulement). L'application iOS, qui n'avait
+   jamais été compilée avec succès en CI, est abandonnée (Android uniquement).
 3. **Métadonnées** : corrélation dépôt/relève sur un relais commun quand le bruit est désactivé (défaut) ;
    volume par file ; usage de Tor visible (pas de ponts) ; réveils (désactivés par défaut) corrélables
    par un adversaire qui voit relais et service de push.
 4. **Groupes** : pas d'interface dans les applications ; pas de mise à jour périodique des feuilles ;
    administrateur unique ; aucun réveil de groupe ; suite post-quantique issue d'un brouillon IETF.
-5. **Appareil** : coffre ouvert en mode connecté en arrière-plan (Android, option) et dans l'app iOS
-   suspendue ; captures d'écran non bloquables sur iOS ; protection de fichiers iOS « complète »
-   (réveils inopérants téléphone verrouillé, décision du propriétaire).
+5. **Appareil** : coffre ouvert en mode connecté en arrière-plan (Android, option désactivée par
+   défaut) ; tests Robolectric sur l'API 36 (Robolectric ne gère pas encore l'API 37 ciblée).
 6. **Protocole** : pas de reprise d'une poignée de main interrompue ; preuve de travail fixe (déni de
    service par calcul) ; éphémère et expiration dépendants de l'horloge locale et de l'honnêteté du
    contact.
 7. **Chaîne d'approvisionnement** : ~680 crates ; libsignal en dépendance git ; exceptions d'advisories
-   à revoir à chaque mise à jour ; correctif `sysinfo` à retirer dès qu'arti le permet ; TLS vers le
+   à revoir à chaque mise à jour ; TLS vers le
    garde Tor non post-quantique (`ring`).
 8. **Distribution** : clé de release à générer hors ligne par le propriétaire, aucune release publiée ;
-   image Docker et build iOS non reproductibles ; export de sauvegarde chiffrée non implémenté.
+   image Docker non reproductible ; export de sauvegarde chiffrée non implémenté.
+
+## Abandon d'iOS — Android uniquement (2026-12-18)
+
+**Décision du propriétaire** (DECISIONS « Abandon d'iOS ») : notifications forcément via Apple,
+captures d'écran non bloquables, binaire re-signé par l'App Store donc non vérifiable. Code d'origine
+conservé dans la branche `claude/ios-archive` (commit 3ad3ce3).
+
+**Retiré** : dossier `ios/`, job CI macOS, liaisons et tests Swift, règles semgrep iOS, chemin APNs du
+relais de réveil (types de cible 2 et 3 désormais refusés comme tout type inconnu, clé APNs et
+configuration `[apns]` supprimées, HTTP/2 et JWT retirés), copie vendue de `sysinfo` et son correctif
+(`sysinfo` revient du registre crates.io, inutile hors iOS), script `check-vendored.sh`.
+
+**Android** : `targetSdk` et `compileSdk` 37 (Android 17), AGP 9.5.3, Gradle 9.6.0 ; changements de
+comportement de l'API 37 passés en revue (aucun ne s'applique : pas de réseau local, bibliothèques
+natives chargées depuis le dossier en lecture seule du système, pas de lancement d'activité en
+arrière-plan). Aucun service Google : règle semgrep `no-google-services-android`, étape CI sur l'arbre
+de dépendances de l'APK, test Robolectric `the_app_runs_without_any_google_service`.
+
+**Risques**
+1. **Robolectric 4.18.1 ne gère pas l'API 37** : les tests JVM tournent sur l'API 36 ; le comportement
+   propre à l'API 37 n'est vérifié que par lint et le build ; à valider sur un vrai téléphone.
+2. **Toujours rien sur appareil réel** (keystore matériel, caméra, Tor, UnifiedPush).
+3. **AGP 9** : saut de version majeure de la chaîne d'outils ; dépendances revérifiées par empreinte
+   (`verification-metadata.xml` régénéré, 451 composants) et contre OSV (aucune vulnérabilité livrée).
+

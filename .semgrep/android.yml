@@ -39,3 +39,15 @@ rules:
     pattern-regex: '\b(getSharedPreferences|PreferenceManager|SharedPreferences|preferencesDataStore|DataStore<)'
     paths:
       include: ["*.kt", "*.java"]
+
+  - id: no-google-services-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Aucun service Google (règle 3) : l'application doit fonctionner sur GrapheneOS sans Play Services.
+      Interdits : Google Play Services (GMS), Firebase, Play Core / Play Integrity, facturation Play.
+    pattern-regex: '\b(com\.google\.android\.gms|com\.google\.firebase|com\.google\.android\.play|com\.android\.billingclient|com\.android\.vending)\b'
+    paths:
+      include: ["*.kt", "*.kts", "*.java", "*.xml"]
+      # Les tests nomment ces classes pour vérifier leur absence (jamais livrés dans l'APK).
+      exclude: ["**/src/test/**"]

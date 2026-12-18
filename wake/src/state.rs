@@ -37,8 +37,6 @@ pub struct WakeLimits {
     pub registration_ttl_hours: u64,
     /// Difficulté de la preuve de travail (inscription et demande de réveil).
     pub pow_bits: u8,
-    /// Vrai si le relais sait joindre APNs (clé d'Apple configurée) ; sinon les cibles APNs sont refusées.
-    pub apns: bool,
 }
 
 impl Default for WakeLimits {
@@ -50,7 +48,6 @@ impl Default for WakeLimits {
             max_pushes_per_hour: 12,
             registration_ttl_hours: 30 * 24,
             pow_bits: pm_proto::pow::DEFAULT_POW_BITS,
-            apns: false,
         }
     }
 }
@@ -168,7 +165,6 @@ impl WakeState {
                     return REFUSED;
                 }
                 let target_ok = match target {
-                    PushTarget::Apns { .. } => self.limits.apns,
                     PushTarget::UnifiedPush { p256dh, .. } => crate::push::valid_p256dh(p256dh),
                 };
                 if !target_ok {

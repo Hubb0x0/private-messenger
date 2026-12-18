@@ -11,6 +11,10 @@ Tu es l'ingénieur principal d'une **messagerie privée open source**, sans num�
 
 Objectif de conception : **personne, y compris les développeurs et les opérateurs de serveurs, ne doit pouvoir lire les messages ni relier les utilisateurs entre eux.** La sécurité doit être **vérifiable** par n'importe qui (code ouvert, builds reproductibles), jamais fondée sur la confiance envers l'éditeur.
 
+**Plate-forme : Android uniquement** (décision du propriétaire, voir `DECISIONS.md`, « Abandon d'iOS ») ;
+système recommandé : **GrapheneOS**. L'application ne dépend d'aucun service Google et fonctionne sans
+Play Services. Le code iOS d'origine est conservé dans la branche `claude/ios-archive`.
+
 Tu travailles **par petites tâches**, et tu ne passes jamais à la tâche suivante tant que la boucle de vérification (section 6) n'est pas entièrement au vert.
 
 ---
@@ -104,15 +108,14 @@ Hors périmètre (à documenter honnêtement) :
 
 | Couche | Choix | Remarque |
 |---|---|---|
-| Cœur (logique, crypto, stockage, réseau) | **Rust** | Partagé entre Android, iOS et desktop |
+| Cœur (logique, crypto, stockage, réseau) | **Rust** | Utilisé par l'app Android (desktop possible plus tard) |
 | Conversations 1-à-1 | **libsignal** (PQXDH + Double Ratchet, couche post-quantique) | Dépendance git officielle, vérifier la version stable |
 | Groupes | **OpenMLS** (RFC 9420) | Ciphersuite avec composante post-quantique si disponible, sinon documenter |
 | Stockage local | **SQLCipher** | Clé dérivée de la phrase de passe (Argon2id) + keystore matériel |
 | Transport anonyme | **Arti** (Tor en Rust) embarqué | Vérifier l'état du support des services onion ; sinon fallback documenté |
 | Relais | **Rust** (tokio + axum ou quinn) | Sans état durable, conteneur Docker, auto-hébergeable |
-| Liaison mobile | **UniFFI** | Génère les bindings Kotlin et Swift |
+| Liaison mobile | **UniFFI** | Génère les bindings Kotlin |
 | Android | **Kotlin + Jetpack Compose** | Notifications via UnifiedPush ou connexion persistante |
-| iOS | **Swift + SwiftUI** | Notifications « aveugles » (réveil sans contenu) |
 | CI | GitHub Actions ou Forgejo | Tests, lints, audit, builds reproductibles |
 
 ---
@@ -126,7 +129,6 @@ Hors périmètre (à documenter honnêtement) :
 /relay           # serveur relais Rust + Dockerfile
 /ffi             # UniFFI
 /android         # app Android
-/ios             # app iOS
 /tests           # tests d'intégration bout en bout (2+ clients + relais)
 /docs            # THREAT_MODEL, FEATURES, PROTOCOL, SECURITY, BUILD, AUDIT
 /scripts         # build reproductible, vérification de hash
@@ -173,11 +175,11 @@ DECISIONS.md     # journal des décisions techniques
 - [ ] Horodatages arrondis côté relais.
 
 ### 5.6 Sécurité de l'appareil
-- [ ] Base locale chiffrée par SQLCipher, clé protégée par le keystore matériel (StrongBox / Secure Enclave) **et** une phrase de passe.
+- [ ] Base locale chiffrée par SQLCipher, clé protégée par le keystore matériel (StrongBox / TEE Android) **et** une phrase de passe.
 - [ ] Verrouillage de l'app (phrase de passe ou biométrie), verrouillage automatique après inactivité.
-- [ ] Blocage des captures d'écran et masquage dans le sélecteur d'apps (FLAG_SECURE / équivalent iOS).
+- [ ] Blocage des captures d'écran et masquage dans le sélecteur d'apps (FLAG_SECURE).
 - [ ] Clavier en mode incognito sur les champs de saisie.
-- [ ] Aucune sauvegarde cloud automatique (désactiver `allowBackup`, exclure d'iCloud).
+- [ ] Aucune sauvegarde cloud automatique (désactiver `allowBackup` et le transfert d'appareil à appareil).
 - [ ] Export de sauvegarde chiffrée **manuel**, désactivé par défaut.
 
 ### 5.7 Relais
@@ -189,7 +191,7 @@ DECISIONS.md     # journal des décisions techniques
 
 ### 5.8 Notifications
 - [ ] Android : UnifiedPush ou service de connexion persistante, au choix de l'utilisateur.
-- [ ] iOS : notification de réveil sans contenu ni identifiant de conversation ; l'app récupère ensuite les messages via Tor.
+- [ ] Réveil UnifiedPush sans contenu ni identifiant de conversation (option désactivée par défaut) ; l'app récupère ensuite les messages via Tor.
 
 ### 5.9 Confiance, builds et mises à jour
 - [ ] **Builds reproductibles** Android (et desktop) avec script de vérification de hash.
@@ -207,11 +209,11 @@ Pour **chaque tâche**, exécute ces étapes dans l'ordre. Une tâche n'est term
 1. PLAN        → Écris dans PROGRESS.md : objectif, fichiers touchés, risques sécurité, tests prévus.
 2. TESTS D'ABORD → Écris les tests unitaires qui décrivent le comportement attendu (ils doivent échouer).
 3. CODE        → Implémente le minimum pour faire passer les tests.
-4. BUILD       → cargo build --all-targets (+ build Android/iOS si concerné). Zéro warning.
+4. BUILD       → cargo build --all-targets (+ build Android si concerné). Zéro warning.
 5. TESTS       → cargo test --all ; tests d'intégration /tests si la tâche touche le réseau ou le protocole.
 6. QUALITÉ     → cargo fmt --check ; cargo clippy --all-targets -- -D warnings
 7. AUDIT DEPS  → cargo audit ; cargo deny check (licences, vulnérabilités, doublons)
-8. SÉCURITÉ    → semgrep (règles Rust/Kotlin/Swift) ; vérifier qu'aucun secret n'apparaît dans les logs ;
+8. SÉCURITÉ    → semgrep (règles Rust/Kotlin) ; vérifier qu'aucun secret n'apparaît dans les logs ;
                  si la tâche ajoute un parseur ou une désérialisation : cible cargo-fuzz lancée ≥ 5 minutes sans crash.
 9. REVUE       → Relis ton propre diff avec la checklist de la section 7 et note le résultat dans PROGRESS.md.
 10. FONCTIONNEL → Démontre le fonctionnement réel (test e2e, script de démo ou capture de sortie).
@@ -285,7 +287,7 @@ Chaque phase se termine par une **revue de phase** : tous les tests verts, `docs
 19. Bindings UniFFI.
 20. App Android (Compose) : onboarding, contacts, conversations, réglages, verrouillage, FLAG_SECURE.
 21. Notifications Android (UnifiedPush / persistant).
-22. App iOS (SwiftUI) + notifications aveugles.
+22. ~~App iOS (SwiftUI) + notifications aveugles.~~ Abandonnée (décision du propriétaire : Android uniquement).
 
 **Phase 6 — Confiance et durcissement**
 23. Builds reproductibles + script de vérification.

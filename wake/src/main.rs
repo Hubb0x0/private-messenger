@@ -9,9 +9,8 @@ use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use pm_wake::config::{Config, MAX_CONFIG_LEN, MAX_KEY_FILE_LEN};
-use pm_wake::push::{ApnsAuth, Pusher};
-use zeroize::Zeroizing;
+use pm_wake::config::{Config, MAX_CONFIG_LEN};
+use pm_wake::push::Pusher;
 
 fn main() -> ExitCode {
     // `args_os` plutôt que `args` (qui panique sur un argument non UTF-8). argv[0] est ignoré et les
@@ -42,24 +41,11 @@ fn run(path: &std::path::Path) -> ExitCode {
     let Ok(config) = Config::parse(&text) else {
         return fail("configuration invalide", 1);
     };
-    let apns = match &config.apns {
-        None => None,
-        Some(a) => {
-            let Ok(pem) = read_bounded(std::path::Path::new(&a.key_file), MAX_KEY_FILE_LEN) else {
-                return fail("clé APNs illisible", 1);
-            };
-            let pem = Zeroizing::new(pem);
-            match ApnsAuth::new(&a.team_id, &a.key_id, &a.topic, &pem) {
-                Ok(auth) => Some(auth),
-                Err(_) => return fail("clé APNs invalide", 1),
-            }
-        }
-    };
     let Ok(runtime) = tokio::runtime::Runtime::new() else {
         return fail("démarrage impossible", 1);
     };
     runtime.block_on(async {
-        let Ok(pusher) = Pusher::new(apns) else {
+        let Ok(pusher) = Pusher::new() else {
             return fail("démarrage impossible", 1);
         };
         match pm_wake::server::bind(config, pusher).await {

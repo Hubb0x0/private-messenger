@@ -1,4 +1,4 @@
-//! Tests des pushs : un réveil ne transporte rien (corps vide pour UnifiedPush, JSON fixe pour APNs),
+//! Tests des pushs : un réveil ne transporte rien (corps UnifiedPush chiffrant un octet constant),
 //! vérifié sur les requêtes construites et sur ce que reçoit un vrai serveur HTTP local.
 #![allow(
     clippy::unwrap_used,
@@ -10,8 +10,6 @@
 
 use std::convert::Infallible;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -19,22 +17,10 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use p256::ecdsa::signature::Verifier as _;
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use p256::pkcs8::EncodePrivateKey as _;
 use pm_proto::PushTarget;
 use pm_wake::push::{
-    APNS_BODY, ApnsAuth, PushOutcome, WAKE_PLAINTEXT, apns_request, classify, request_for, send,
-    unified_push_request, valid_p256dh,
+    PushOutcome, WAKE_PLAINTEXT, classify, request_for, send, unified_push_request, valid_p256dh,
 };
-
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[7u8; 32].into()).unwrap()
-}
-fn auth() -> ApnsAuth {
-    let pem = key().to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
-    ApnsAuth::new("ABCDE12345", "KEY1234567", "org.example.messenger", &pem).unwrap()
-}
 
 /// Clé de destinataire WebPush de test : (privée, publique non compressée).
 fn recipient() -> (Vec<u8>, Vec<u8>) {
@@ -93,74 +79,18 @@ fn invalid_recipient_keys_are_detected() {
 }
 
 #[tokio::test]
-async fn apns_request_carries_only_the_fixed_wake_json() {
-    let a = auth();
-    let req = apns_request(&[0xAB; 32], false, &a, 1_800_000_000).unwrap();
-    assert_eq!(
-        req.uri().to_string(),
-        format!("https://api.push.apple.com/3/device/{}", "ab".repeat(32))
-    );
-    let h = req.headers();
-    assert_eq!(h["apns-push-type"], "background");
-    assert_eq!(h["apns-priority"], "5");
-    assert_eq!(h["apns-topic"], "org.example.messenger");
-    let mut names: Vec<_> = h.keys().map(|k| k.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "apns-priority",
-            "apns-push-type",
-            "apns-topic",
-            "authorization",
-            "content-type"
-        ]
-    );
+async fn every_target_is_sent_as_an_encrypted_constant_unified_push() {
+    let (_, public) = recipient();
+    let t = PushTarget::unified_push(
+        "https://push.example/up/abc",
+        public.clone().try_into().unwrap(),
+        AUTH,
+    )
+    .unwrap();
+    let req = request_for(&t).unwrap();
+    assert_eq!(req.uri(), "https://push.example/up/abc");
     let body = req.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(&body[..], APNS_BODY.as_bytes());
-    assert_eq!(APNS_BODY, r#"{"aps":{"content-available":1}}"#);
-    let sandbox = apns_request(&[1; 32], true, &a, 1_800_000_000).unwrap();
-    assert!(
-        sandbox
-            .uri()
-            .to_string()
-            .starts_with("https://api.sandbox.push.apple.com/3/device/")
-    );
-}
-
-#[test]
-fn apns_token_is_a_valid_es256_jwt_and_is_reused() {
-    let a = auth();
-    let t = a.token(1_800_000_000).unwrap();
-    let parts: Vec<_> = t.split('.').collect();
-    assert_eq!(parts.len(), 3);
-    let header = String::from_utf8(URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
-    let claims = String::from_utf8(URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
-    assert_eq!(header, r#"{"alg":"ES256","kid":"KEY1234567"}"#);
-    assert_eq!(claims, r#"{"iss":"ABCDE12345","iat":1800000000}"#);
-    let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(parts[2]).unwrap()).unwrap();
-    let vk = VerifyingKey::from(&key());
-    let signing_input = format!("{}.{}", parts[0], parts[1]);
-    assert!(vk.verify(signing_input.as_bytes(), &sig).is_ok());
-    // Réutilisé pendant 40 minutes, renouvelé ensuite.
-    assert_eq!(a.token(1_800_000_000 + 39 * 60).unwrap(), t);
-    assert_ne!(a.token(1_800_000_000 + 41 * 60).unwrap(), t);
-}
-
-#[test]
-fn invalid_apns_settings_are_rejected() {
-    let pem = key().to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
-    assert!(ApnsAuth::new("abcde12345", "KEY1234567", "org.x", &pem).is_err());
-    assert!(ApnsAuth::new("ABCDE1234", "KEY1234567", "org.x", &pem).is_err());
-    assert!(ApnsAuth::new("ABCDE12345", "KEY1234567", "org x", &pem).is_err());
-    assert!(ApnsAuth::new("ABCDE12345", "KEY1234567", "", &pem).is_err());
-    assert!(ApnsAuth::new("ABCDE12345", "KEY1234567", "org.x", "pas une clé").is_err());
-}
-
-#[test]
-fn apns_target_without_key_is_not_sent() {
-    let t = PushTarget::apns(&[1; 32], false).unwrap();
-    assert!(request_for(&t, None, 0).is_err());
+    assert_eq!(open_webpush(&body), WAKE_PLAINTEXT);
 }
 
 #[test]

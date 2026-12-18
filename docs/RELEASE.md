@@ -21,13 +21,10 @@ pm-release-log v1 <n°> <version> <sha256 du SHA256SUMS> <sha256 de la ligne pr�
 
 ## Publier (propriétaire, machine hors ligne)
 
-0. **Obligatoire avant chaque release : job CI iOS** (macOS, manuel car facturé) sur le commit à
-   étiqueter : `gh workflow run ci.yml --ref <branche>` (ou « Run workflow » dans l'onglet Actions), puis
-   vérifier que le job « App iOS (xcframework, simulateur) » est vert (xcframework, tests du paquet
-   Swift sur simulateur, compilation de l'application). Pas de release si ce job n'a pas réussi sur ce
-   commit précis. Les autres jobs (Rust, Android, Tor réel, semgrep, OSV) doivent aussi être verts.
-   À chaque montée de version d'arti : vérifier si son `sysinfo` compile pour iOS sans correctif et,
-   si oui, retirer `third_party/sysinfo-0.38.4` et le `[patch.crates-io]` (DECISIONS.md, « sysinfo iOS »).
+0. **Obligatoire avant chaque release : CI entièrement verte sur le commit à étiqueter** (Rust, liaisons
+   Kotlin, Android, builds reproductibles, dépendances et OSV, semgrep, Tor réel). Pas de release si un
+   seul job a échoué sur ce commit précis. Application Android uniquement : APK pour Android 9 et plus
+   (ciblant Android 17), sans service Google ; GrapheneOS recommandé.
 1. Une fois : `pm-release keygen release.key transparency/release-key.pub` sur une machine hors ligne
    (fichier secret en `0600`, jamais copié ailleurs que sur un support hors ligne de secours) ; la clé
    publique est versionnée.

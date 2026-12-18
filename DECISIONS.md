@@ -845,6 +845,9 @@ selon la plateforme, `security-framework(-sys)`, `core-foundation` et `schannel`
 
 ## 2026-12-18 — Tâche 22 : `sysinfo` 0.38.4 corrigé pour iOS (copie vendue)
 
+> **Remplacé** par « Abandon d'iOS » (ci-dessous) : la copie vendue et son correctif sont retirés ;
+> `sysinfo` 0.38.4 revient tel quel de crates.io (même checksum `92ab6a2f…a52f`).
+
 **Constat.** Premier lancement du job CI iOS (macOS) : `cargo build -p pm-ffi --target aarch64-apple-ios`
 échoue dans `sysinfo` 0.38.4 (`proc_pidinfo`, `PROC_PIDLISTFDS`, `proc_fdinfo` introuvables). Chaîne :
 pm-ffi → pm-transport → arti-client 0.49 → tor-memquota 0.49 → sysinfo `^0.38.4` (non optionnel).
@@ -873,3 +876,72 @@ prises en charge) ; macOS et Linux inchangés. tor-memquota n'utilise que la mé
   sysinfo (même nom et version dans le Cargo.lock).
 - À retirer dès qu'arti dépendra d'un sysinfo corrigé (vérifié à chaque montée de version d'arti, cf.
   docs/RELEASE.md).
+
+## 2026-12-18 — Abandon d'iOS : Android uniquement (décision du propriétaire)
+
+**Décision.** Le projet ne cible plus qu'Android ; la tâche 22 (application iOS) est abandonnée.
+Système recommandé : **GrapheneOS**.
+
+**Raisons** (données par le propriétaire) :
+- **notifications forcément via Apple** : sur iOS, une application suspendue ne peut être réveillée que
+  par APNs ; Apple apprend donc l'appareil et les instants de réveil, sans alternative (sur Android,
+  UnifiedPush laisse choisir le distributeur, et la connexion persistante via Tor évite tout service) ;
+- **captures d'écran non bloquables** : iOS n'a pas d'équivalent de `FLAG_SECURE` (un cache ne
+  masquait que l'aperçu et l'enregistrement d'écran) ;
+- **binaire non vérifiable** : l'App Store re-signe et chiffre le binaire livré ; impossible de le
+  comparer à un build reproductible (règles D13/D14), contrairement à un APK de F-Droid, d'Accrescent ou
+  d'une release GitHub.
+
+De plus, le job CI macOS n'a jamais réussi (deux correctifs poussés, troisième exécution refusée par la
+facturation GitHub Actions) : rien de ce qui était propre à iOS n'avait été vérifié.
+
+**Archive.** Commit 3ad3ce3 conservé dans la branche `claude/ios-archive`. Le tag `ios-archive` a été
+créé localement mais son envoi est refusé par le proxy de l'environnement de développement (HTTP 403) :
+à pousser par le propriétaire (`git tag -a ios-archive 3ad3ce3 && git push origin ios-archive`).
+
+**Retiré.**
+- `ios/`, job CI `ios` (macOS), scripts `ios-build.sh`, `swift-install.sh`, `swift-test.sh`, clé de
+  vérification de la chaîne Swift, génération et tests des liaisons Swift (Kotlin conservé),
+  règles semgrep `ios.yml` et `no-dynamic-code-ios`, jeu `p/swift`.
+- **Chemin APNs de `pm-wake`** : configuration `[apns]`, chargement de la clé, JWT ES256, client
+  HTTP/2. `pm-wake` n'envoie plus qu'en UnifiedPush (HTTP/1.1). Dépendances directes retirées de
+  `pm-wake` : `base64` (toujours présent dans l'arbre via `ece`), `zeroize` (idem, via le cœur),
+  fonctionnalités `http2` de `hyper-util`/`hyper-rustls`, fonctionnalités `ecdsa`/`pkcs8` de `p256`.
+  Crate retiré du Cargo.lock : `h2` 0.4.21. Aucune dépendance ajoutée.
+- **Protocole** : variante `PushTarget::Apns` et types de cible 2 et 3 supprimés.
+- **`third_party/sysinfo-0.38.4`**, son correctif et `scripts/check-vendored.sh` : vendus uniquement pour
+  compiler arti sur iOS. Plus aucune dépendance n'y pointe (`[patch.crates-io]` supprimé) ; `cargo deny`
+  et `cargo audit` verts.
+
+**Tests modifiés (règle 6).** Ces tests n'étaient pas faux, ils décrivaient une fonctionnalité retirée :
+- `proto/tests/blocks.rs` : l'aller-retour d'une cible APNs et les bornes de longueur du jeton sont
+  supprimés ; le test de décodage exige maintenant que les types 2 et 3 soient **refusés** (comportement
+  voulu : un ancien client iOS ou un message forgé est rejeté comme tout type inconnu, règle A3) ;
+  graine de fuzz `wake_register_apns.bin` retirée ;
+- `wake/tests/push.rs` : 4 tests APNs supprimés, remplacés par un test qui vérifie que toute cible part
+  en UnifiedPush chiffré au corps constant ; `wake/tests/config.rs` : une section `[apns]` est
+  désormais refusée (champ inconnu) ; `wake/tests/state.rs` : test « cible APNs sans clé » supprimé ;
+- `relay/tests/state.rs` : la cible APNs d'un test de refus devient une cible UnifiedPush.
+
+**Android à jour et sans Google** (point 5 de la demande).
+- **`targetSdk` et `compileSdk` 37** (Android 17, dernière version), build-tools 37.0.0 ; AGP 8.13 →
+  **9.5.3** (seul à gérer l'API 37), Gradle 8.14.3 → **9.6.0** (exigé par AGP 9.5), Kotlin intégré à AGP
+  (plugin `kotlin.android` retiré du module, version de KGP 2.4.21 toujours fixée à la racine).
+  Changements de l'API 37 passés en revue : permission de réseau local (sans objet : Tor seulement),
+  chargement natif plus strict (bibliothèques lues dans le dossier natif en lecture seule), lancements
+  d'activité en arrière-plan durcis (aucun), suppression de l'exemption d'orientation sur grand écran
+  (aucune orientation imposée).
+- `IncognitoField.kt` : `Editable.getChars` n'est plus visible depuis Kotlin avec le SDK 37 ; remplacé
+  par `TextUtils.getChars` (même copie dans un tableau effaçable, aucune `String` créée).
+- **Robolectric 4.18.1** (dernière version) ne gère pas encore l'API 37 (`NoSuchMethodException
+  InputManager.getInstance()` sur 19 tests) : les tests JVM tournent sur **l'API 36** (`@Config(sdk =
+  [36])`). Aucun test retiré ni désactivé ; à remonter à 37 dès qu'une version de Robolectric le permet.
+- `verification-metadata.xml` régénéré (`--write-verification-metadata sha256`, 575 → 451 composants,
+  vérifié ensuite par un build strict) ; arbre de l'APK contrôlé contre OSV : aucune vulnérabilité
+  livrée.
+- **Garde-fous « aucun service Google »** : règle semgrep `no-google-services-android` (Play Services,
+  Firebase, Play, facturation, `com.android.vending` ; avec fixtures) ; étape CI « Aucun service Google
+  dans l'APK » sur l'arbre des dépendances de release ; test Robolectric
+  `the_app_runs_without_any_google_service` (classes GMS/Firebase/Play Integrity absentes, aucune
+  métadonnée `com.google*`, aucune bibliothèque partagée requise).
+

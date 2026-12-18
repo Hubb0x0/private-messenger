@@ -146,7 +146,7 @@ fn conversation_history_and_restart_through_the_binding() {
         Err(MessengerError::WrongCredentials)
     ));
 
-    // Coffre absent : erreur `Vault` documentée (trouvé par le test Swift de la tâche 22).
+    // Coffre absent : erreur `Vault` documentée (trouvé par un test de liaison de la tâche 22).
     let empty = tempfile::tempdir().unwrap();
     assert!(matches!(
         PrivateMessenger::open_in_process(

@@ -1,5 +1,5 @@
-//! Liaison UniFFI du cœur (tâche 19) : l'interface que les applications Android (Kotlin) et iOS (Swift)
-//! appellent. Elle ne fait que traduire : toute la logique et la cryptographie restent dans `pm-core`.
+//! Liaison UniFFI du cœur (tâche 19) : l'interface que l'application Android (Kotlin) appelle.
+//! Elle ne fait que traduire : toute la logique et la cryptographie restent dans `pm-core`.
 //!
 //! Principes :
 //! - **aucun secret ne traverse la liaison** dans le sens sortant : identifiants opaques (hex), textes,
@@ -25,7 +25,7 @@ use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress, Rel
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
 use pm_core::store::{Store, StoredMessage};
-use pm_proto::{CoverRate, PushTarget, QueueLifetime};
+use pm_proto::{CoverRate, QueueLifetime};
 use zeroize::Zeroizing;
 
 #[cfg(feature = "in-process-relay")]
@@ -124,13 +124,6 @@ pub enum PushService {
     UnifiedPush {
         /// URL du point de terminaison.
         endpoint: String,
-    },
-    /// Jeton APNs donné par iOS.
-    Apns {
-        /// Jeton d'appareil.
-        token: Vec<u8>,
-        /// Environnement de développement d'Apple.
-        sandbox: bool,
     },
 }
 
@@ -731,7 +724,7 @@ impl PrivateMessenger {
         })
     }
 
-    /// Un réveil (push UnifiedPush ou APNs) est arrivé : **relève normale, rien d'autre** (règle A4).
+    /// Un réveil (push UnifiedPush) est arrivé : **relève normale, rien d'autre** (règle A4).
     /// Aucun paramètre : la charge utile du push n'est jamais transmise au cœur.
     pub fn handle_wake(&self) -> Result<Vec<MessengerEvent>> {
         self.run(|i| {
@@ -756,7 +749,6 @@ impl PrivateMessenger {
         let target = match service {
             PushService::UnifiedPush { endpoint } => pm_core::wake::unified_push_target(&endpoint)
                 .map_err(|_| pm_proto::ProtoError::Malformed),
-            PushService::Apns { token, sandbox } => PushTarget::apns(&token, sandbox),
         }
         .map_err(|_| MessengerError::InvalidInput)?;
         let cover = match cover {

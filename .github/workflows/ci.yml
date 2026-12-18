@@ -3,7 +3,7 @@ name: CI
 on:
   push:
   pull_request:
-  # Lancement manuel : seul moyen de déclencher le job iOS (runner macOS facturé, dépôt privé).
+  # Lancement manuel (relance de la CI sur une branche sans nouveau commit).
   workflow_dispatch:
 
 # Droits minimaux : la CI ne peut rien écrire dans le dépôt.
@@ -50,9 +50,9 @@ jobs:
           fi
 
   # Tâche 19 : liaisons générées par UniFFI. Kotlin : scénario complet exécuté sur la JVM (relais en
-  # mémoire, sans réseau). Swift : paquet PMKit compilé et testé sur Linux contre le cœur Rust.
+  # mémoire, sans réseau). Projet Android uniquement : aucune liaison Swift (DECISIONS, abandon d'iOS).
   bindings:
-    name: Liaisons UniFFI (Kotlin et Swift exécutés)
+    name: Liaisons UniFFI (Kotlin exécuté)
     runs-on: ubuntu-24.04
     env:
       # Disque du runner saturé par les artefacts de débogage complets (comme le job Android).
@@ -71,19 +71,9 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          gradle-version: "8.14.3"
+          gradle-version: "9.6.0"
       - name: Scénario Kotlin à travers les liaisons générées
         run: scripts/kotlin-bindings-test.sh
-      - name: Génération des liaisons Swift
-        run: |
-          cargo run -q -p pm-ffi-bindgen -- generate --library target/debug/libpm_ffi.so \
-              --language swift --no-format --out-dir target/swift-bindings
-          test -s target/swift-bindings/pm_ffi.swift
-      # Tâche 22 : paquet Swift de l'app iOS (liaisons, modèle, tests) compilé et testé sur Linux.
-      - name: Chaîne Swift officielle (signature GPG vérifiée, empreinte figée)
-        run: scripts/swift-install.sh "$RUNNER_TEMP/swift"
-      - name: Tests du paquet Swift (PMKit) contre le cœur Rust
-        run: SWIFT="$RUNNER_TEMP/swift/usr/bin/swift" scripts/swift-test.sh
 
   # Tâche 20 : application Android. Bibliothèque Rust compilée pour arm64-v8a (NDK), liaisons Kotlin
   # générées, APK de release, tests Robolectric (interface, FLAG_SECURE, sauvegarde, permissions) et lint.
@@ -108,17 +98,17 @@ jobs:
           java-version: "21"
       # Pas de setup-gradle : son cache repose sur un fournisseur propriétaire. Distribution officielle
       # de Gradle vérifiée par empreinte SHA-256 figée.
-      - name: Gradle 8.14.3 (empreinte SHA-256 figée)
+      - name: Gradle 9.6.0 (empreinte SHA-256 figée)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
-          echo "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-8.14.3/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
       - name: SDK Android (versions figées)
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-              "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
+              "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
       - name: APK, tests et lint
         run: scripts/android-build.sh
       # Tâche 25 : dépendances Gradle contre la base OSV (bloquant pour celles embarquées dans l'APK).
@@ -126,6 +116,14 @@ jobs:
         run: |
           (cd android && gradle -q --no-daemon :app:dependencies --configuration releaseRuntimeClasspath) > "$RUNNER_TEMP/apk-deps.txt"
           python3 scripts/osv-gradle.py "$RUNNER_TEMP/apk-deps.txt"
+      # Règle 3 : aucun service Google embarqué (GrapheneOS sans Play Services).
+      - name: Aucun service Google dans l'APK
+        run: |
+          test -s "$RUNNER_TEMP/apk-deps.txt"
+          if grep -E 'com\.google\.(android\.gms|firebase|android\.play)|com\.android\.billingclient' "$RUNNER_TEMP/apk-deps.txt"; then
+            echo "dépendance de services Google embarquée" >&2
+            exit 1
+          fi
 
   # Tâche 23 : builds reproductibles. Le même commit est construit deux fois, depuis deux dossiers
   # différents, et les empreintes du relais, de la bibliothèque Android et de l'APK doivent être égales.
@@ -153,17 +151,17 @@ jobs:
           java-version: "21"
       # Pas de setup-gradle : son cache repose sur un fournisseur propriétaire. Distribution officielle
       # de Gradle vérifiée par empreinte SHA-256 figée.
-      - name: Gradle 8.14.3 (empreinte SHA-256 figée)
+      - name: Gradle 9.6.0 (empreinte SHA-256 figée)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
-          echo "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-8.14.3/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
       - name: SDK Android (versions figées)
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-              "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
+              "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
       - name: Premier build (dossier a)
         working-directory: a
         run: scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android
@@ -203,14 +201,11 @@ jobs:
         run: |
           semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
           semgrep --test --metrics=off --config .semgrep/android.yml .semgrep/android.kt
-          semgrep --test --metrics=off --config .semgrep/ios.yml .semgrep/ios.swift
-          for f in rs kt swift; do
+          for f in rs kt; do
             semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
           done
-      - name: Code tiers vendu = crate crates.io + correctif documenté
-        run: scripts/check-vendored.sh
       - name: Analyse (télémétrie désactivée)
-        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config .semgrep/ios.yml --config p/rust --config p/kotlin --config p/swift --config p/dockerfile --config p/docker-compose .
+        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
 
   # Tâches 11, 12 et 14 : tests sur le vrai réseau Tor. Relais A déployé tel qu'en production
   # (relay/compose.yml : pm-relay sur un réseau interne, publié en service onion par un conteneur Tor),
@@ -275,19 +270,3 @@ jobs:
       - name: Arrêt
         if: always()
         run: docker compose -f relay/compose.yml down -v
-
-  # Tâche 22 : app iOS (xcframework, tests sur simulateur, compilation de l'app). Manuel uniquement :
-  # les minutes macOS d'un dépôt privé sont facturées 10x (DECISIONS.md, tâche 22).
-  ios:
-    name: App iOS (xcframework, simulateur) — manuel
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain (version figée par rust-toolchain.toml)
-        run: rustup toolchain install
-      - name: protoc et XcodeGen (bouteilles Homebrew vérifiées par SHA-256)
-        run: brew install protobuf xcodegen
-      - run: scripts/ios-build.sh

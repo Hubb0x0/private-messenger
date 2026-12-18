@@ -1,6 +1,6 @@
 [package]
 name = "pm-ffi-bindgen"
-description = "Générateur des liaisons Kotlin et Swift (outil de développement, jamais livré)"
+description = "Générateur des liaisons Kotlin (outil de développement, jamais livré)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -244,26 +244,6 @@ fn registrations_expire_unless_touched_by_their_owner() {
 }
 
 #[test]
-fn apns_targets_need_a_configured_key() {
-    let apns = PushTarget::apns(&[1; 32], false).unwrap();
-    let cmd = Command::WakeRegister {
-        owner_pub: owner().public(),
-        target: apns,
-        cover: CoverRate::Off,
-    };
-    let mut st = state_with(limits());
-    assert_eq!(signed(&mut st, cmd.clone(), &owner(), T0), REFUSED);
-    let mut st = state_with(WakeLimits {
-        apns: true,
-        ..limits()
-    });
-    assert!(matches!(
-        signed(&mut st, cmd, &owner(), T0),
-        Response::WakeId { .. }
-    ));
-}
-
-#[test]
 fn gone_targets_are_forgotten() {
     let mut st = state_with(limits());
     let id = register(&mut st, CoverRate::High, T0);

@@ -16,14 +16,10 @@ pub const MAX_ENDPOINT_LEN: usize = 1000;
 pub const P256DH_LEN: usize = 65;
 /// Secret d'authentification WebPush (RFC 8291 `auth`).
 pub const WEBPUSH_AUTH_LEN: usize = 16;
-/// Longueur minimale d'un jeton APNs (octets).
-pub const MIN_APNS_TOKEN_LEN: usize = 16;
-/// Longueur maximale d'un jeton APNs (octets).
-pub const MAX_APNS_TOKEN_LEN: usize = 128;
 
+/// Seul type de cible : UnifiedPush (le projet est Android uniquement ; les anciens types 2 et 3,
+/// APNs, sont refusés comme tout type inconnu).
 const KIND_UNIFIED_PUSH: u8 = 1;
-const KIND_APNS: u8 = 2;
-const KIND_APNS_SANDBOX: u8 = 3;
 
 /// Service de push qui réveille l'appareil. Il voit **quand** l'appareil est réveillé (jamais pourquoi
 /// ni par qui) ; voir THREAT_MODEL.
@@ -42,13 +38,6 @@ pub enum PushTarget {
         /// Secret d'authentification.
         auth: [u8; WEBPUSH_AUTH_LEN],
     },
-    /// Jeton d'appareil Apple Push Notification service (iOS).
-    Apns {
-        /// Jeton fourni par iOS.
-        token: Vec<u8>,
-        /// Environnement de développement d'Apple (builds de développement).
-        sandbox: bool,
-    },
 }
 
 impl std::fmt::Debug for PushTarget {
@@ -56,7 +45,6 @@ impl std::fmt::Debug for PushTarget {
         // La cible identifie l'appareil auprès du service de push : jamais dans une sortie (règle 5).
         match self {
             Self::UnifiedPush { .. } => f.write_str("PushTarget::UnifiedPush(<masqué>)"),
-            Self::Apns { .. } => f.write_str("PushTarget::Apns(<masqué>)"),
         }
     }
 }
@@ -86,18 +74,6 @@ impl PushTarget {
         }
     }
 
-    /// Jeton APNs validé.
-    pub fn apns(token: &[u8], sandbox: bool) -> Result<Self> {
-        if (MIN_APNS_TOKEN_LEN..=MAX_APNS_TOKEN_LEN).contains(&token.len()) {
-            Ok(Self::Apns {
-                token: token.to_vec(),
-                sandbox,
-            })
-        } else {
-            Err(ProtoError::Malformed)
-        }
-    }
-
     /// Encodage : type (u8) ‖ longueur (u16) ‖ octets ; UnifiedPush : `p256dh ‖ auth ‖ URL`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         let (kind, bytes) = match self {
@@ -114,14 +90,6 @@ impl PushTarget {
                 b.extend_from_slice(endpoint.as_bytes());
                 (KIND_UNIFIED_PUSH, b)
             }
-            Self::Apns { token, sandbox } => (
-                if *sandbox {
-                    KIND_APNS_SANDBOX
-                } else {
-                    KIND_APNS
-                },
-                token.clone(),
-            ),
         };
         out.push(kind);
         // Longueurs bornées par la validation (≤ 1024) : la conversion ne peut pas échouer.
@@ -146,8 +114,6 @@ impl PushTarget {
                     auth.try_into().map_err(|_| ProtoError::Malformed)?,
                 )
             }
-            KIND_APNS => Self::apns(bytes, false),
-            KIND_APNS_SANDBOX => Self::apns(bytes, true),
             _ => Err(ProtoError::Malformed),
         }
     }

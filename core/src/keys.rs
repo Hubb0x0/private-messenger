@@ -2,7 +2,7 @@
 //!
 //! `clé = HKDF-SHA256(sel = secret d'appareil, ikm = Argon2id(phrase de passe, sel), info)`.
 //! Les deux facteurs sont nécessaires : la phrase de passe (connue de l'utilisateur) et le secret
-//! d'appareil (protégé par le keystore matériel : StrongBox / Secure Enclave). Aucune primitive n'est
+//! d'appareil (protégé par le keystore matériel : StrongBox / TEE Android). Aucune primitive n'est
 //! implémentée ici : Argon2id (`argon2`) et HKDF (`hkdf`, `sha2`) proviennent de RustCrypto.
 
 use argon2::{Algorithm, Argon2, Params, Version};

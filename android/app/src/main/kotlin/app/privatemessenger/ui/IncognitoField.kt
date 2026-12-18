@@ -40,7 +40,8 @@ class FieldHandle {
     fun takeSecret(): ByteArray {
         val editable = view?.text ?: return ByteArray(0)
         val chars = CharArray(editable.length)
-        editable.getChars(0, editable.length, chars, 0)
+        // Copie directe dans un tableau effaçable (jamais de `String`, immuable et non effaçable).
+        android.text.TextUtils.getChars(editable, 0, editable.length, chars, 0)
         editable.clear()
         val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(chars))
         chars.fill('\u0000')

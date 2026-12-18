@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tâche 20 : compile la bibliothèque Rust pour Android (arm64-v8a), génère les liaisons Kotlin, puis
 # construit l'APK, exécute les tests (Robolectric) et le lint.
-# Prérequis : ANDROID_HOME (SDK avec platforms;android-36, build-tools;36.1.0, ndk;29.0.14206865),
-# cible Rust aarch64-linux-android, Java 21, Gradle 8.14.
+# Prérequis : ANDROID_HOME (SDK avec platforms;android-37.0, build-tools;37.0.0, ndk;29.0.14206865),
+# cible Rust aarch64-linux-android, Java 21, Gradle 9.6.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

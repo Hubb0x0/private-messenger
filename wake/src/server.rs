@@ -47,8 +47,8 @@ pub trait PushSink: Clone + Send + Sync + 'static {
 }
 
 impl PushSink for Pusher {
-    fn push(&self, due: &DuePush, now: u64) -> impl Future<Output = PushOutcome> + Send {
-        Pusher::push(self, &due.target, now)
+    fn push(&self, due: &DuePush, _now: u64) -> impl Future<Output = PushOutcome> + Send {
+        Pusher::push(self, &due.target)
     }
 }
 

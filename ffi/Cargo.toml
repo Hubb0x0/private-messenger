@@ -1,6 +1,6 @@
 [package]
 name = "pm-ffi"
-description = "Liaison UniFFI du cœur de la messagerie (Kotlin, Swift)"
+description = "Liaison UniFFI du cœur de la messagerie (Kotlin)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

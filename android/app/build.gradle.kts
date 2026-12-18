@@ -2,19 +2,20 @@
 // scripts/android-build.sh dans build/rust/ ; elles ne sont jamais versionnées.
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "app.privatemessenger"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.privatemessenger"
         // Android 9 : StrongBox et clés du keystore matériel.
         minSdk = 28
-        targetSdk = 36
+        // Dernière version d'Android (17) : comportements de sécurité les plus récents (DCL natif sûr,
+        // CT par défaut, durcissement des lancements d'activité en arrière-plan).
+        targetSdk = 37
         versionCode = 1
         versionName = "0.0.1"
         ndk { abiFilters += listOf("arm64-v8a") }
@@ -30,8 +31,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
-    sourceSets["main"].kotlin.srcDir(layout.buildDirectory.dir("rust/bindings"))
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rust/jniLibs"))
+    // Dossiers produits avant Gradle par scripts/android-build.sh (chemins fixes, pas de tâche Gradle).
+    sourceSets["main"].kotlin.directories.add(layout.buildDirectory.dir("rust/bindings").get().asFile.path)
+    sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs").get().asFile.path)
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint {
         warningsAsErrors = false

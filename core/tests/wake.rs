@@ -462,10 +462,7 @@ fn each_unified_push_target_gets_fresh_device_keys() {
             p256dh: kb,
             auth: ab,
         },
-    ) = (&a, &b)
-    else {
-        panic!("cible UnifiedPush attendue");
-    };
+    ) = (&a, &b);
     assert_eq!((ea.as_str(), eb.as_str()), (url, url));
     // Point P-256 non compressé valide, clé et secret d'authentification neufs à chaque fois.
     assert_eq!((ka.len(), ka.first()), (65, Some(&4)));

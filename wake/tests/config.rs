@@ -8,13 +8,7 @@ fn defaults_and_partial_files_are_valid() {
     let c = Config::parse("").unwrap();
     assert_eq!(c, Config::default());
     assert_eq!(c.listen, "127.0.0.1:5224");
-    assert!(!c.limits().unwrap().apns);
-    let c = Config::parse(
-        "max_delay_secs = 300\n[apns]\nteam_id = \"ABCDE12345\"\nkey_id = \"KEY1234567\"\n\
-         topic = \"org.example\"\nkey_file = \"/run/secrets/apns.p8\"\n",
-    )
-    .unwrap();
-    assert!(c.limits().unwrap().apns);
+    let c = Config::parse("max_delay_secs = 300\n").unwrap();
     assert_eq!(c.limits().unwrap().max_delay_secs, 300);
 }
 
@@ -32,8 +26,8 @@ fn invalid_files_are_rejected() {
         "idle_timeout_secs = 0",
         "max_connections = 0",
         "pow_bits = 29",
-        "[apns]\nteam_id = \"A\"",
-        "[apns]\nteam_id = \"A\"\nkey_id = \"B\"\ntopic = \"c\"\nkey_file = \"d\"\nautre = 1",
+        // Ancienne section APNs (iOS abandonné) : champ inconnu, refusée.
+        "[apns]\nteam_id = \"ABCDE12345\"\nkey_id = \"KEY1234567\"\ntopic = \"c\"\nkey_file = \"d\"",
         "= = =",
     ] {
         assert!(Config::parse(bad).is_err(), "{bad}");

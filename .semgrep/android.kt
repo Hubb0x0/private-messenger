@@ -34,3 +34,12 @@ fun prefs(c: android.content.Context) {
     // ok: no-plaintext-preferences-android
     val backend = "setPreference"
 }
+
+fun services() {
+    // ruleid: no-google-services-android
+    val g = com.google.android.gms.common.GoogleApiAvailability.getInstance()
+    // ruleid: no-google-services-android
+    val f = "com.google.firebase:firebase-messaging:24.0.0"
+    // ok: no-google-services-android
+    val z = com.google.zxing.qrcode.QRCodeWriter()
+}

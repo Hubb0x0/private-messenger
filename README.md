@@ -4,6 +4,15 @@ Messagerie privée open source : sans numéro de téléphone ni e-mail, chiffré
 
 > ⚠️ **Prototype en développement.** Ce logiciel n'a fait l'objet d'aucun audit de sécurité externe. Ne l'utilisez pas pour des communications sensibles.
 
+## Plate-forme
+
+**Android uniquement**, sans aucun service Google : l'application fonctionne sur un téléphone sans Play
+Services. Système recommandé : **[GrapheneOS](https://grapheneos.org/)** (mises à jour de sécurité
+rapides, durcissement du système, Play Services absents ou isolés). Il n'y a pas de version iOS : sur
+iPhone, les notifications passent forcément par Apple, les captures d'écran ne peuvent pas être bloquées,
+et le binaire distribué, re-signé par l'App Store, ne peut pas être comparé à un build reproductible
+(`DECISIONS.md`, « Abandon d'iOS »).
+
 ## Principes
 
 - Aucune cryptographie maison : libsignal, OpenMLS, SQLCipher.
@@ -34,12 +43,13 @@ Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MOD
 ## Contre quoi elle ne protège pas
 
 - **Téléphone déjà compromis** (logiciel espion, accès root) ou déverrouillé entre de mauvaises mains : il
-  voit ce que vous voyez. Sur Android, GrapheneOS est recommandé.
+  voit ce que vous voyez. GrapheneOS est recommandé ; l'application avertit si le correctif de sécurité
+  du système est trop ancien.
 - **Vos contacts** : captures d'écran, transferts, appareil d'un contact saisi.
 - **Adversaire global** capable d'observer tout Internet : Tor et le bruit de trafic atténuent la
   corrélation temporelle, sans l'éliminer.
 - **Révéler que vous utilisez Tor** ou cette application : un observateur réseau peut le deviner.
-- **Réveils (notifications), si vous les activez** (désactivés par défaut) : Apple ou votre distributeur
+- **Réveils (notifications), si vous les activez** (désactivés par défaut) : votre distributeur
   UnifiedPush, ainsi que l'opérateur du relais de réveil, apprennent que votre téléphone utilise
   l'application et à quels moments il est réveillé (jamais le contenu, l'expéditeur ni la conversation) ;
   s'ils s'entendent avec votre relais de messages, ils peuvent rapprocher un dépôt et un réveil.

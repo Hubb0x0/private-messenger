@@ -620,7 +620,7 @@ feuilles (THREAT_MODEL).
 - [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 - [x] Tâche 20 — App Android (Compose)
 - [x] Tâche 21 — Notifications Android (connexion persistante ; UnifiedPush en attente de décision)
-- [ ] Tâche 22 — App iOS : **bloquée** — compilation macOS pas encore réussie (correctifs poussés ; job CI refusé par la facturation GitHub Actions) ; notifications : réveils APNs (tâche 21/22 bis)
+- [-] Tâche 22 — App iOS : **abandonnée (décision du propriétaire)** — Android uniquement (DECISIONS « Abandon d'iOS » ; code archivé dans la branche `claude/ios-archive`)
 
 ## Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 Statut : terminée
@@ -731,8 +731,10 @@ aucun journal ; phrase de passe effacée (Kotlin et Rust) ; aucun identifiant d'
 mode connecté documenté (THREAT_MODEL) et désactivé par défaut.
 
 ## Tâche 22 — App iOS (SwiftUI) + notifications aveugles
-Statut : bloquée — terminée seulement après une compilation réussie du job CI macOS (décision du
-propriétaire). Tentative 1 : `sysinfo` incompatible iOS (corrigé, DECISIONS « sysinfo iOS ») ;
+Statut : **abandonnée (décision du propriétaire)** le 2026-12-18 : Android uniquement (DECISIONS
+« Abandon d'iOS »). Code retiré du dépôt, conservé dans la branche `claude/ios-archive` (3ad3ce3).
+Historique ci-dessous (auparavant : bloquée — terminée seulement après une compilation réussie du job
+CI macOS, décision du propriétaire). Tentative 1 : `sysinfo` incompatible iOS (corrigé, DECISIONS « sysinfo iOS ») ;
 tentative 2 : version minimale iOS différente entre Rust et le code C (`___chkstk_darwin`, corrigé dans
 `scripts/ios-build.sh`) ; tentative 3 : **non exécutée**, GitHub refuse de démarrer les jobs (« recent
 account payments have failed or your spending limit needs to be increased »). Notifications : réveils
@@ -847,28 +849,28 @@ Contre-épreuve : l'ancien arbre fait échouer le script. Build Android complet 
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅.
 
 ## Tâche 21/22 bis — Réveils groupés (notifications, option c)
-Statut : terminée (partie iOS compilée uniquement par le job macOS : voir tâche 22, bloquée)
+Statut : terminée (Android uniquement ; la partie iOS — réveils APNs, tests Swift — a été retirée avec
+l'abandon d'iOS, voir « Abandon d'iOS » en fin de fichier)
 Décision du propriétaire (règle 10) : option (c), une seule file de réveil par appareil, **désactivée
-par défaut** ; par défaut Android garde la connexion persistante et iOS n'a pas de notification
-application fermée.
+par défaut** ; par défaut Android garde la connexion persistante.
 Plan :
 - Protocole (`pm-proto`) : commandes `WREG` (enregistrement signé par une clé propre au réveil, preuve
   de travail), `WAKE` (non signée, preuve de travail, sans contenu), `WTOUCH`, `WDEL` ; cible de push
-  (UnifiedPush : URL https ; APNs : jeton) ; classes de réveils factices (aucun, faible, fort).
+  (UnifiedPush : URL https) ; classes de réveils factices (aucun, faible, fort).
 - Relais de réveil (`wake/`, binaire `pm-wake`, distinct de `pm-relay` qui refuse ces commandes et ne
   fait aucune connexion sortante) : délai aléatoire avant chaque push, regroupement des réveils proches,
   plafond horaire, réveils factices tirés au hasard, expiration des inscriptions, aucune journalisation ;
   push sans information (UnifiedPush : corps RFC 8291 chiffrant un octet constant, exigence de la
-  spécification, voir DECISIONS ; APNs : `{"aps":{"content-available":1}}` seul).
+  spécification, voir DECISIONS).
 - Cœur : inscription via Tor, refus si le relais de réveil est l'un de nos relais de messages ;
   adresse de réveil partagée avec les contacts par message chiffré (`Body::WakeAddress`, `WakeClear`) ;
   après chaque dépôt chez un contact, `WAKE` best effort ; réception d'un réveil = relève normale
   (`poll`), rien d'autre ; rotation de l'adresse.
-- FFI, Android (UnifiedPush sans bibliothèque tierce si possible), iOS (APNs) ; écran d'activation qui
+- FFI, Android (UnifiedPush sans bibliothèque tierce si possible) ; écran d'activation qui
   explique ce que le réveil révèle et ne révèle pas.
 Fichiers touchés : `proto/src/{lib,wake}.rs`, `relay/src/state.rs`, `wake/**` (nouveau),
 `transport/src/lib.rs`, `core/src/{messenger,message,wake}.rs`, `ffi/**`, `android/**`, `ios/**`,
-`tests/**`, docs, DECISIONS.
+`tests/**`, docs, DECISIONS (fichiers iOS retirés depuis).
 Risques sécurité : fuite vers le service de push (horaires de réveil : documentée, masquée par délai,
 regroupement et réveils factices) ; relais de réveil et relais de messages complices (corrélation
 temporelle dépôt → réveil : relais distincts, délai, documenté) ; ancien contact qui réveille en boucle
@@ -876,37 +878,35 @@ temporelle dépôt → réveil : relais distincts, délai, documenté) ; ancien 
 push ou identifiant de réveil dans les logs (règle 5) ; parseurs nouveaux (fuzz).
 Tests prévus : décodage strict des nouvelles commandes ; relais de messages qui refuse les commandes
 de réveil et inversement ; délai, regroupement, plafond, réveils factices, expiration, existence non
-révélée ; requête push sans contenu (octet constant chiffré / JSON fixe) contre un vrai serveur HTTP local ; cœur :
+révélée ; requête push sans contenu (octet constant chiffré) contre un vrai serveur HTTP local ; cœur :
 réveil = exactement la même trace de commandes qu'une relève, adresse partagée et oubliée, refus du
 relais de messages comme relais de réveil ; bout en bout : 2 clients, relais, relais de réveil, puits
 de push local ; Kotlin : le récepteur ne lit pas la charge utile.
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ revue ✅ démo ✅
 Notes :
 - Tests : 257 Rust (`cargo test --all`) dont proto (14, décodage strict, graines de fuzz valides), relais
-  de messages qui refuse les réveils, `pm-wake` (état 13, serveur TCP, push WebPush/APNs contre un vrai
+  de messages qui refuse les réveils, `pm-wake` (état 13, serveur TCP, push WebPush contre un vrai
   serveur HTTP local, configuration), cœur (12 : réveil = même trace qu'une relève, désactivé par défaut,
   refus du relais de messages, rotation, perte, prolongation quotidienne, clés neuves), liaison FFI,
   bout en bout `tests/tests/wake_e2e.rs` (2 coffres réels, 2 relais, vrai `pm-wake`, puits de push) ;
   Android 25 (Robolectric : désactivé par défaut, activation par l'écran, réveil = `handleWake` seul quel
   que soit le corps, jeton forgé ignoré, coffre fermé ignoré, désactivation par l'utilisateur, le
-  distributeur ou le mode arrière-plan ; analyse stricte des intentions) ; Swift 12 sur Linux (3 de
-  réveil). Vues SwiftUI et délégué APNs : compilés seulement par le job macOS (tâche 22).
+  distributeur ou le mode arrière-plan ; analyse stricte des intentions).
 - Corrections de tests justifiées dans DECISIONS (règle 6) : clair constant de `ece` (refus du clair
   vide) ; version d'instantané « inconnue » devenue valide.
 - Fuzz (331 s chacun, aucun plantage) : `wake_state` 92 602 exécutions (chemin de clé P-256 valide
   ajouté), `blocks` 2 063 768 (nouvelle graine d'inscription UnifiedPush), `app_message` 4 863 792
   (types 13 et 14), `snapshot` 22 492 692 (version 2).
 - Revue (checklist §7) : aucune crypto maison (`ece`, `p256`, rustls) ; entrées réseau bornées (cible
-  ≤ 1000 o, jeton 16–128 o, décodage strict, point P-256 validé) ; aucun `unwrap` sur donnée externe ;
-  clé APNs et cibles jamais dans un `Debug` ni un log (aucune journalisation) ; comparaisons de jeton
+  ≤ 1000 o, décodage strict, point P-256 validé) ; aucun `unwrap` sur donnée externe ;
+  cibles jamais dans un `Debug` ni un log (aucune journalisation) ; comparaisons de jeton
   en temps constant (Android) ; le relais de messages ne fait toujours aucune connexion sortante ; seul
   `pm-wake` contacte les services de push (HTTPS direct, justifié dans THREAT_MODEL) ; nouvelles
   métadonnées (instants de réveil) documentées et désactivées par défaut ; un réveil ne déclenche
   qu'une relève (A4, testé à chaque niveau) ; aucun destinataire caché (l'adresse de réveil ne va
   qu'aux contacts dont la clé est validée).
 - Avertissement lint Android `ExportedReceiver` conservé et justifié (DECISIONS).
-- Limites ouvertes (AUDIT) : messages de groupe sans réveil ; iOS : réveil sans effet téléphone
-  verrouillé tant que la protection de données « complète » est gardée (décision du propriétaire).
+- Limites ouvertes (AUDIT) : messages de groupe sans réveil.
 
 
 ### 25 c — Campagne longue, revue complète, AUDIT final
@@ -938,3 +938,33 @@ fuzz n.a. revue ✅ démo n.a.
 Notes : 11 zones critiques (libsignal, machine d'état, chiffrement de file, MLS, coffre, relais, Tor,
 réveils, applications, release, chaîne d'approvisionnement) ; 12 questions ouvertes, dont la protection
 de fichiers iOS et l'activation par défaut du bruit de trafic.
+
+## Abandon d'iOS — Android uniquement (décision du propriétaire)
+Statut : terminée (fusion dans `main` après CI verte)
+Plan : (1) archiver 3ad3ce3 (tag `ios-archive` : envoi refusé par le proxy, 403 → branche
+`claude/ios-archive` poussée) ; (2) retirer `ios/`, job macOS, liaisons et tests Swift, chemin APNs de
+`pm-wake` (UnifiedPush gardé), `third_party/sysinfo` et son correctif, `check-vendored.sh`, règles
+semgrep iOS ; (3) docs (CLAUDE, README, FEATURES, THREAT_MODEL, PROTOCOL, BUILD, RELEASE, AUDIT,
+EXTERNAL_AUDIT, DECISIONS) ; (4) tâche 22 abandonnée ; (5) Android sans service Google, targetSdk à
+jour ; (6) boucle complète, CI verte, fusion dans `main`.
+Fichiers touchés : voir DECISIONS « Abandon d'iOS ».
+Risques sécurité : retrait incomplet laissant un chemin APNs accepté (→ types 2/3 refusés et testés) ;
+dépendance qui pointerait encore vers la copie vendue (→ `[patch]` supprimé, checksum crates.io) ;
+montée AGP 9 / Gradle 9.6 (→ métadonnées de vérification régénérées, OSV) ; dépendance Google
+transitive (→ semgrep, étape CI, test).
+Tests : décodage des types 2/3 refusé ; `[apns]` refusé ; toute cible part en UnifiedPush chiffré ;
+`the_app_runs_without_any_google_service` ; règle semgrep avec fixtures.
+Résultat boucle : build ✅ (0 warning) tests ✅ (253 Rust, 0 ignoré ; Android 26 : AppTest 20 dont le
+nouveau test sans Google, UnitTest 6 ; scénario Kotlin des liaisons 1/1) clippy ✅ (aussi toutes
+fonctionnalités) fmt ✅ audit ✅ deny ✅ (aucune dépendance ajoutée ; `h2` retiré) semgrep ✅ (44 règles,
+135 fichiers, 0 alerte ; fixtures 5/5, 1/1, 1/1, 3/3) fuzz ✅ (331 s chacun, 0 plantage : `wake_state`
+39 331 exécutions, `blocks` 2 198 917) revue ✅ démo ✅ (APK de release construit, lint 0 erreur et les
+8 mêmes avertissements ; OSV : 451 dépendances, 143 embarquées, aucune vulnérabilité livrée ; arbre de
+l'APK sans aucun service Google).
+Revue (checklist §7) : aucune crypto ajoutée (code retiré seulement) ; décodage strict conservé, types de
+cible inconnus refusés ; aucun journal ; `pm-wake` ne contacte plus que les points de terminaison
+UnifiedPush inscrits ; aucun code dynamique (la règle D12 a d'ailleurs refusé un `Class.forName` dans le
+nouveau test, remplacé par une simple recherche de fichier `.class`).
+Notes : tests Robolectric sur l'API 36 (Robolectric 4.18.1 ne gère pas l'API 37, DECISIONS) ; tag
+`ios-archive` à pousser par le propriétaire.
+

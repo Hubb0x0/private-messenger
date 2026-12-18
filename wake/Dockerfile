@@ -1,7 +1,7 @@
 # Image du relais de réveil pm-wake. Construction depuis la racine du dépôt :
 #   docker build -f wake/Dockerfile -t pm-wake .
 # Le port 5224 ne doit PAS être publié sur Internet : seul le démon Tor (service onion) doit y accéder.
-# Le relais ouvre des connexions sortantes HTTPS vers les services de push (UnifiedPush, APNs) :
+# Le relais ouvre des connexions sortantes HTTPS vers les distributeurs UnifiedPush :
 # l'image de base fournit les certificats racines du système.
 
 FROM rust:1.97.0-slim-bookworm AS build

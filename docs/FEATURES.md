@@ -32,16 +32,15 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 Facultatif : utilisé seulement par les appareils qui ont activé les réveils (désactivés par défaut).
 - `pm-wake --version` ; `pm-wake --config <fichier.toml>` (voir `wake/wake.example.toml`) : mêmes codes
-  de sortie que `pm-relay`. Clé APNs (`[apns] key_file`, facultative) lue au démarrage, bornée à 4 Kio,
-  gardée en mémoire effaçable, jamais affichée.
+  de sortie que `pm-relay`. Aucune clé à fournir (UnifiedPush sans VAPID) ; une section `[apns]` est
+  refusée comme tout champ inconnu.
 - Service d'inscriptions (PROTOCOL §11.1) : `WAKE_REG`, `WAKE`, `WAKE_TOUCH`, `WAKE_DEL` ; refuse toute
   commande de file (et le relais de messages refuse ses commandes).
-- Envoi des pushs : UnifiedPush (corps RFC 8291 chiffrant un octet constant, sans VAPID) et APNs (réveil
-  en arrière-plan, corps fixe) ; délai aléatoire, regroupement, réveils factices selon la classe choisie
-  par l'appareil, plafond horaire par inscription ; inscription oubliée sur 404/410 du service de push,
+- Envoi des pushs : UnifiedPush uniquement (corps RFC 8291 chiffrant un octet constant,
+  sans VAPID, HTTP/1.1) ; cibles de type APNs (anciens types 2 et 3) refusées ; délai aléatoire,
+  regroupement, réveils factices selon la classe choisie par l'appareil, plafond horaire par inscription ; inscription oubliée sur 404/410 du service de push,
   effacée après `registration_ttl_days` sans prolongation.
-- Connexions sortantes : HTTPS direct vers les seuls points de terminaison inscrits et les serveurs
-  d'Apple (rustls, racines du système, `https` uniquement).
+- Connexions sortantes : HTTPS direct vers les seuls points de terminaison inscrits (rustls, racines du système, `https` uniquement).
 - Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
 - Image Docker : `wake/Dockerfile` (distroless, utilisateur non root, `wake/docker.toml`) ; à publier en
   service onion comme `pm-relay`, et chez un autre opérateur que les relais de messages.
@@ -214,7 +213,7 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 
 ## Liaisons pour les applications (tâche 19, crate `pm-ffi`)
 
-Interface UniFFI appelée par les applications Android (Kotlin) et iOS (Swift) ; elle ne fait que
+Interface UniFFI appelée par les l'application Android (Kotlin) ; elle ne fait que
 traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisés par un verrou) :
 - `create` / `open(dossier_coffre, dossier_tor, phrase_de_passe, secret_appareil)` : coffre chiffré
   (Argon2id par défaut : 64 Mio, 3 itérations) et lien Tor (`pm-transport`) ; secret d'appareil de 32
@@ -243,8 +242,7 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Fonctionnalité Cargo **`in-process-relay`** (désactivée par défaut, jamais dans une application) :
   `InProcessRelay` et `create_in_process` / `open_in_process`, relais en mémoire pour tester les liaisons
   sans réseau.
-- Outil de développement `pm-ffi-bindgen` (binaire `uniffi-bindgen`) : génère les sources Kotlin et
-  Swift depuis la bibliothèque compilée. `scripts/kotlin-bindings-test.sh` : génère les liaisons Kotlin et
+- Outil de développement `pm-ffi-bindgen` (binaire `uniffi-bindgen`) : génère les sources Kotlin depuis la bibliothèque compilée. `scripts/kotlin-bindings-test.sh` : génère les liaisons Kotlin et
   exécute `ffi/kotlin-test` (scénario complet sur la JVM).
 
 ## Application Android (tâche 20, `android/`)
@@ -315,45 +313,15 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
 
-## Application iOS (tâche 22, `ios/`)
+## Plate-forme (Android uniquement)
 
-SwiftUI, iOS 17+. Paquet Swift `ios/Package.swift` : `PmFFI` (liaisons UniFFI générées + pont
-`CoreError` qui rend public le type d'erreur), `PMKit` (modèle, stockage du secret, vues) ; application
-dans `ios/App` (projet Xcode généré par XcodeGen depuis `ios/project.yml`). Mêmes règles qu'Android :
-aucun SDK tiers, aucun journal, aucun réseau depuis Swift (règles semgrep `.semgrep/ios.yml`), aucun
-identifiant d'appareil.
-- **Comportement identique à Android** (`AppModel`, même logique et mêmes réglages stockés dans le
-  coffre) : création du compte, déverrouillage, contacts, invitations par lien et QR, conversation
-  (modification, suppression pour tous, pièces jointes de 1 Mio au plus, images décodées avec une
-  taille bornée), messages éphémères, sécurité du contact (numéro et QR, acceptation d'une nouvelle
-  clé), réglages (relais, délai de verrouillage, expiration des contacts et de l'identité, bruit de
-  trafic), verrouillage automatique (arrière-plan selon le délai, 5 minutes sans interaction).
-- **Secret d'appareil** (`SecureEnclaveDeviceSecret`) : 32 octets aléatoires chiffrés (ECIES P-256,
-  AES-GCM) par une clé de la Secure Enclave, utilisable seulement appareil déverrouillé et propre à
-  l'appareil (`WhenUnlockedThisDeviceOnly`) ; combiné par le cœur à la phrase de passe.
-- **Stockage** : coffre dans `Application Support`, exclu de la sauvegarde iCloud et iTunes
-  (`isExcludedFromBackup`), protection de fichier `complete` (illisible appareil verrouillé).
-- **Écran** : iOS ne permet pas d'interdire les captures. À la place : un cache opaque couvre
-  l'application dès qu'elle quitte le premier plan (aperçu du sélecteur d'apps) et pendant tout
-  enregistrement ou recopie de l'écran (`isCaptured`).
-- **Clavier** : claviers tiers refusés par l'application ; champs sans correction ni suggestions
-  (`autocorrectionDisabled`, `textContentType` vide) ; la phrase de passe est saisie dans des champs
-  sécurisés et effacée après usage.
-- **Presse-papiers** : lien d'invitation copié en local seulement (pas de presse-papiers universel),
-  expirant après 2 minutes.
-- **Correctif ancien** (F17) : avertissement si la version majeure d'iOS est antérieure à la version
-  courante connue.
-- **Réveils APNs (tâches 21/22 bis)**, **désactivés par défaut**, écran « Réveils : explication et
-  réglage » : jeton APNs demandé seulement à l'activation (avec l'autorisation d'afficher des
-  notifications), inscription auprès du relais de réveil choisi (différent du relais de messages),
-  renouvelée si iOS change le jeton ; notification distante en arrière-plan (`remote-notification`, seul
-  mode d'arrière-plan) → `handleWake` (une relève ordinaire ; `userInfo` jamais lu), puis notification
-  locale « Nouveau message » (texte fixe, identifiant unique remplacé) s'il y a du nouveau ;
-  désactivation et réveils perdus (`WakeLost`) signalés. Sans réveils, l'application relève les messages
-  seulement au premier plan.
-- Construction : `scripts/swift-test.sh` (Linux ou macOS : modèle et liaisons testés contre le vrai
-  cœur Rust) ; `scripts/ios-build.sh` (macOS + Xcode : xcframework, tests sur simulateur, application).
-  Les vues SwiftUI et le code propre à iOS ne sont compilés que par ce second script.
+- Seule application : Android (minSdk 28, **targetSdk 37**, Android 17). Système recommandé :
+  **GrapheneOS**. L'application iOS (tâche 22) est abandonnée (décision du propriétaire, `DECISIONS.md`,
+  « Abandon d'iOS ») ; son code est conservé dans la branche `claude/ios-archive`.
+- **Aucun service Google** : ni Play Services, ni Firebase, ni Play Integrity, ni bibliothèque de
+  facturation ; l'application fonctionne sur un téléphone sans Play Services. Vérifié par la règle
+  semgrep `no-google-services-android`, par l'étape CI « Aucun service Google dans l'APK » (arbre des
+  dépendances de l'APK) et par le test Robolectric `the_app_runs_without_any_google_service`.
 
 ## Builds reproductibles (tâche 23, outils de build, jamais livrés)
 
@@ -380,19 +348,16 @@ identifiant d'appareil.
 
 - Règle semgrep `.semgrep/dynamic-code.yml` (règle D12) : interdit tout chargement de code dynamique
   (Rust : `libloading`, `dlopen`, `Command::new` côté client ; Android : chargeurs de classes, réflexion,
-  WebView ; iOS : `dlopen`, `NSClassFromString`, WebKit, JavaScriptCore), avec fixtures de test.
+  WebView), avec fixtures de test.
 - Job `reproducible` (tâche 23) : chaque commit construit deux fois depuis deux dossiers
   différents ; empreintes identiques exigées (relais, `libpm_ffi.so`, APK non signé).
 - Job `android` (tâche 20) : bibliothèque Rust pour arm64-v8a (NDK), liaisons Kotlin, APK de release,
   tests Robolectric et lint ; dépendances Gradle vérifiées par empreinte
   (`android/gradle/verification-metadata.xml`).
-- Tâche 22 : paquet Swift iOS compilé et testé sur Linux contre le cœur Rust (job `bindings`, chaîne
-  Swift vérifiée par signature) ; job `ios` (macOS : xcframework, simulateur, application) lancé
-  manuellement seulement ; règles semgrep `.semgrep/ios.yml` (aucun journal, aucun réseau depuis Swift,
-  aucun identifiant d'appareil) et jeu `p/swift`.
 - Règles semgrep `.semgrep/android.yml` (tâche 20) : aucune journalisation (règle 5), aucune connexion
   réseau depuis Kotlin (Tor seulement, via le cœur), aucun identifiant d'appareil (règle F18), aucune
-  préférence en clair (`SharedPreferences`, `DataStore`) ; plus le jeu `p/kotlin`.
+  préférence en clair (`SharedPreferences`, `DataStore`), aucun service Google (Play Services,
+  Firebase, Play, facturation) ; plus le jeu `p/kotlin`.
 - Test `tests/tests/readme.rs` (règle F19) : le README dit contre quoi l'application protège et contre quoi
   non, sans jamais se dire « inviolable ».
 
