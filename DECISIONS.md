@@ -660,3 +660,37 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   (SHA-256 identiques, SHA-1 conformes au `.sha1` publié). Par ailleurs, le job n'utilise plus
   `setup-gradle` (son cache repose sur un fournisseur propriétaire, inutile ici) mais la distribution
   officielle de Gradle vérifiée par empreinte SHA-256 figée.
+  Second passage : un build complet avec un cache Gradle **vide** et vérification en mode
+  « lenient » a listé quatre autres POM parents (`guava-parent` 33.3.1-android et 33.7.2-jre,
+  `bc-jdk18on-bom` 1.86.2, `kotlinx-coroutines-bom` 1.8.1), ajoutés de la même façon ; build strict
+  avec cache vide ensuite réussi (APK, tests, lint).
+- **Clé de signature Swift versionnée** (`scripts/swift-release-key.asc`, empreinte figée) : le
+  téléchargement de `swift.org/keys/all-keys.asc` échouait par intermittence en CI ; la clé versionnée
+  supprime aussi la confiance accordée au téléchargement de la clé.
+
+## 2026-12-18 — Tâche 24 : releases signées et journal de transparence
+
+- **Outil `pm-release`** (crate `release/`, jamais livré) : clé Ed25519 hors ligne, journal en ajout
+  seul `transparency/releases.log`, vérification des releases et des témoins. Format et procédure :
+  `docs/RELEASE.md`.
+- **Dépendances** : aucune nouvelle dans `Cargo.lock`. Le crate réutilise des versions déjà présentes
+  et déjà inscrites ici : `ed25519-dalek` 3.0.0 (BSD-3-Clause, fonctionnalité `zeroize`, vérification
+  stricte `verify_strict`), `sha2` 0.11 (MIT OR Apache-2.0), `rand` 0.9 (aléa du système pour
+  `keygen`), `zeroize` 1.8.2. Alternatives écartées : `minisign`/`signify` (outils externes, autre
+  format, pas de journal), Sigstore Rekor (service tiers en ligne, contraire aux clés hors ligne et à
+  l'absence de serveur obligatoire), arbre de Merkle façon Certificate Transparency (plus complexe ;
+  un journal de quelques lignes par an se vérifie en entier).
+- **Pourquoi un chaînage en plus des signatures** : avec la seule signature, l'éditeur (ou un voleur
+  de la clé) pourrait retirer ou remplacer une entrée en re-signant. Le chaînage rend toute réécriture
+  visible aux témoins qui gardent une copie (`witness`) ; testé par mutation (retirer la vérification
+  du chaînage fait échouer `spliced_logs_signed_with_the_same_key_are_refused`).
+- **Clé de release non générée ici** : une clé produite dans un conteneur de développement en ligne ne
+  serait pas « hors ligne » (règle D14). Le propriétaire la génère lui-même (`docs/RELEASE.md`) ; la
+  CI vérifie le journal dès que `transparency/release-key.pub` existe, et exige un journal vide avant.
+- **Les applications ne lisent pas le journal** (règle D13 : aucun canal de mise à jour) ; la
+  vérification revient aux distributeurs et aux utilisateurs. Rotation de clé : hors du format v1.
+- **semgrep** : `std::env::temp_dir` remplacé par `tempfile` dans les tests (dépendance de
+  développement déjà présente) ; `args_os` du binaire exempté par un `nosemgrep` ciblé, comme pour le
+  relais (argv[0] ignoré, aucun argument ne sert à une décision de sécurité). Le test du CLI appelle la
+  bibliothèque (`pm_release::cli::run`) au lieu de lancer le binaire, pour ne pas élargir la règle D12
+  (`Command::new`).

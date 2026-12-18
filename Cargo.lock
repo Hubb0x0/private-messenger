@@ -3805,6 +3805,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-release"
+version = "0.0.1"
+dependencies = [
+ "ed25519-dalek 3.0.0",
+ "rand 0.9.5",
+ "sha2 0.11.3",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "pm-transport"
 version = "0.0.1"
 dependencies = [

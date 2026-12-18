@@ -1,0 +1,28 @@
+[package]
+name = "pm-release"
+description = "Signature hors ligne des releases et journal de transparence en ajout seul (outil, jamais livré)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pm-release"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+rand = "0.9.4"
+sha2 = "0.11.0"
+zeroize = "1.8.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

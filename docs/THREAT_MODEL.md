@@ -92,6 +92,11 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   en CI à chaque commit depuis deux dossiers différents ; `scripts/verify-build.sh`). Non couverts :
   image Docker du relais, application iOS. Une reproduction par la même chaîne d'outils (rustc, NDK,
   Gradle téléchargés) ne protège pas contre une chaîne d'outils compromise en amont.
+- **État (tâche 24)** : journal de transparence `transparency/releases.log` signé hors ligne et chaîné
+  (`pm-release`, `docs/RELEASE.md`). Une version ciblée absente du journal, ou dont les empreintes
+  diffèrent, est refusée par `pm-release verify` ; une réécriture du journal est détectée par les
+  témoins. Les applications ne le consultent pas elles-mêmes (règle D13) : la protection repose sur
+  les distributeurs et utilisateurs qui vérifient. Clé de release pas encore générée.
 
 ### A6 — Homme du milieu lors de l'ajout d'un contact
 - **Capacités** : intercepte ou remplace une invitation (lien relayé par un canal non sûr).

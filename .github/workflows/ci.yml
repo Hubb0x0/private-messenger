@@ -40,6 +40,14 @@ jobs:
       # Tâche 19 : interface des liaisons, avec le relais en mémoire (fonctionnalité de test).
       - run: cargo clippy -p pm-ffi --all-targets --features in-process-relay --locked -- -D warnings
       - run: cargo test -p pm-ffi --features in-process-relay --locked
+      # Tâche 24 : journal de transparence vérifié en entier dès que la clé de release est publiée.
+      - name: Journal de transparence des releases
+        run: |
+          if [ -f transparency/release-key.pub ]; then
+            cargo run -q -p pm-release --locked -- check transparency/release-key.pub transparency/releases.log
+          else
+            test ! -s transparency/releases.log
+          fi
 
   # Tâche 19 : liaisons générées par UniFFI. Kotlin : scénario complet exécuté sur la JVM (relais en
   # mémoire, sans réseau). Swift : paquet PMKit compilé et testé sur Linux contre le cœur Rust.

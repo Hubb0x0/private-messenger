@@ -35,7 +35,7 @@ toute diffusion publique.
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
 | D13 pas de canal de mise à jour propre | aucun code de mise à jour ; aucun réseau hors du cœur dans les applications | règles semgrep `android.yml`, `ios.yml` (aucun réseau depuis Kotlin/Swift) ; test dédié : Phase 6 |
-| D14 clés de release hors ligne, journal | à faire | tâches 23–24 |
+| D14 clés de release hors ligne, journal | `pm-release` : clé générée hors ligne, journal signé et chaîné ; builds reproductibles (tâche 23) | `release/tests/{log,cli}.rs` (falsification, réécriture, version absente, artefact piégé) ; job CI `reproducible` ; fuzzing `release_log` |
 | E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
 | E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker + service onion) | test e2e à deux relais (tâche 10) ; via Tor sur deux relais de déploiements différents (tâche 14) |
 | F17 correctif de sécurité de l'OS | avertissement Android (`SECURITY_PATCH` > 90 jours) et iOS (version majeure) | `UnitTest.kt`, `FormatTests` (Swift) |

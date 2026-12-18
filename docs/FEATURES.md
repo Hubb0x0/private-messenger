@@ -302,6 +302,15 @@ identifiant d'appareil.
   commit courant et écrit `SHA256SUMS` ; `scripts/verify-build.sh` : reconstruit et compare à un
   `SHA256SUMS` publié. Détails : `docs/BUILD.md`.
 
+## Releases signées et journal de transparence (tâche 24, outil `pm-release`, jamais livré)
+
+- `pm-release keygen` (clé Ed25519 hors ligne, fichier `0600`, jamais écrasé), `sign` (inscrit une
+  version et l'empreinte de son `SHA256SUMS` au journal), `verify` (release inscrite, manifeste et
+  artefacts identiques), `witness` (le nouveau journal prolonge l'ancien), `check` (journal entier).
+- Journal `transparency/releases.log` : lignes signées et chaînées par SHA-256, format strict
+  (`docs/RELEASE.md`). La CI vérifie le journal dès que la clé publique est versionnée.
+- Les applications n'ont toujours aucun canal de mise à jour (règle D13).
+
 ## Contrôles automatiques (CI)
 
 - Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par

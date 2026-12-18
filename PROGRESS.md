@@ -752,6 +752,13 @@ Revue (checklist §7) : aucune crypto maison (CryptoKit/Security pour le secret 
 système) ; aucun réseau ni journal en Swift ; aucun identifiant d'appareil ; erreurs sans détail ;
 coffre exclu des sauvegardes ; limites documentées (THREAT_MODEL).
 
+# Phase 6 — Confiance et durcissement
+
+- [x] Tâche 23 — Builds reproductibles + script de vérification (relais, APK non signé)
+- [x] Tâche 24 — Mises à jour signées + journal de transparence (clé de release à générer hors ligne par le propriétaire)
+- [ ] Tâche 25 — Campagne de fuzzing longue, revue complète, `docs/AUDIT.md` final
+- [ ] Tâche 26 — Préparation d'un audit externe
+
 ## Tâche 23 — Builds reproductibles + script de vérification
 Statut : terminée (relais et APK non signé ; image Docker et iOS hors portée, documentés)
 Plan : script de build depuis un commit propre avec chemins et environnement fixés, empreintes
@@ -769,3 +776,28 @@ dépendance) semgrep ✅ fuzz n.a. revue ✅ démo ✅ (empreintes identiques ci
 Revue (checklist §7) : aucun secret ni donnée utilisateur dans les chaînes gravées ; aucun réseau
 ajouté aux applications ; le script refuse un arbre modifié ; les deux builds de la CI partent de deux
 extractions distinctes.
+
+## Tâche 24 — Mises à jour signées + journal de transparence
+Statut : terminée (outil, format, procédure, CI) ; clé de release à générer hors ligne par le
+propriétaire (aucune release publiée avant)
+Plan : outil `pm-release` (keygen, sign, verify, witness, check), journal `transparency/releases.log`
+signé (Ed25519) et chaîné (SHA-256), procédure `docs/RELEASE.md`, vérification du journal en CI.
+Fichiers touchés : `release/**` (nouveau crate, fuzz compris), `transparency/`, `Cargo.toml`,
+`.github/workflows/ci.yml`, docs.
+Risques sécurité : clé de release exposée (A1, D14) ; journal réécrit sans être vu ; parseur de
+journal ou de manifeste qui panique ou accepte des variantes ; chemin d'artefact sortant du dossier.
+Tests : 12 tests (release inscrite et vérifiée ; version absente ou manifeste différent refusés ;
+retrait, échange, modification, duplication d'entrée et autre clé refusés ; journaux raboutés de même
+clé refusés par le chaînage ; version publiée deux fois refusée ; ajout avec une autre clé refusé ;
+réécriture détectée par `extends` ; formats non canoniques refusés ; clé publique stricte ; A1 à la
+compilation ; scénario CLI complet : clé `0600` jamais écrasée, artefact piégé refusé, témoin).
+Tests de mutation : retirer la vérification de signature ou du chaînage fait échouer un test (le
+second a demandé l'ajout du test des journaux raboutés).
+Résultat boucle : build ✅ (0 warning) tests ✅ (210, 0 ignoré) clippy ✅ fmt ✅ audit ✅ deny ✅ (aucune
+nouvelle dépendance dans `Cargo.lock`) semgrep ✅ (0 résultat après correction : `tempfile`, exemption
+`args_os` ciblée) fuzz ✅ (`release_log`, 331 s, 2,09 M exécutions, 0 plantage) revue ✅ démo ✅ (binaire :
+keygen, sign, verify OK, version absente refusée code 1, usage code 2).
+Revue (checklist §7) : aucune primitive maison (ed25519-dalek strict, sha2) ; entrées bornées
+(16 Kio, 64 artefacts, 4 Mio de journal, noms et versions en liste blanche) ; aucun unwrap sur données
+externes ; graine effacée (`Zeroizing`, `ZeroizeOnDrop`) ; clé secrète jamais affichée ; aucun réseau ;
+outil jamais livré dans les applications (D13).
