@@ -10,6 +10,38 @@ Messagerie privée open source : sans numéro de téléphone ni e-mail, chiffré
 - Aucun identifiant global, aucune télémétrie.
 - Sécurité vérifiable : code ouvert et builds reproductibles.
 
+## Contre quoi l'application protège
+
+Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MODEL.md` pour le détail) :
+
+- **Lecture des messages par un relais, son opérateur ou quiconque le saisit** : chiffrement de bout en bout
+  (libsignal, PQXDH + Double Ratchet) puis chiffrement de file ; le relais ne stocke que des blobs de
+  taille fixe, à durée de vie limitée.
+- **Relais hostile** qui forge, rejoue ou altère des messages, ou tente d'obtenir des clés : aucun message
+  réseau ne déclenche d'action (pas de commande, d'export ni d'effacement à distance), aucune clé privée ne
+  quitte l'appareil, un message forgé ou rejoué est rejeté.
+- **Enregistrement du trafic puis vol d'une clé plus tard** : confidentialité persistante (les clés
+  usagées sont effacées), couche post-quantique contre un déchiffrement futur.
+- **Homme du milieu à l'ajout d'un contact** : empreinte de la clé d'identité dans l'invitation, numéro de
+  sécurité, et tout changement de clé d'un contact bloque l'envoi jusqu'à votre validation explicite.
+- **Identification par un compte** : ni numéro de téléphone, ni e-mail, ni identifiant global.
+- **Relier vos conversations entre elles** (côté relais) : une file différente par contact et par sens,
+  éventuellement sur des relais différents ; trafic client via Tor (en cours d'intégration).
+- **Éditeur de l'application** : aucune clé maîtresse ni destinataire caché, relais interchangeables et
+  auto-hébergeables, aucun code téléchargé à l'exécution (builds reproductibles prévus).
+
+## Contre quoi elle ne protège pas
+
+- **Téléphone déjà compromis** (logiciel espion, accès root) ou déverrouillé entre de mauvaises mains : il
+  voit ce que vous voyez. Sur Android, GrapheneOS est recommandé.
+- **Vos contacts** : captures d'écran, transferts, appareil d'un contact saisi.
+- **Adversaire global** capable d'observer tout Internet : Tor et le bruit de trafic atténuent la
+  corrélation temporelle, sans l'éliminer.
+- **Révéler que vous utilisez Tor** ou cette application : un observateur réseau peut le deviner.
+- **Phrase de passe faible** ou divulguée.
+- **Déni de service** : un relais peut refuser ou perdre des messages (il ne peut pas les lire).
+- **Défauts non encore découverts** : aucune garantie absolue n'existe ; ce logiciel n'est pas audité.
+
 ## Documentation
 
 - `docs/THREAT_MODEL.md` — modèle de menace (ce qui est protégé, contre qui, et ce qui ne l'est pas).

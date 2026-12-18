@@ -1,0 +1,43 @@
+# Règle anti-compromission D12 (CLAUDE.md §1 bis) : aucun chargement de code dynamique.
+# Le code exécuté par l'application est exclusivement celui du binaire publié (builds reproductibles) :
+# ni bibliothèque chargée à l'exécution, ni classe téléchargée, ni script, ni WebView distante.
+rules:
+  - id: no-dynamic-code-rust
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Chargement de code dynamique ou exécution d'un programme externe interdit côté client (règle D12) :
+      libloading, dlopen/dlsym, Command::new.
+    pattern-regex: '\b(libloading|dlopen|dlsym|Command::new)\b'
+    paths:
+      include:
+        - "*.rs"
+      exclude:
+        - "/relay/"
+        - "/scripts/"
+        - "**/build.rs"
+
+  - id: no-dynamic-code-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Chargement de code dynamique interdit sur Android (règle D12) : chargeurs de classes, réflexion par
+      nom, bibliothèque native au chemin variable, WebView ou JavaScript.
+    pattern-regex: '\b(DexClassLoader|PathClassLoader|InMemoryDexClassLoader|BaseDexClassLoader|DelegateLastClassLoader|URLClassLoader|Class\.forName|System\.load\b|Runtime\.getRuntime\(\)\.exec|WebView|loadUrl|evaluateJavascript|addJavascriptInterface|ScriptEngine)'
+    paths:
+      include:
+        - "*.kt"
+        - "*.kts"
+        - "*.java"
+
+  - id: no-dynamic-code-ios
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      Chargement de code dynamique interdit sur iOS (règle D12) : dlopen, NSClassFromString, Bundle
+      chargé à l'exécution, WebKit ou JavaScriptCore.
+    pattern-regex: '\b(dlopen|dlsym|NSClassFromString|NSSelectorFromString|Bundle\(path:|\.load\(\)|WKWebView|UIWebView|JSContext|evaluateJavaScript|JavaScriptCore|WebKit)\b'
+    paths:
+      include:
+        - "*.swift"
+        - "*.m"

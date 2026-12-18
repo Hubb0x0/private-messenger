@@ -55,8 +55,22 @@ Chaque installation génère localement, au premier lancement :
   comparaison est en temps constant (libsignal). Entrée scannée bornée à 1 024 octets.
 - **Changement de clé** (implémenté, tâche 6) : une clé d'identité différente reçue pour un contact connu
   (bundle ou message PreKey) est **refusée** et mise en attente ; la conversation passe « non vérifiée »
-  avec une alerte visible. Seule une acceptation explicite de l'utilisateur remplace la clé ; l'alerte reste
-  affichée jusqu'à une nouvelle vérification.
+  avec une alerte visible. **Tant que le changement est en attente, aucun message ne part vers ce contact**
+  (`IdentityChanged`, règle C9). Seule une acceptation explicite de l'utilisateur remplace la clé ; l'envoi
+  reprend une fois la session ouverte avec la nouvelle clé ; l'alerte reste affichée jusqu'à une nouvelle
+  vérification.
+- **Effacement des clés usagées** (règles B6, B7) : chaque bundle sert à une seule invitation. Dès que le
+  premier message PreKey est accepté (après vérification AEAD par libsignal), la pré-clé unique, la pré-clé
+  Kyber puis la pré-clé signée du bundle sont effacées (enregistrements conservés sérialisés dans des
+  tampons `Zeroizing`). Un bundle dont l'invitation expire ou est supprimée est effacé en entier. Une
+  pré-clé signée ne vit donc jamais plus longtemps que son invitation (7 jours). Les clés de message
+  déjà utilisées sont supprimées par le Double Ratchet de libsignal.
+- **Types secrets** (règle A1) : phrase de passe, secret d'appareil, clé de stockage, clés de file, identité
+  et clés d'authentification de file vivent dans les modules `pm_core::secrets` / `pm_proto::secrets` ;
+  ils ne sont ni affichables ni sérialisables et n'exposent jamais leurs octets hors du crate.
+- **Bundle de clés publiques** (règle A2) : seul `PublicKeyBundle` fait sortir des clés de l'appareil
+  (clés publiques et signatures). L'empreinte d'une clé d'identité est
+  `SHA-256("pm-identity-fp-v1" ‖ clé d'identité sérialisée (33 octets))`.
 
 ## 3. Files (tâches 7, 8)
 
@@ -140,10 +154,12 @@ génère un bundle libsignal neuf (pré-clé unique, pré-clé signée, pré-cl�
 (entiers big-endian) :
 
 ```
-Invitation v1 = version u8 (= 1)
+Invitation v2 = version u8 (= 2)
               | expires_at u64 (secondes Unix ; création + 7 jours)
               | relay_len u8 | relay (1 à 255 octets, [a-z0-9._:-])
               | send_id (32) | clé de file (32)
+              | empreinte de la clé d'identité d'Alice (32)
+              | PublicKeyBundle :
               | registration_id u32 | device_id u8
               | pré-clé unique : id u32 | clé publique (33)
               | pré-clé signée : id u32 | clé publique (33) | signature (64)
@@ -156,6 +172,13 @@ Invitation v1 = version u8 (= 1)
 - Décodage strict : taille exacte, clés validées par libsignal et sous forme canonique (ré-encodage
   identique), aucun octet superflu. Les signatures des pré-clés sont vérifiées par libsignal à
   l'ouverture de session.
+- **Empreinte d'identité** (règle C11) : une invitation dont l'empreinte ne correspond pas à la clé
+  d'identité du bundle est refusée (`IdentityMismatch`) ; après l'ouverture de session, Bob vérifie encore
+  que l'identité retenue pour Alice a bien cette empreinte, sinon il oublie la session et n'envoie rien.
+  L'empreinte peut être comparée hors bande (affichage, QR).
+- **Clé de file** : c'est un secret **partagé avec le seul contact** ; elle voyage dans l'invitation (canal
+  choisi par l'utilisateur) ou chiffrée de bout en bout dans la demande, jamais vers le relais. Quiconque
+  intercepte le lien avant Bob peut s'y substituer : le numéro de sécurité le révèle (§2, menace A6).
 - **Usage unique** garanti par le relais : une file n'accepte qu'un seul dépôt non signé. Il n'y a donc pas
   de champ `nonce`. Une seconde acceptation est refusée et l'accepteur détruit aussitôt sa file de réponse.
 - **Expiration** : vérifiée par l'accepteur (`Expired`) ; l'invitant détruit la file (`DEL`) au premier
@@ -189,7 +212,13 @@ type 10 prêt         : (vide)
 
 La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
 local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
-inattendu à cette étape) est acquitté et ignoré, sans réponse.
+inattendu à cette étape, type inconnu, mauvaise version, champ en trop) est acquitté et ignoré, sans
+réponse (règle A3).
+
+**Aucune commande à distance** (règle A4) : hors des trois étapes ci-dessus, dans l'ordre et une seule
+fois, un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
+réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
+sécurité : les seules commandes émises lors d'une relève sont `RECV` et `ACK`.
 
 ### 4.3 Suppression d'un contact
 `DEL` sur la file de réception, puis oubli local de la session libsignal et des clés de file (même si le

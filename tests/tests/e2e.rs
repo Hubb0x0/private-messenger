@@ -10,9 +10,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pm_core::invitation::Invitation;
-use pm_core::keys::{DeviceSecret, KdfParams};
+use pm_core::keys::KdfParams;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress};
+use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::{ContactId, Trust};
 use pm_core::store::Store;
 use pm_e2e::TcpLink;
@@ -54,12 +55,12 @@ fn client(device: u8) -> Client {
     let kdf = KdfParams::new(256, 1, 1).unwrap();
     let store = Store::create(
         dir.path(),
-        b"phrase de passe",
-        &DeviceSecret::from_bytes([device; 32]),
+        &Passphrase::new(b"phrase de passe").unwrap(),
+        &DeviceSecret::from_bytes(&mut [device; 32]),
         kdf,
     )
     .unwrap();
-    let messenger = Messenger::new(store.identity_key_pair().unwrap()).unwrap();
+    let messenger = Messenger::new(&store.identity().unwrap()).unwrap();
     Client {
         _dir: dir,
         messenger,

@@ -15,7 +15,7 @@ fn nonce(b: u8) -> SessionNonce {
 
 fn new_cmd() -> Command {
     Command::New {
-        recipient_pub: AuthKey::from_bytes([5; 32]).public(),
+        recipient_pub: AuthKey::from_seed(&mut [5; 32]).public(),
     }
 }
 
@@ -70,7 +70,7 @@ fn pow_field_roundtrips_in_blocks() {
     assert_eq!(c.pow(), 0x0102_0304_0506_0708);
     let d = SignedCommand::decode(&c.encode()[..]).unwrap();
     assert_eq!(d, c);
-    let k = AuthKey::from_bytes([1; 32]);
+    let k = AuthKey::from_seed(&mut [1; 32]);
     let s = SignedCommand::sign(new_cmd(), &k, &nonce(1))
         .solve_pow(&nonce(1), 8)
         .unwrap();
@@ -93,7 +93,7 @@ fn hello_announces_difficulty() {
 
 #[test]
 fn only_unauthenticated_commands_need_a_proof() {
-    let k = AuthKey::from_bytes([1; 32]);
+    let k = AuthKey::from_seed(&mut [1; 32]);
     let n = nonce(1);
     assert!(SignedCommand::sign(new_cmd(), &k, &n).needs_pow());
     assert!(SignedCommand::unsigned(send_cmd(1)).needs_pow());

@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::message::{APP_MESSAGE_LEN, VERSION};
 use crate::messenger::RelayAddress;
-use crate::queue::{QUEUE_KEY_LEN, QueueKey};
+use crate::secrets::{QUEUE_KEY_LEN, QueueKey};
 
 const KIND_REQUEST: u8 = 8;
 const KIND_ACCEPT: u8 = 9;
@@ -82,7 +82,7 @@ impl Handshake {
                 out.push(u8::try_from(r.len()).map_err(|_| Error::Malformed)?);
                 out.extend_from_slice(r);
                 out.extend_from_slice(send_id.as_bytes());
-                out.extend_from_slice(queue_key.as_bytes());
+                out.extend_from_slice(queue_key.expose());
                 out.extend_from_slice(sender_pub);
             }
             Handshake::Accept { sender_pub } => {
@@ -126,7 +126,7 @@ impl Handshake {
                 Handshake::Request {
                     relay,
                     send_id: SendId::from_bytes(*send_id),
-                    queue_key: QueueKey::from_bytes(*key),
+                    queue_key: QueueKey::from_bytes(key),
                     sender_pub: *sender_pub,
                 }
             }

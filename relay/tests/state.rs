@@ -19,10 +19,10 @@ fn nonce() -> SessionNonce {
     SessionNonce::from_bytes([7; 32])
 }
 fn rk() -> AuthKey {
-    AuthKey::from_bytes([1; 32])
+    AuthKey::from_seed(&mut [1; 32])
 }
 fn sk() -> AuthKey {
-    AuthKey::from_bytes([2; 32])
+    AuthKey::from_seed(&mut [2; 32])
 }
 fn blob(b: u8) -> Blob {
     Blob::from_bytes(&[b; BLOB_LEN]).unwrap()
@@ -465,7 +465,7 @@ fn new_queue_requires_proof_of_work() {
     })
     .unwrap();
     let n = st.session_nonce();
-    let k = AuthKey::from_bytes([4; 32]);
+    let k = AuthKey::from_seed(&mut [4; 32]);
     let cmd = Command::New {
         recipient_pub: k.public(),
     };
@@ -488,7 +488,7 @@ fn unsigned_send_requires_proof_signed_send_does_not() {
     })
     .unwrap();
     let n = st.session_nonce();
-    let k = AuthKey::from_bytes([4; 32]);
+    let k = AuthKey::from_seed(&mut [4; 32]);
     let Response::Ids { recv_id, send_id } = st.handle(
         &SignedCommand::sign(
             Command::New {
@@ -513,7 +513,7 @@ fn unsigned_send_requires_proof_signed_send_does_not() {
     let ok = SignedCommand::unsigned(send(1)).solve_pow(&n, 10).unwrap();
     assert_eq!(st.handle(&ok, &n, H), Response::Ok);
     // Dépôts signés par la clé d'envoi enregistrée : aucune preuve exigée.
-    let sender = AuthKey::from_bytes([6; 32]);
+    let sender = AuthKey::from_seed(&mut [6; 32]);
     let key = Command::Key {
         recv_id,
         sender_pub: sender.public(),

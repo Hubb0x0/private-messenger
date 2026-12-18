@@ -3,11 +3,12 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pm_core::queue::{MAX_BLOB_PAYLOAD, QueueKey, open_blob, seal_blob};
+use pm_core::queue::{MAX_BLOB_PAYLOAD, open_blob, seal_blob};
+use pm_core::secrets::QueueKey;
 use pm_proto::{BLOB_LEN, Blob, SendId};
 
 fuzz_target!(|data: &[u8]| {
-    let key = QueueKey::from_bytes([7; 32]);
+    let key = QueueKey::random().expect("clé");
     let sid = SendId::from_bytes([9; 32]);
     let mut raw = data.to_vec();
     raw.resize(BLOB_LEN, 0);

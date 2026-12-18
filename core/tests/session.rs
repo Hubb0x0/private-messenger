@@ -12,7 +12,7 @@ use pm_core::session::{Client, ContactId, MAX_WIRE_LEN, WireKind, parse_wire};
 
 fn client() -> Client {
     let mut rng = rand::rng();
-    Client::new(IdentityKeyPair::generate(&mut rng)).unwrap()
+    Client::new(&IdentityKeyPair::generate(&mut rng).into()).unwrap()
 }
 
 /// Alice ouvre une session avec Bob ; renvoie (alice, bob, contact de Bob chez Alice, d'Alice chez Bob).
@@ -206,4 +206,61 @@ fn contact_ids_are_random_and_debug_is_masked() {
     let y = ContactId::random().unwrap();
     assert_ne!(x, y);
     assert!(format!("{x:?}").contains("masqué"));
+}
+
+/// Règle B6 : dès que le premier message est accepté, toutes les pré-clés privées du bundle (unique,
+/// signée, Kyber) sont effacées ; un rejeu du message PreKey ne peut plus rien déchiffrer.
+#[test]
+fn consumed_prekeys_are_erased() {
+    let (mut alice, mut bob, b, a) = pair();
+    assert_eq!(bob.stored_prekeys(), 3);
+    let first = alice.encrypt(&b, b"premier").unwrap();
+    // Un message PreKey forgé (altéré) ne consomme rien.
+    let mut forged = first.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 1;
+    assert!(bob.decrypt(&a, &forged).is_err());
+    assert_eq!(bob.stored_prekeys(), 3);
+
+    assert_eq!(bob.decrypt(&a, &first).unwrap(), b"premier");
+    assert_eq!(bob.stored_prekeys(), 0);
+    // Rejeu vers un autre contact (session vierge) : les pré-clés n'existent plus.
+    let other = ContactId::random().unwrap();
+    assert!(bob.decrypt(&other, &first).is_err());
+
+    // Un second message PreKey de la même session reste lisible (session déjà établie).
+    let second = alice.encrypt(&b, b"second").unwrap();
+    assert_eq!(parse_wire(&second).unwrap(), WireKind::PreKey);
+    assert_eq!(bob.decrypt(&a, &second).unwrap(), b"second");
+}
+
+/// Règle B6 : la clé d'un message déjà déchiffré est effacée ; le même chiffré ne se relit plus.
+#[test]
+fn message_keys_are_erased_after_decryption() {
+    let (mut alice, mut bob, b, a) = pair();
+    let c1 = alice.encrypt(&b, b"un").unwrap();
+    bob.decrypt(&a, &c1).unwrap();
+    let r = bob.encrypt(&a, b"deux").unwrap();
+    assert_eq!(alice.decrypt(&b, &r).unwrap(), b"deux");
+    assert!(alice.decrypt(&b, &r).is_err());
+    assert!(bob.decrypt(&a, &c1).is_err());
+}
+
+/// Règle B7 : un bundle abandonné (invitation expirée) est effacé en entier.
+#[test]
+fn discarded_bundle_is_erased() {
+    let mut bob = client();
+    let b1 = bob.prekey_bundle().unwrap();
+    let b2 = bob.prekey_bundle().unwrap();
+    assert_eq!(bob.stored_prekeys(), 6);
+    bob.discard_bundle(&b1).unwrap();
+    assert_eq!(bob.stored_prekeys(), 3);
+    // Une session ouverte sur le bundle effacé ne peut pas aboutir.
+    let mut alice = client();
+    let (x, y) = (ContactId::random().unwrap(), ContactId::random().unwrap());
+    alice.start_session(&x, &b1).unwrap();
+    let c = alice.encrypt(&x, b"trop tard").unwrap();
+    assert!(bob.decrypt(&y, &c).is_err());
+    bob.discard_bundle(&b2).unwrap();
+    assert_eq!(bob.stored_prekeys(), 0);
 }

@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
         pow_bits: 0,
     };
     let Ok(mut st) = RelayState::new(limits) else { return };
-    let keys = [AuthKey::from_bytes([1; 32]), AuthKey::from_bytes([2; 32])];
+    let keys = [AuthKey::from_seed(&mut [1; 32]), AuthKey::from_seed(&mut [2; 32])];
     let nonce = SessionNonce::from_bytes([9; 32]);
     let mut recv: Vec<RecvId> = vec![RecvId::from_bytes([0; 32])];
     let mut send: Vec<SendId> = vec![SendId::from_bytes([0; 32])];

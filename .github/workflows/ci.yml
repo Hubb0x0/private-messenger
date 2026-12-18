@@ -57,6 +57,10 @@ jobs:
       - name: Installer semgrep (version figée)
         run: pip install semgrep==1.189.0
       - name: Tests des règles du projet
-        run: semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
+        run: |
+          semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
+          for f in rs kt swift; do
+            semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
+          done
       - name: Analyse (télémétrie désactivée)
-        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config p/rust .
+        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust .

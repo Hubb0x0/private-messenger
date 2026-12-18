@@ -11,7 +11,7 @@ use pm_core::Error;
 use pm_core::session::{Client, ContactId, Trust};
 
 fn client() -> Client {
-    Client::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap()
+    Client::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap()
 }
 
 /// Session complète Alice ↔ Bob (un message dans chaque sens).
@@ -153,4 +153,38 @@ fn identity_change_via_incoming_message_is_refused() {
 fn accepting_without_pending_change_fails() {
     let (mut alice, _bob, b, _a) = pair();
     assert!(alice.accept_identity_change(&b).is_err());
+}
+
+/// Règle C9 : tant qu'un changement de clé attend une validation explicite, l'envoi est bloqué.
+#[test]
+fn sending_is_blocked_until_identity_change_is_accepted() {
+    let (mut alice, _bob, b, _a) = pair();
+    assert!(alice.encrypt(&b, b"avant").is_ok());
+    let mut impostor = client();
+    let alice_at_impostor = ContactId::random().unwrap();
+    impostor
+        .start_session(&alice_at_impostor, &alice.prekey_bundle().unwrap())
+        .unwrap();
+    let c = impostor
+        .encrypt(&alice_at_impostor, b"nouvelle cle")
+        .unwrap();
+    assert!(matches!(alice.decrypt(&b, &c), Err(Error::IdentityChanged)));
+
+    // Bloqué : rien ne part, ni vers l'ancienne session ni vers la nouvelle clé.
+    for _ in 0..3 {
+        assert!(matches!(
+            alice.encrypt(&b, b"pendant"),
+            Err(Error::IdentityChanged)
+        ));
+    }
+    // Validation explicite par l'utilisateur. L'ancienne session (ancienne clé) n'est plus utilisable :
+    // l'envoi reprend dès que la session avec la nouvelle clé est établie.
+    alice.accept_identity_change(&b).unwrap();
+    assert!(alice.encrypt(&b, b"apres").is_err());
+    assert_eq!(alice.decrypt(&b, &c).unwrap(), b"nouvelle cle");
+    let reply = alice.encrypt(&b, b"apres").unwrap();
+    assert_eq!(
+        impostor.decrypt(&alice_at_impostor, &reply).unwrap(),
+        b"apres"
+    );
 }

@@ -21,15 +21,17 @@
 
 use std::collections::HashMap;
 
-use pm_proto::{AuthKey, Command, RecvId, Response, SendId};
+use pm_proto::{Command, RecvId, Response, SendId};
 use rand::TryRngCore;
 use rand::rngs::OsRng;
 
+use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
 use crate::handshake::{Handshake, is_handshake};
 use crate::invitation::{INVITATION_TTL_SECS, Invitation};
 use crate::message::{AppMessage, Body};
-use crate::queue::{QueueKey, open_blob, seal_blob};
+use crate::queue::{open_blob, seal_blob};
+use crate::secrets::{AuthKey, Identity, QueueKey};
 use crate::session::{Client, ContactId};
 
 /// Longueur maximale d'une adresse de relais.
@@ -137,6 +139,9 @@ enum Stage {
 
 struct Contact {
     name: String,
+    /// Bundle publié dans l'invitation (côté invitant, tant que la demande n'est pas arrivée) : ses
+    /// pré-clés privées sont effacées si l'invitation expire ou est supprimée.
+    bundle: Option<PublicKeyBundle>,
     stage: Stage,
     recv: RecvQueue,
     send: Option<SendQueue>,
@@ -156,7 +161,7 @@ impl std::fmt::Debug for Messenger {
 
 impl Messenger {
     /// Crée une messagerie pour l'identité donnée.
-    pub fn new(identity: libsignal_protocol::IdentityKeyPair) -> Result<Self> {
+    pub fn new(identity: &Identity) -> Result<Self> {
         Ok(Self {
             client: Client::new(identity)?,
             contacts: HashMap::new(),
@@ -212,17 +217,19 @@ impl Messenger {
     ) -> Result<Invitation> {
         let recv = create_queue(link, relay)?;
         let expires_at = now.saturating_add(INVITATION_TTL_SECS);
+        let bundle = self.client.prekey_bundle()?;
         let invitation = Invitation::new(
             expires_at,
             relay.clone(),
             recv.send_id,
             recv.key.clone(),
-            &self.client.prekey_bundle()?,
+            bundle.clone(),
         )?;
         self.contacts.insert(
             ContactId::random()?,
             Contact {
                 name: String::new(),
+                bundle: Some(bundle),
                 stage: Stage::Invited { expires_at },
                 recv,
                 send: None,
@@ -247,7 +254,13 @@ impl Messenger {
             return Err(Error::Malformed);
         }
         let contact = ContactId::random()?;
-        self.client.start_session(&contact, &invitation.bundle()?)?;
+        self.client.start_session(&contact, invitation.bundle())?;
+        // Règle C11 : la session doit être ouverte avec l'identité annoncée par l'invitation.
+        let pinned = self.client.identity_fingerprint(&contact);
+        if !matches!(pinned, Ok(fp) if fp == *invitation.identity_fingerprint()) {
+            let _ = self.client.forget(&contact);
+            return Err(Error::IdentityMismatch);
+        }
         let result = self.send_request(link, &contact, invitation, my_relay);
         match result {
             Ok(recv) => {
@@ -261,6 +274,7 @@ impl Messenger {
                     contact.clone(),
                     Contact {
                         name: name.to_owned(),
+                        bundle: None,
                         stage: Stage::AwaitingAccept,
                         recv: recv.0,
                         send: Some(send),
@@ -355,6 +369,9 @@ impl Messenger {
     /// sont oubliées localement (même si le relais est injoignable ; l'erreur est alors renvoyée).
     pub fn delete_contact(&mut self, link: &mut dyn RelayLink, contact: &ContactId) -> Result<()> {
         let c = self.contacts.remove(contact).ok_or(Error::NotFound)?;
+        if let Some(bundle) = &c.bundle {
+            self.client.discard_bundle(bundle)?;
+        }
         let deleted = delete_queue(link, &c.recv);
         self.client.forget(contact)?;
         deleted
@@ -415,6 +432,10 @@ impl Messenger {
             .collect();
         for id in expired {
             if let Some(c) = self.contacts.remove(&id) {
+                if let Some(bundle) = &c.bundle {
+                    // Règle B7 : la pré-clé signée de l'invitation disparaît avec elle.
+                    let _ = self.client.discard_bundle(bundle);
+                }
                 // Au pire, la file expirera d'elle-même côté relais (inactivité).
                 let _ = delete_queue(link, &c.recv);
             }
@@ -506,6 +527,8 @@ impl Messenger {
                 key: queue_key,
             });
             c.stage = Stage::AwaitingReady;
+            // Pré-clés consommées et effacées par le client lors du déchiffrement de la demande.
+            c.bundle = None;
         }
         Ok(Some(Event::ContactRequested {
             contact: id.clone(),
@@ -544,12 +567,12 @@ impl Messenger {
 }
 
 fn random_auth() -> Result<AuthKey> {
-    let mut secret = [0u8; 32];
+    let mut seed = zeroize::Zeroizing::new([0u8; pm_proto::secrets::AUTH_SEED_LEN]);
     OsRng
-        .try_fill_bytes(&mut secret)
+        .try_fill_bytes(&mut *seed)
         .map_err(|_| Error::Crypto)?;
-    // `from_bytes` efface la copie reçue.
-    Ok(AuthKey::from_bytes(secret))
+    // `from_seed` efface la graine : aucune copie ne subsiste.
+    Ok(AuthKey::from_seed(&mut seed))
 }
 
 fn create_queue(link: &mut dyn RelayLink, relay: &RelayAddress) -> Result<RecvQueue> {
@@ -581,5 +604,159 @@ fn expect_ok(r: Result<Response>) -> Result<()> {
     match r? {
         Response::Ok => Ok(()),
         _ => Err(Error::Relay),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{MessageId, VERSION};
+
+    /// Lien qui enregistre toute commande : un message reçu ne doit en déclencher aucune.
+    #[derive(Default)]
+    struct Recorder(usize);
+
+    impl RelayLink for Recorder {
+        fn request(
+            &mut self,
+            _: &RelayAddress,
+            _: Command,
+            _: Option<&AuthKey>,
+        ) -> Result<Response> {
+            self.0 = self.0.saturating_add(1);
+            Ok(Response::Ok)
+        }
+    }
+
+    fn queue_ids(n: u8) -> (RecvId, SendId) {
+        (RecvId::from_bytes([n; 32]), SendId::from_bytes([n; 32]))
+    }
+
+    /// Alice (messagerie) a une conversation établie avec Bob (client libsignal nu, qui peut donc
+    /// chiffrer n'importe quel clair, comme un contact compromis).
+    fn established() -> (Messenger, ContactId, Client, ContactId) {
+        let mut alice = Messenger::new(&Identity::generate().unwrap()).unwrap();
+        let mut bob = Client::new(&Identity::generate().unwrap()).unwrap();
+        let (b, a) = (ContactId::random().unwrap(), ContactId::random().unwrap());
+        let bundle = alice.client.prekey_bundle().unwrap();
+        bob.start_session(&a, &bundle).unwrap();
+        let hello = AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Noise).unwrap();
+        let w = bob.encrypt(&a, &hello.encode().unwrap()).unwrap();
+        alice.client.decrypt(&b, &w).unwrap();
+        let relay = RelayAddress::new("relais.test:1").unwrap();
+        let (recv_id, send_id) = queue_ids(1);
+        let (_, their_send) = queue_ids(2);
+        alice.contacts.insert(
+            b.clone(),
+            Contact {
+                name: String::new(),
+                bundle: None,
+                stage: Stage::Ready,
+                recv: RecvQueue {
+                    relay: relay.clone(),
+                    recv_id,
+                    send_id,
+                    auth: random_auth().unwrap(),
+                    key: QueueKey::random().unwrap(),
+                },
+                send: Some(SendQueue {
+                    relay,
+                    send_id: their_send,
+                    auth: random_auth().unwrap(),
+                    key: QueueKey::random().unwrap(),
+                }),
+            },
+        );
+        (alice, b, bob, a)
+    }
+
+    /// Règle A3 : liste fermée de types, version stricte ; type inconnu, champ en trop ou mauvaise
+    /// version = rejeté sans réponse (aucun événement, aucune commande vers le relais).
+    #[test]
+    fn unknown_or_malformed_messages_are_dropped_without_response() {
+        let (mut alice, b, mut bob, a) = established();
+        let valid = AppMessage::new(
+            MessageId::random().unwrap(),
+            None,
+            0,
+            Body::Text("x".into()),
+        )
+        .unwrap()
+        .encode()
+        .unwrap()
+        .to_vec();
+        let mut variants: Vec<Vec<u8>> = Vec::new();
+        for (i, v) in [
+            (0usize, VERSION.wrapping_add(1)),
+            (0, 0),
+            (1, 0),
+            (1, 2),
+            (1, 11),
+            (1, 0xff),
+            (3, 1),
+        ] {
+            let mut m = valid.clone();
+            if let Some(byte) = m.get_mut(i) {
+                *byte = v;
+            }
+            variants.push(m);
+        }
+        // Champ en trop : octet non nul dans le bourrage, ou message plus long / plus court.
+        let mut extra = valid.clone();
+        if let Some(last) = extra.last_mut() {
+            *last = 1;
+        }
+        variants.push(extra);
+        let mut longer = valid.clone();
+        longer.push(0);
+        variants.push(longer);
+        variants.push(
+            valid
+                .get(..valid.len().saturating_sub(1))
+                .unwrap_or_default()
+                .to_vec(),
+        );
+        variants.push(Vec::new());
+        // Étapes de poignée de main hors de leur étape : ignorées.
+        variants.push(Handshake::Ready.encode().unwrap().to_vec());
+        variants.push(
+            Handshake::Accept {
+                sender_pub: [7; pm_proto::PUB_LEN],
+            }
+            .encode()
+            .unwrap()
+            .to_vec(),
+        );
+        variants.push(
+            Handshake::Request {
+                relay: RelayAddress::new("ailleurs.test:1").unwrap(),
+                send_id: SendId::from_bytes([9; 32]),
+                queue_key: QueueKey::random().unwrap(),
+                sender_pub: [8; pm_proto::PUB_LEN],
+            }
+            .encode()
+            .unwrap()
+            .to_vec(),
+        );
+
+        let mut link = Recorder::default();
+        for plain in &variants {
+            let wire = bob.encrypt(&a, plain).unwrap();
+            assert!(matches!(alice.process(&mut link, &b, &wire), Ok(None)));
+        }
+        assert_eq!(link.0, 0);
+        // La conversation n'a pas changé d'état et reste utilisable.
+        let wire = bob.encrypt(&a, &valid).unwrap();
+        assert!(matches!(
+            alice.process(&mut link, &b, &wire),
+            Ok(Some(Event::Message { .. }))
+        ));
+        assert_eq!(link.0, 0);
+        assert!(
+            alice
+                .contacts
+                .get(&b)
+                .is_some_and(|c| c.stage == Stage::Ready)
+        );
     }
 }

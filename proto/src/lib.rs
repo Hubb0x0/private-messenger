@@ -8,9 +8,11 @@
 //! authentifiées (voir [`pow`]).
 
 pub mod pow;
+pub mod secrets;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use zeroize::Zeroize;
+pub use secrets::AuthKey;
+
+use ed25519_dalek::{Signature, VerifyingKey};
 
 /// Taille fixe de tout bloc échangé avec un relais (octets).
 pub const BLOCK_LEN: usize = 16 * 1024;
@@ -139,34 +141,6 @@ impl std::fmt::Debug for Blob {
     }
 }
 
-/// Clé d'authentification d'une file (Ed25519). Effacée de la mémoire à la destruction.
-pub struct AuthKey(SigningKey);
-
-impl AuthKey {
-    /// Construit la clé à partir de 32 octets secrets (tirés par l'appelant depuis l'aléa système).
-    pub fn from_bytes(mut secret: [u8; 32]) -> Self {
-        let key = SigningKey::from_bytes(&secret);
-        secret.zeroize();
-        Self(key)
-    }
-
-    /// Clé publique correspondante.
-    pub fn public(&self) -> [u8; PUB_LEN] {
-        self.0.verifying_key().to_bytes()
-    }
-
-    /// Octets secrets (pour la persistance chiffrée côté client uniquement).
-    pub fn secret_bytes(&self) -> [u8; 32] {
-        self.0.to_bytes()
-    }
-}
-
-impl std::fmt::Debug for AuthKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AuthKey(<masqué>)")
-    }
-}
-
 /// Commande client → relais.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -287,7 +261,7 @@ impl SignedCommand {
     /// Signe la commande pour la session donnée.
     pub fn sign(command: Command, key: &AuthKey, nonce: &SessionNonce) -> Self {
         let msg = signed_message(&command, nonce);
-        let signature = key.0.sign(&msg).to_bytes();
+        let signature = key.sign(&msg).to_bytes();
         Self {
             command,
             signature,

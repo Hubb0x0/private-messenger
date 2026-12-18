@@ -14,8 +14,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsignal_protocol::{
-    CiphertextMessage, DeviceId, Fingerprint, GenericSignedPreKey, IdentityKey, IdentityKeyPair,
-    IdentityKeyStore, InMemSignalProtocolStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore,
+    CiphertextMessage, DeviceId, Fingerprint, GenericSignedPreKey, IdentityKey, IdentityKeyStore,
+    InMemIdentityKeyStore, InMemSessionStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore,
     PreKeyBundle, PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress,
     ScannableFingerprint, SessionRecord, SessionStore, SignalMessage, SignalProtocolError,
     SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
@@ -24,7 +24,10 @@ use libsignal_protocol::{
 use rand::rngs::{OsRng, StdRng};
 use rand::{Rng, SeedableRng, TryRngCore};
 
+use crate::bundle::{FINGERPRINT_LEN, PublicKeyBundle, identity_fingerprint};
 use crate::error::{Error, Result};
+use crate::prekeys::{KyberStore, OneTimeStore, SignedStore};
+use crate::secrets::Identity;
 
 /// Taille maximale d'un message chiffré sur le réseau (octets).
 pub const MAX_WIRE_LEN: usize = 16 * 1024;
@@ -130,7 +133,11 @@ pub fn parse_wire(wire: &[u8]) -> Result<WireKind> {
 
 /// Client de messagerie : identité et état des sessions (en mémoire pour l'instant).
 pub struct Client {
-    store: InMemSignalProtocolStore,
+    identity_store: InMemIdentityKeyStore,
+    session_store: InMemSessionStore,
+    one_time: OneTimeStore,
+    signed: SignedStore,
+    kyber: KyberStore,
     local: ProtocolAddress,
     rng: StdRng,
     contacts: HashMap<ContactId, ContactState>,
@@ -144,12 +151,17 @@ impl std::fmt::Debug for Client {
 
 impl Client {
     /// Crée un client à partir de l'identité de l'utilisateur.
-    pub fn new(identity: IdentityKeyPair) -> Result<Self> {
+    pub fn new(identity: &Identity) -> Result<Self> {
+        let identity = identity.key_pair()?;
         let mut rng = StdRng::try_from_os_rng().map_err(|_| Error::Crypto)?;
         // Identifiant d'enregistrement libsignal : local, aléatoire, jamais publié hors des bundles.
         let registration_id = rng.random_range(1..=16380);
         Ok(Self {
-            store: InMemSignalProtocolStore::new(identity, registration_id).map_err(map_err)?,
+            identity_store: InMemIdentityKeyStore::new(identity, registration_id),
+            session_store: InMemSessionStore::new(),
+            one_time: OneTimeStore::default(),
+            signed: SignedStore::default(),
+            kyber: KyberStore::default(),
             local: ProtocolAddress::new("local".to_owned(), device_id()?),
             rng,
             contacts: HashMap::new(),
@@ -157,10 +169,12 @@ impl Client {
     }
 
     /// Génère un bundle de pré-clés neuf (pré-clé unique, pré-clé signée, pré-clé Kyber1024) et
-    /// conserve les parties privées. Un bundle est destiné à une seule invitation.
-    pub fn prekey_bundle(&mut self) -> Result<PreKeyBundle> {
-        let identity = run(self.store.get_identity_key_pair())?.map_err(map_err)?;
-        let registration_id = run(self.store.get_local_registration_id())?.map_err(map_err)?;
+    /// conserve les parties privées. Un bundle est destiné à une seule invitation ; seules ses parties
+    /// publiques sont renvoyées (règle A2).
+    pub fn prekey_bundle(&mut self) -> Result<PublicKeyBundle> {
+        let identity = run(self.identity_store.get_identity_key_pair())?.map_err(map_err)?;
+        let registration_id =
+            run(self.identity_store.get_local_registration_id())?.map_err(map_err)?;
         let now = now_timestamp()?;
 
         let pre_key_id: u32 = self.rng.random();
@@ -192,34 +206,53 @@ impl Client {
         )
         .map_err(map_err)?;
 
-        run(self.store.save_pre_key(
+        run(self.one_time.save_pre_key(
             pre_key_id.into(),
             &PreKeyRecord::new(pre_key_id.into(), &pre_key),
         ))?
         .map_err(map_err)?;
-        run(self.store.save_signed_pre_key(
+        run(self.signed.save_signed_pre_key(
             signed_id.into(),
             &SignedPreKeyRecord::new(signed_id.into(), now, &signed, &signed_sig),
         ))?
         .map_err(map_err)?;
-        run(self.store.save_kyber_pre_key(
+        run(self.kyber.save_kyber_pre_key(
             kyber_id.into(),
             &KyberPreKeyRecord::new(kyber_id.into(), now, &kyber, &kyber_sig),
         ))?
         .map_err(map_err)?;
-        Ok(bundle)
+        PublicKeyBundle::from_libsignal(&bundle)
+    }
+
+    /// Efface toutes les pré-clés privées d'un bundle (invitation expirée ou abandonnée).
+    pub fn discard_bundle(&mut self, bundle: &PublicKeyBundle) -> Result<()> {
+        let ids = bundle.ids()?;
+        self.one_time.remove(ids.one_time);
+        self.signed.remove(ids.signed);
+        self.kyber.remove(ids.kyber);
+        Ok(())
+    }
+
+    /// Nombre de pré-clés privées encore conservées (uniques, signées et Kyber). Sert à vérifier
+    /// qu'aucune pré-clé consommée ou abandonnée ne subsiste.
+    pub fn stored_prekeys(&self) -> usize {
+        self.one_time
+            .len()
+            .saturating_add(self.signed.len())
+            .saturating_add(self.kyber.len())
     }
 
     /// Établit une session (PQXDH) avec le contact à partir de son bundle. Refuse un bundle dont la clé
     /// d'identité diffère de celle déjà connue pour ce contact.
-    pub fn start_session(&mut self, contact: &ContactId, bundle: &PreKeyBundle) -> Result<()> {
+    pub fn start_session(&mut self, contact: &ContactId, bundle: &PublicKeyBundle) -> Result<()> {
+        let bundle = &bundle.to_libsignal()?;
         let remote = contact.address()?;
         let now = SystemTime::now();
         let result = run(process_prekey_bundle(
             &remote,
             &self.local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
+            &mut self.session_store,
+            &mut self.identity_store,
             bundle,
             now,
             &mut self.rng,
@@ -239,18 +272,27 @@ impl Client {
         }
     }
 
-    /// Chiffre un message pour le contact.
+    /// Chiffre un message pour le contact. Refusé ([`Error::IdentityChanged`]) tant qu'un changement de
+    /// clé du contact attend une validation explicite (règle C9) : voir
+    /// [`Client::accept_identity_change`].
     pub fn encrypt(&mut self, contact: &ContactId, plaintext: &[u8]) -> Result<Vec<u8>> {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(Error::Malformed);
+        }
+        if self
+            .contacts
+            .get(contact)
+            .is_some_and(|s| s.pending.is_some())
+        {
+            return Err(Error::IdentityChanged);
         }
         let remote = contact.address()?;
         let msg = run(message_encrypt(
             plaintext,
             &remote,
             &self.local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
+            &mut self.session_store,
+            &mut self.identity_store,
             SystemTime::now(),
             &mut self.rng,
         ))?
@@ -290,17 +332,21 @@ impl Client {
             &msg,
             &remote,
             &self.local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
-            &mut self.store.pre_key_store,
-            &self.store.signed_pre_key_store,
-            &mut self.store.kyber_pre_key_store,
+            &mut self.session_store,
+            &mut self.identity_store,
+            &mut self.one_time,
+            &self.signed,
+            &mut self.kyber,
             &mut self.rng,
         ))?
         .map_err(|e| match map_err(e) {
             Error::IdentityChanged => Error::IdentityChanged,
             _ => Error::Decryption,
         });
+        // Bundle consommé : sa pré-clé signée est effacée à son tour (règle B6).
+        for signed in self.kyber.take_spent_signed() {
+            self.signed.remove(signed);
+        }
         match (result, offered_identity) {
             (Ok(plain), _) => {
                 self.contacts.entry(contact.clone()).or_default();
@@ -342,6 +388,11 @@ impl Client {
         Ok(same)
     }
 
+    /// Empreinte de la clé d'identité actuellement de confiance pour ce contact (règle C11).
+    pub fn identity_fingerprint(&self, contact: &ContactId) -> Result<[u8; FINGERPRINT_LEN]> {
+        Ok(identity_fingerprint(&self.trusted_identity(contact)?))
+    }
+
     /// Niveau de confiance dans la clé du contact.
     pub fn trust(&self, contact: &ContactId) -> Result<Trust> {
         self.trusted_identity(contact)?;
@@ -375,7 +426,7 @@ impl Client {
         state.verified = false;
         state.changed = true;
         let remote = contact.address()?;
-        run(self.store.identity_store.save_identity(&remote, &key))?.map_err(map_err)?;
+        run(self.identity_store.save_identity(&remote, &key))?.map_err(map_err)?;
         Ok(())
     }
 
@@ -387,7 +438,6 @@ impl Client {
     pub fn forget(&mut self, contact: &ContactId) -> Result<()> {
         let remote = contact.address()?;
         run(self
-            .store
             .session_store
             .store_session(&remote, &SessionRecord::new_fresh()))?
         .map_err(map_err)?;
@@ -404,13 +454,13 @@ impl Client {
 
     fn trusted_identity(&self, contact: &ContactId) -> Result<IdentityKey> {
         let remote = contact.address()?;
-        run(self.store.identity_store.get_identity(&remote))?
+        run(self.identity_store.get_identity(&remote))?
             .map_err(map_err)?
             .ok_or(Error::NoSession)
     }
 
     fn fingerprint_raw(&self, remote: &IdentityKey) -> Result<Fingerprint> {
-        let local = run(self.store.get_identity_key_pair())?.map_err(map_err)?;
+        let local = run(self.identity_store.get_identity_key_pair())?.map_err(map_err)?;
         Fingerprint::new(
             FINGERPRINT_VERSION,
             FINGERPRINT_ITERATIONS,
@@ -486,8 +536,7 @@ mod tests {
 
     #[test]
     fn oversized_plaintext_is_refused() {
-        let mut rng = rand::rng();
-        let mut c = Client::new(IdentityKeyPair::generate(&mut rng)).unwrap();
+        let mut c = Client::new(&Identity::generate().unwrap()).unwrap();
         let id = ContactId::random().unwrap();
         assert!(matches!(
             c.encrypt(&id, &vec![0; MAX_PLAINTEXT_LEN + 1]),

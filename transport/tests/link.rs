@@ -75,8 +75,8 @@ fn messenger_works_over_link_with_one_connection_per_queue() {
     let relay = start_relay(60);
     let (ca, cb) = (LocalTcp::default(), LocalTcp::default());
     let (mut la, mut lb) = (link(&ca), link(&cb));
-    let mut alice = Messenger::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap();
-    let mut bob = Messenger::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap();
+    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
+    let mut bob = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
 
     let inv = alice.create_invitation(&mut la, &relay, now()).unwrap();
     let a = bob
@@ -122,7 +122,7 @@ fn non_accepted_relay_is_refused_without_connecting() {
     let c = LocalTcp::default();
     let mut l = link(&c);
     let onion = RelayAddress::new("exemple.onion:5223").unwrap();
-    let key = AuthKey::from_bytes([1; 32]);
+    let key = AuthKey::from_seed(&mut [1; 32]);
     let r = l.request(
         &onion,
         Command::New {
@@ -139,7 +139,7 @@ fn reconnects_after_relay_closed_idle_connection() {
     let relay = start_relay(1);
     let c = LocalTcp::default();
     let mut l = link(&c);
-    let key = AuthKey::from_bytes([2; 32]);
+    let key = AuthKey::from_seed(&mut [2; 32]);
     let Response::Ids { recv_id, .. } = l
         .request(
             &relay,
@@ -170,7 +170,7 @@ fn unreachable_relay_gives_generic_network_error() {
     let c = LocalTcp::default();
     let mut l = link(&c);
     let dead = RelayAddress::new("127.0.0.1:1").unwrap();
-    let key = AuthKey::from_bytes([3; 32]);
+    let key = AuthKey::from_seed(&mut [3; 32]);
     assert!(matches!(
         l.request(
             &dead,

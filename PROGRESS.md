@@ -194,6 +194,8 @@ Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue 
 - [x] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
 - [x] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
 - [x] Tâche 10 — Test e2e : 2 clients + 1 relais en local
+- [x] Audit des phases 1–2 contre les règles anti-compromission A, B, C, E
+- [ ] Tâche 10 bis — Test relais hostile
 
 ## Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
 Statut : terminée
@@ -341,6 +343,24 @@ Notes :
   `contacts_on_two_relays_and_many_messages`, `only_fixed_size_blocks_cross_the_network`,
   `deleted_contact_can_no_longer_write`, `invitation_cannot_be_used_twice_over_the_network` : ok.
 - Revue de phase 2 ajoutée à `docs/AUDIT.md`.
+
+## Audit des phases 1–2 contre les règles anti-compromission (A, B, C, E)
+Statut : terminé
+Plan : relire le code des phases 1 et 2 règle par règle (CLAUDE.md §1 bis), corriger chaque écart avec un
+test dédié ; ajouter les contrôles transverses demandés (D12 semgrep, F18, F19).
+Fichiers touchés : `core/src/{secrets,bundle,prekeys}.rs` (nouveaux), `keys.rs`, `store.rs`, `queue.rs`,
+`session.rs`, `invitation.rs`, `messenger.rs`, `error.rs` ; `proto/src/secrets.rs` (nouveau) ; tests ;
+`.semgrep/dynamic-code.*` ; CI ; README ; docs.
+Risques sécurité : régression du protocole (invitation v2) ; effacement trop précoce de pré-clés (session
+impossible) ; faux sentiment de sécurité d'assertions trop faibles.
+Résultat boucle : build ✅ (0 warning) tests ✅ (126, + test unitaire A3) clippy ✅ fmt ✅ audit ✅ deny ✅
+semgrep ✅ (15 règles, 0 résultat ; fixtures D12 Rust/Kotlin/Swift ✅) fuzz ✅ (voir ci-dessous) revue ✅
+démo ✅ (tests au niveau messagerie avec de vrais états de relais).
+Écarts corrigés : voir `docs/AUDIT.md`, « Audit des phases 1 et 2 » (7 corrections, chacune testée).
+Revue (checklist §7, dont les 5 nouveaux points) : aucun type secret sérialisable ni affichable (assertion
+à la compilation) ; aucun message réseau ne déclenche d'action (tests A3/A4) ; clés usagées effacées
+(pré-clés, clés de message ; tests B6/B7) ; aucun code dynamique (semgrep D12) ; aucun destinataire caché
+(test E15).
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 Statut : bloquée (question de sécurité posée, règle 10)

@@ -8,12 +8,11 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::secrets::{DeviceSecret, KEY_LEN, Passphrase, StorageKey};
 
-/// Taille des clés et secrets manipulés ici (octets).
-pub const KEY_LEN: usize = 32;
 /// Taille du sel Argon2id (octets).
 pub const SALT_LEN: usize = 16;
 
@@ -80,43 +79,9 @@ impl Default for KdfParams {
     }
 }
 
-/// Secret d'appareil fourni par le keystore matériel. Effacé de la mémoire à la destruction.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-pub struct DeviceSecret([u8; KEY_LEN]);
-
-impl DeviceSecret {
-    /// Construit le secret à partir des octets fournis par le keystore.
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl std::fmt::Debug for DeviceSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("DeviceSecret(<masqué>)")
-    }
-}
-
-/// Clé de chiffrement de la base locale. Effacée de la mémoire à la destruction.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct StorageKey([u8; KEY_LEN]);
-
-impl StorageKey {
-    /// Octets de la clé (à ne jamais journaliser).
-    pub(crate) fn expose(&self) -> &[u8; KEY_LEN] {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for StorageKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("StorageKey(<masqué>)")
-    }
-}
-
 /// Dérive la clé de stockage à partir des deux facteurs.
 pub fn derive_storage_key(
-    passphrase: &[u8],
+    passphrase: &Passphrase,
     salt: &[u8; SALT_LEN],
     device: &DeviceSecret,
     params: KdfParams,
@@ -132,12 +97,12 @@ pub fn derive_storage_key(
 
     let mut stretched = Zeroizing::new([0u8; KEY_LEN]);
     argon
-        .hash_password_into(passphrase, salt, stretched.as_mut())
+        .hash_password_into(passphrase.expose(), salt, stretched.as_mut())
         .map_err(|_| Error::Crypto)?;
 
-    let hk = Hkdf::<Sha256>::new(Some(&device.0), stretched.as_ref());
-    let mut key = StorageKey([0u8; KEY_LEN]);
-    hk.expand(HKDF_INFO, &mut key.0)
+    let hk = Hkdf::<Sha256>::new(Some(device.expose()), stretched.as_ref());
+    let mut key = StorageKey::zeroed();
+    hk.expand(HKDF_INFO, key.expose_mut())
         .map_err(|_| Error::Crypto)?;
     Ok(key)
 }
@@ -146,29 +111,36 @@ pub fn derive_storage_key(
 mod tests {
     use super::*;
 
+    fn pp(b: &[u8]) -> Passphrase {
+        Passphrase::new(b).unwrap()
+    }
+
+    fn dev(b: u8) -> DeviceSecret {
+        DeviceSecret::from_bytes(&mut [b; 32])
+    }
+
     fn fast() -> KdfParams {
         KdfParams::new(64, 1, 1).unwrap()
     }
 
     #[test]
     fn derivation_is_deterministic() {
-        let d = DeviceSecret::from_bytes([1; 32]);
-        let a = derive_storage_key(b"pp", &[2; 16], &d, fast()).unwrap();
-        let b = derive_storage_key(b"pp", &[2; 16], &d, fast()).unwrap();
+        let d = dev(1);
+        let a = derive_storage_key(&pp(b"pp"), &[2; 16], &d, fast()).unwrap();
+        let b = derive_storage_key(&pp(b"pp"), &[2; 16], &d, fast()).unwrap();
         assert_eq!(a.expose(), b.expose());
     }
 
     #[test]
     fn derivation_depends_on_every_input() {
-        let d = DeviceSecret::from_bytes([1; 32]);
-        let base = derive_storage_key(b"pp", &[2; 16], &d, fast()).unwrap();
-        let other_pass = derive_storage_key(b"pq", &[2; 16], &d, fast()).unwrap();
-        let other_salt = derive_storage_key(b"pp", &[3; 16], &d, fast()).unwrap();
-        let other_dev =
-            derive_storage_key(b"pp", &[2; 16], &DeviceSecret::from_bytes([9; 32]), fast())
-                .unwrap();
+        let d = dev(1);
+        let base = derive_storage_key(&pp(b"pp"), &[2; 16], &d, fast()).unwrap();
+        let other_pass = derive_storage_key(&pp(b"pq"), &[2; 16], &d, fast()).unwrap();
+        let other_salt = derive_storage_key(&pp(b"pp"), &[3; 16], &d, fast()).unwrap();
+        let other_dev = derive_storage_key(&pp(b"pp"), &[2; 16], &dev(9), fast()).unwrap();
         let other_params =
-            derive_storage_key(b"pp", &[2; 16], &d, KdfParams::new(64, 2, 1).unwrap()).unwrap();
+            derive_storage_key(&pp(b"pp"), &[2; 16], &d, KdfParams::new(64, 2, 1).unwrap())
+                .unwrap();
         for k in [&other_pass, &other_salt, &other_dev, &other_params] {
             assert_ne!(base.expose(), k.expose());
         }
@@ -184,15 +156,5 @@ mod tests {
         assert!(KdfParams::new(64, 1, 9).is_err());
         let d = KdfParams::default();
         assert!(KdfParams::new(d.m_cost_kib(), d.t_cost(), d.p_cost()).is_ok());
-    }
-
-    #[test]
-    fn debug_never_reveals_secret_bytes() {
-        let d = DeviceSecret::from_bytes([0xAA; 32]);
-        let k = derive_storage_key(b"pp", &[2; 16], &d, fast()).unwrap();
-        for s in [format!("{d:?}"), format!("{k:?}")] {
-            assert!(s.contains("masqué"));
-            assert!(!s.contains("170") && !s.to_lowercase().contains("aa"));
-        }
     }
 }

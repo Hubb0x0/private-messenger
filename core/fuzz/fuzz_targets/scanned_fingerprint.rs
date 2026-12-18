@@ -19,8 +19,8 @@ thread_local! {
 
 fn fixture() -> Fixture {
     let mut rng = rand::rng();
-    let mut alice = Client::new(IdentityKeyPair::generate(&mut rng)).expect("client");
-    let mut bob = Client::new(IdentityKeyPair::generate(&mut rng)).expect("client");
+    let mut alice = Client::new(&IdentityKeyPair::generate(&mut rng).into()).expect("client");
+    let mut bob = Client::new(&IdentityKeyPair::generate(&mut rng).into()).expect("client");
     let bob_at_alice = ContactId::random().expect("id");
     alice
         .start_session(&bob_at_alice, &bob.prekey_bundle().expect("bundle"))

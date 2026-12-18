@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
 rusqlite = { version = "0.42.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
@@ -25,5 +26,6 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 data-encoding = "2.11.1"
 
 [dev-dependencies]
+serde = "1.0.230"
 tempfile = "3.27.0"
 pm-relay = { path = "../relay" }

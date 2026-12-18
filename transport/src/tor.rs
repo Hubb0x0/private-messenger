@@ -53,8 +53,11 @@ impl std::fmt::Debug for TorConnector {
 impl TorConnector {
     /// Crée le client Tor dans le contexte du runtime, **sans** se connecter au réseau.
     pub fn new(runtime: &tokio::runtime::Runtime, dirs: &TorDirs) -> pm_core::Result<Self> {
-        // rustls 0.23 exige un fournisseur cryptographique explicite : `ring`. L'erreur « déjà installé »
-        // (second client dans le même processus) est sans conséquence.
+        // rustls 0.23 exige un fournisseur cryptographique explicite : `ring` (règle 1). Il est déprécié
+        // faute d'échange post-quantique ; dérogation limitée à cette seule ligne, décidée par le
+        // propriétaire : DECISIONS.md, « Tâche 11 », option (b), à réexaminer en Phase 5 (aws-lc-rs).
+        // L'erreur « déjà installé » (second client dans le même processus) est sans conséquence.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let _guard = runtime.enter();
         let config = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache)

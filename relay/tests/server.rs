@@ -53,7 +53,7 @@ async fn session_nonce_then_fixed_size_responses() {
     let addr = start().await;
     let mut s = TcpStream::connect(addr).await.unwrap();
     let n = hello(&mut s).await;
-    let key = AuthKey::from_bytes([1; 32]);
+    let key = AuthKey::from_seed(&mut [1; 32]);
     let cmd = SignedCommand::sign(
         Command::New {
             recipient_pub: key.public(),
@@ -91,7 +91,7 @@ async fn signature_from_another_session_is_refused() {
     let na = hello(&mut a).await;
     let mut b = TcpStream::connect(addr).await.unwrap();
     let _nb = hello(&mut b).await;
-    let key = AuthKey::from_bytes([1; 32]);
+    let key = AuthKey::from_seed(&mut [1; 32]);
     let cmd = SignedCommand::sign(
         Command::New {
             recipient_pub: key.public(),

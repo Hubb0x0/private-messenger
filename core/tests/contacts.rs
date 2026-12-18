@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use libsignal_protocol::IdentityKeyPair;
 use pm_core::Error;
-use pm_core::invitation::Invitation;
+use pm_core::invitation::{INVITATION_TTL_SECS, Invitation};
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
 use pm_proto::{AuthKey, BLOB_LEN, Command, Response, SignedCommand};
@@ -26,6 +26,8 @@ struct Local {
     seen_blobs: Vec<Vec<u8>>,
     /// Simule un relais malveillant qui altère le prochain blob livré.
     corrupt_next_recv: bool,
+    /// Journal de toutes les commandes reçues (relais, commande).
+    log: Vec<(String, Command)>,
 }
 
 impl Local {
@@ -45,6 +47,7 @@ impl Local {
             relays,
             seen_blobs: Vec::new(),
             corrupt_next_recv: false,
+            log: Vec::new(),
         }
     }
 }
@@ -56,6 +59,7 @@ impl RelayLink for Local {
         command: Command,
         key: Option<&AuthKey>,
     ) -> pm_core::Result<Response> {
+        self.log.push((relay.as_str().to_owned(), command.clone()));
         let st = self.relays.get_mut(relay.as_str()).ok_or(Error::Network)?;
         if let Command::Send { blob, .. } = &command {
             self.seen_blobs.push(blob.as_bytes().to_vec());
@@ -86,7 +90,7 @@ impl RelayLink for Local {
 }
 
 fn messenger() -> Messenger {
-    Messenger::new(IdentityKeyPair::generate(&mut rand::rng())).unwrap()
+    Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap()
 }
 fn relay(s: &str) -> RelayAddress {
     RelayAddress::new(s).unwrap()
@@ -207,8 +211,8 @@ fn relay_only_sees_fixed_size_opaque_blobs() {
         alice_id.public_key().serialize(),
         bob_id.public_key().serialize(),
     );
-    let mut alice = Messenger::new(alice_id).unwrap();
-    let mut bob = Messenger::new(bob_id).unwrap();
+    let mut alice = Messenger::new(&alice_id.into()).unwrap();
+    let mut bob = Messenger::new(&bob_id.into()).unwrap();
     let inv = alice
         .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
         .unwrap();
@@ -390,4 +394,163 @@ fn local_names_are_never_sent() {
     for blob in &net.seen_blobs {
         assert!(!blob.windows(4).any(|w| w == b"priv"));
     }
+}
+
+/// Règles B6/B7 au niveau de la messagerie : les pré-clés d'une invitation disparaissent dès qu'elle est
+/// utilisée, ou à son expiration.
+#[test]
+fn invitation_prekeys_are_erased_when_used_or_expired() {
+    let mut net = Local::new();
+    let mut alice = messenger();
+    alice
+        .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
+        .unwrap();
+    assert_eq!(alice.client_mut().stored_prekeys(), 3);
+    alice.poll(&mut net, NOW + INVITATION_TTL_SECS).unwrap();
+    assert_eq!(alice.pending_invitations(), 0);
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+
+    let (mut alice, mut bob, _b, _a) = connected(&mut net);
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+    assert_eq!(bob.client_mut().stored_prekeys(), 0);
+}
+
+/// Règle C11 : une invitation dont l'empreinte d'identité ne correspond pas à son bundle est refusée,
+/// sans aucun trafic.
+#[test]
+fn invitation_with_foreign_identity_fingerprint_is_refused() {
+    let mut net = Local::new();
+    let (mut alice, mut mallory, bob) = (messenger(), messenger(), messenger());
+    let r = relay("relais-a.test:5223");
+    let inv = alice.create_invitation(&mut net, &r, NOW).unwrap();
+    let other = mallory.create_invitation(&mut net, &r, NOW).unwrap();
+    assert_ne!(inv.identity_fingerprint(), other.identity_fingerprint());
+    assert_eq!(
+        *inv.identity_fingerprint(),
+        inv.bundle().identity_fingerprint().unwrap()
+    );
+
+    // Empreinte de Mallory greffée sur l'invitation d'Alice (et l'inverse).
+    let offset = 1 + 8 + 1 + "relais-a.test:5223".len() + 32 + 32;
+    for (target, source) in [(&inv, &other), (&other, &inv)] {
+        let mut bytes = target.encode().to_vec();
+        bytes[offset..offset + 32].copy_from_slice(source.identity_fingerprint());
+        assert!(matches!(
+            Invitation::decode(&bytes),
+            Err(Error::IdentityMismatch)
+        ));
+    }
+    let before = net.log.len();
+    let mut bytes = inv.encode().to_vec();
+    bytes[offset] ^= 1;
+    assert!(Invitation::decode(&bytes).is_err());
+    assert!(bob.contacts().is_empty());
+    assert_eq!(net.log.len(), before);
+}
+
+/// Règle A4 : un message reçu ne déclenche aucune action vers le relais (hors relève et acquittement),
+/// quel que soit son type (texte, modification, suppression, accusé, éphémère).
+#[test]
+fn incoming_messages_never_trigger_relay_actions() {
+    let mut net = Local::new();
+    let (mut alice, mut bob, b, _a) = connected(&mut net);
+    let target = MessageId::random().unwrap();
+    for body in [
+        Body::Text("salut".into()),
+        Body::Edit {
+            target,
+            text: "corrigé".into(),
+        },
+        Body::Delete { target },
+        Body::Receipt { target },
+        Body::SetEphemeral { seconds: 3600 },
+    ] {
+        let m = AppMessage::new(MessageId::random().unwrap(), None, 0, body).unwrap();
+        alice.send(&mut net, &b, &m).unwrap();
+    }
+    net.log.clear();
+    assert_eq!(bob.poll(&mut net, NOW).unwrap().len(), 5);
+    assert!(!net.log.is_empty());
+    for (_, cmd) in &net.log {
+        assert!(
+            matches!(cmd, Command::Recv { .. } | Command::Ack { .. }),
+            "action déclenchée : {cmd:?}"
+        );
+    }
+}
+
+/// Règle E15 : chaque message part en un seul dépôt, dans la file du seul destinataire ; aucun autre
+/// contact (ni destinataire caché) ne le reçoit.
+#[test]
+fn each_message_reaches_only_its_recipient() {
+    let mut net = Local::new();
+    let (mut alice, mut bob, b, _a) = connected(&mut net);
+    let mut carol = messenger();
+    let inv = alice
+        .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
+        .unwrap();
+    carol
+        .accept_invitation(&mut net, &inv, &relay("relais-a.test:5223"), "Alice", NOW)
+        .unwrap();
+    alice.poll(&mut net, NOW).unwrap();
+    carol.poll(&mut net, NOW).unwrap();
+    alice.poll(&mut net, NOW).unwrap();
+    assert_eq!(alice.contacts().len(), 2);
+
+    net.log.clear();
+    alice
+        .send(&mut net, &b, &text("pour Bob seulement"))
+        .unwrap();
+    let sends: Vec<_> = net
+        .log
+        .iter()
+        .filter(|(_, c)| matches!(c, Command::Send { .. }))
+        .collect();
+    assert_eq!(net.log.len(), 1);
+    assert_eq!(sends.len(), 1);
+    // File de réponse de Bob : sur son relais.
+    assert_eq!(sends[0].0, "relais-b.test:5223");
+    assert_eq!(bob.poll(&mut net, NOW).unwrap().len(), 1);
+    assert!(carol.poll(&mut net, NOW).unwrap().is_empty());
+}
+
+/// Règle F18 : aucun identifiant d'appareil n'est envoyé au relais. Les seuls champs en clair d'une
+/// commande sont des identifiants de file et des clés publiques **jetables**, tous différents d'une file
+/// à l'autre : rien ne relie deux files au même appareil.
+#[test]
+fn relay_never_receives_a_device_identifier() {
+    let mut net = Local::new();
+    let mut alice = messenger();
+    for _ in 0..3 {
+        let mut other = messenger();
+        let inv = alice
+            .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
+            .unwrap();
+        other
+            .accept_invitation(&mut net, &inv, &relay("relais-a.test:5223"), "A", NOW)
+            .unwrap();
+        alice.poll(&mut net, NOW).unwrap();
+        other.poll(&mut net, NOW).unwrap();
+    }
+    let mut pubs = Vec::new();
+    for (_, cmd) in &net.log {
+        match cmd {
+            Command::New { recipient_pub } => pubs.push(*recipient_pub),
+            Command::Key { sender_pub, .. } => pubs.push(*sender_pub),
+            Command::Send { .. }
+            | Command::Recv { .. }
+            | Command::Ack { .. }
+            | Command::Del { .. } => {}
+        }
+    }
+    // 3 contacts × (2 files créées + 2 clés d'envoi enregistrées).
+    assert_eq!(pubs.len(), 12);
+    let mut unique = pubs.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        pubs.len(),
+        "clé publique réutilisée entre files"
+    );
 }

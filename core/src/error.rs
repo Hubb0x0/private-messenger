@@ -7,6 +7,9 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// L'identité d'un contact ne correspond pas à l'empreinte de son invitation (règle C11).
+    #[error("identité du contact non conforme à l'invitation")]
+    IdentityMismatch,
     /// Phrase de passe ou secret d'appareil incorrect (indistinguables à dessein).
     #[error("identifiants invalides")]
     WrongCredentials,

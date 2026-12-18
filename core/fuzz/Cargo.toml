@@ -66,3 +66,10 @@ path = "fuzz_targets/queue_blob.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "public_bundle"
+path = "fuzz_targets/public_bundle.rs"
+test = false
+doc = false
+bench = false

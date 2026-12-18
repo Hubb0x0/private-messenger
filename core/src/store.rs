@@ -20,15 +20,14 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-use libsignal_protocol::IdentityKeyPair;
-use rand::SeedableRng;
 use rand::TryRngCore;
-use rand::rngs::{OsRng, StdRng};
+use rand::rngs::OsRng;
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::keys::{DeviceSecret, KdfParams, SALT_LEN, StorageKey, derive_storage_key};
+use crate::keys::{KdfParams, SALT_LEN, derive_storage_key};
+use crate::secrets::{DeviceSecret, Identity, Passphrase, StorageKey};
 
 /// Nom du fichier d'en-tête du coffre.
 pub const PARAMS_FILE: &str = "vault.params";
@@ -106,7 +105,7 @@ impl Store {
     /// Crée un nouveau coffre dans `dir` (qui doit exister) et y génère l'identité de l'utilisateur.
     pub fn create(
         dir: &Path,
-        passphrase: &[u8],
+        passphrase: &Passphrase,
         device: &DeviceSecret,
         kdf: KdfParams,
     ) -> Result<Self> {
@@ -139,7 +138,7 @@ impl Store {
 
     /// Ouvre un coffre existant. Toute erreur de phrase de passe ou de secret d'appareil donne
     /// [`Error::WrongCredentials`].
-    pub fn open(dir: &Path, passphrase: &[u8], device: &DeviceSecret) -> Result<Self> {
+    pub fn open(dir: &Path, passphrase: &Passphrase, device: &DeviceSecret) -> Result<Self> {
         let db_path = dir.join(DB_FILE);
         let raw = read_bounded(&dir.join(PARAMS_FILE), PARAMS_LEN)?;
         let params = VaultParams::parse(&raw)?;
@@ -158,8 +157,8 @@ impl Store {
         Ok(store)
     }
 
-    /// Paire de clés d'identité libsignal de l'utilisateur.
-    pub fn identity_key_pair(&self) -> Result<IdentityKeyPair> {
+    /// Identité de l'utilisateur (ses octets ne sortent jamais du crate).
+    pub fn identity(&self) -> Result<Identity> {
         let blob: Option<Zeroizing<Vec<u8>>> = self
             .conn
             .query_row("SELECT key_pair FROM identity WHERE id = 1", [], |r| {
@@ -167,7 +166,7 @@ impl Store {
             })
             .optional()?;
         let blob = blob.ok_or(Error::Corrupted)?;
-        IdentityKeyPair::try_from(blob.as_slice()).map_err(|_| Error::Corrupted)
+        Identity::from_serialized(&blob)
     }
 
     fn init_schema(&self) -> Result<()> {
@@ -184,12 +183,10 @@ impl Store {
     }
 
     fn generate_identity(&self) -> Result<()> {
-        let mut rng = StdRng::try_from_os_rng().map_err(|_| Error::Crypto)?;
-        let pair = IdentityKeyPair::generate(&mut rng);
-        let serialized = Zeroizing::new(pair.serialize().into_vec());
+        let identity = Identity::generate()?;
         self.conn.execute(
             "INSERT INTO identity (id, key_pair) VALUES (1, ?1)",
-            [serialized.as_slice()],
+            [identity.serialized()],
         )?;
         Ok(())
     }
@@ -285,7 +282,7 @@ mod tests {
     fn pragma_key_never_reallocates() {
         let mut s = String::with_capacity(PRAGMA_KEY_CAPACITY);
         s.push_str("PRAGMA key = \"x'");
-        for b in [0xffu8; crate::keys::KEY_LEN] {
+        for b in [0xffu8; crate::secrets::KEY_LEN] {
             push_hex(&mut s, b);
         }
         s.push_str("'\";");
@@ -296,9 +293,10 @@ mod tests {
     #[test]
     fn sqlcipher_logging_is_disabled() {
         let dir = tempfile::tempdir().unwrap();
-        let device = crate::keys::DeviceSecret::from_bytes([1; 32]);
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
         let kdf = KdfParams::new(256, 1, 1).unwrap();
-        let store = Store::create(dir.path(), b"x", &device, kdf).unwrap();
+        let store =
+            Store::create(dir.path(), &Passphrase::new(b"x").unwrap(), &device, kdf).unwrap();
         let level: String = store
             .conn
             .query_row("PRAGMA cipher_log_level", [], |r| r.get(0))

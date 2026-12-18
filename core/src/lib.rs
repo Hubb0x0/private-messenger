@@ -3,6 +3,7 @@
 //! Identités, stockage local chiffré, sessions (libsignal), invitations et files de réception ; à venir :
 //! groupes (OpenMLS) et expiration. Voir `docs/FEATURES.md` et `docs/PROTOCOL.md`.
 
+pub mod bundle;
 pub mod error;
 pub mod keys;
 pub mod store;
@@ -12,5 +13,7 @@ pub mod handshake;
 pub mod invitation;
 pub mod message;
 pub mod messenger;
+mod prekeys;
 pub mod queue;
+pub mod secrets;
 pub mod session;

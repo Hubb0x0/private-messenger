@@ -103,7 +103,7 @@ impl RelayState {
     pub fn new(limits: Limits) -> Result<Self, InvalidLimits> {
         limits.validate()?;
         let mut rng = StdRng::try_from_os_rng().map_err(|_| InvalidLimits)?;
-        let dummy_pub = AuthKey::from_bytes(rng.random()).public();
+        let dummy_pub = AuthKey::from_seed(&mut rng.random()).public();
         Ok(Self {
             limits,
             queues: HashMap::new(),

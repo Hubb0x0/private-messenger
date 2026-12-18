@@ -12,7 +12,7 @@ use pm_proto::{
 };
 
 fn key(b: u8) -> AuthKey {
-    AuthKey::from_bytes([b; 32])
+    AuthKey::from_seed(&mut [b; 32])
 }
 
 fn commands() -> Vec<Command> {
@@ -195,5 +195,4 @@ fn debug_output_hides_identifiers_and_blobs() {
     let r = RecvId::from_bytes([0x5a; 32]);
     let s = format!("{r:?} {:?}", SendId::from_bytes([0x5a; 32]));
     assert!(!s.contains("5a") && !s.contains("90"));
-    assert!(format!("{:?}", key(1)).contains("masqué"));
 }

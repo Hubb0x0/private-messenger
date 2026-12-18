@@ -293,3 +293,27 @@ sur des phases futures (D13–D14 : distribution et signature ; F17 : correctif 
 testées dans la phase concernée ; leur état est suivi dans `docs/AUDIT.md`.
 Ordre de travail : (1) ces décisions ; (2) audit du code des phases 1–2 contre A, B, C, E, avec un test par
 correction ; (3) tâche 10 bis ; (4) reprise de la tâche 11.
+
+## 2026-12-18 — Audit des phases 1–2 contre les règles A, B, C, E
+Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
+- **Modules `secrets`** dans `pm-core` et `pm-proto` (`AuthKey` y est déplacée ; réexportée à la racine de
+  `pm-proto` pour la compatibilité des appelants). Plus aucun `Debug` sur les types secrets, même masqué.
+- **Tests remplacés (règle 6)** : `keys::tests::debug_never_reveals_secret_bytes`, l'assertion `Debug` de
+  `proto/tests/blocks.rs` et celle de `queue::tests` vérifiaient qu'un `Debug` *masqué* ne révélait rien.
+  Ces types n'ont plus de `Debug` du tout ; ces tests ne compileraient plus. Ils sont remplacés par des
+  assertions plus fortes, **à la compilation** : un type secret qui implémenterait `Debug`, `Display` ou
+  `Serialize` ferait échouer la construction des tests (`core/tests/secrets.rs`, `proto/tests/secrets.rs`).
+- **Exception à A2, la clé de file** : c'est un secret symétrique partagé avec le seul contact (modèle
+  SimpleX). Il voyage dans l'invitation (canal hors bande choisi par l'utilisateur) ou chiffré de bout en
+  bout dans la demande ; jamais vers le relais. Ce n'est ni une clé d'identité ni une clé de session.
+- **Invitation v2** : ajout de l'empreinte SHA-256 de la clé d'identité (règle C11). Aucune invitation v1
+  n'a été diffusée (prototype) : pas de compatibilité.
+- **Après acceptation d'un changement de clé**, l'ancienne session n'est plus utilisable (sa clé n'est plus
+  de confiance) : l'envoi reprend quand une session avec la nouvelle clé existe. Comportement voulu.
+- **Dépendances ajoutées** :
+  - `async-trait` 0.1.92 (MIT OR Apache-2.0), dans `pm-core` : nécessaire pour implémenter les traits de
+    magasins de libsignal (déclarés avec `async_trait`) dans des magasins qui effacent. Déjà présent dans
+    l'arbre via libsignal. Alternative : écrire à la main les signatures désucrées (illisible, fragile).
+  - `serde` 1.0.230 (MIT OR Apache-2.0), **dépendance de test uniquement** (`pm-core`, `pm-proto`) : permet
+    de vérifier qu'aucun type secret n'implémente `Serialize`. Déjà présent dans l'arbre.
+- `ed25519-dalek` : fonctionnalité `zeroize` désormais explicite (la clé de signature s'efface).

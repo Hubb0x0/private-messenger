@@ -19,48 +19,18 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pm_proto::{BLOB_LEN, Blob, PADDED_LEN, SendId};
 use rand::TryRngCore;
 use rand::rngs::OsRng;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::secrets::QueueKey;
 
-/// Longueur d'une clé de file.
-pub const QUEUE_KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const LEN_PREFIX: usize = 2;
 /// Taille maximale d'un message filaire transporté dans un blob.
 pub const MAX_BLOB_PAYLOAD: usize = PADDED_LEN - LEN_PREFIX;
 
-/// Clé symétrique d'une file. Effacée de la mémoire à la destruction, jamais affichée.
-#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
-pub struct QueueKey([u8; QUEUE_KEY_LEN]);
-
-impl QueueKey {
-    /// Tire une clé aléatoire.
-    pub fn random() -> Result<Self> {
-        let mut k = [0u8; QUEUE_KEY_LEN];
-        OsRng.try_fill_bytes(&mut k).map_err(|_| Error::Crypto)?;
-        Ok(Self(k))
-    }
-
-    /// Construit une clé à partir de ses octets.
-    pub fn from_bytes(b: [u8; QUEUE_KEY_LEN]) -> Self {
-        Self(b)
-    }
-
-    /// Octets de la clé (à ne jamais journaliser).
-    pub fn as_bytes(&self) -> &[u8; QUEUE_KEY_LEN] {
-        &self.0
-    }
-
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(&self.0.into())
-    }
-}
-
-impl std::fmt::Debug for QueueKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("QueueKey(<masqué>)")
-    }
+fn cipher(key: &QueueKey) -> XChaCha20Poly1305 {
+    XChaCha20Poly1305::new(key.expose().into())
 }
 
 /// Chiffre un message filaire en un blob de taille fixe pour la file `send_id`.
@@ -83,8 +53,7 @@ pub fn seal_blob(key: &QueueKey, send_id: &SendId, wire: &[u8]) -> Result<Blob> 
     OsRng
         .try_fill_bytes(&mut nonce)
         .map_err(|_| Error::Crypto)?;
-    let sealed = key
-        .cipher()
+    let sealed = cipher(key)
         .encrypt(
             &XNonce::from(nonce),
             Payload {
@@ -107,7 +76,7 @@ pub fn open_blob(key: &QueueKey, send_id: &SendId, blob: &Blob) -> Result<Zeroiz
         .split_first_chunk::<NONCE_LEN>()
         .ok_or(Error::Malformed)?;
     let plain = Zeroizing::new(
-        key.cipher()
+        cipher(key)
             .decrypt(
                 &XNonce::from(*nonce),
                 Payload {
@@ -171,10 +140,9 @@ mod tests {
     }
 
     #[test]
-    fn plaintext_not_visible_and_debug_masked() {
+    fn plaintext_not_visible() {
         let k = QueueKey::random().unwrap();
         let blob = seal_blob(&k, &sid(1), b"bonjour tout le monde").unwrap();
         assert!(!blob.as_bytes().windows(7).any(|w| w == b"bonjour"));
-        assert_eq!(format!("{k:?}"), "QueueKey(<masqué>)");
     }
 }

@@ -18,6 +18,57 @@ toute diffusion publique.
 | Builds reproductibles, mises à jour signées | non implémenté (Phase 6) |
 | Garde-fous de développement (lints, audit des dépendances, semgrep, CI) | **en place** (tâche 1) |
 
+## Règles anti-compromission (CLAUDE.md §1 bis) — état
+
+| Règle | Application dans le code | Vérification |
+|---|---|---|
+| A1 types secrets | modules `pm_core::secrets`, `pm_proto::secrets` ; ni `Debug`/`Display`/`Serialize`, `ZeroizeOnDrop`, aucun accesseur public d'octets | `core/tests/secrets.rs`, `proto/tests/secrets.rs` (assertions **à la compilation**) |
+| A2 seules des clés publiques sortent | `PublicKeyBundle` ; `Client::prekey_bundle` ne rend que lui | `public_key_bundle_never_contains_the_identity_private_key` ; test relais hostile (10 bis) |
+| A3 liste fermée, version stricte | décodeurs stricts `AppMessage`, `Handshake` ; rejet silencieux | `unknown_or_malformed_messages_are_dropped_without_response` (unitaire, `messenger.rs`) ; fuzzing |
+| A4 aucune commande à distance | `Messenger::process` : seuls événements locaux et 3 étapes de poignée de main | `incoming_messages_never_trigger_relay_actions` ; test relais hostile (10 bis) |
+| B5 ratchet, jamais de clé statique | libsignal Double Ratchet (1-à-1) ; MLS en Phase 4 | tests de session (tâche 4) ; groupes : tâche 18 |
+| B6 clés usagées effacées | `prekeys.rs` (enregistrements `Zeroizing`, suppression à la consommation) ; clés de message : libsignal | `consumed_prekeys_are_erased`, `message_keys_are_erased_after_decryption`, `invitation_prekeys_are_erased_when_used_or_expired` |
+| B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
+| B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | test relais hostile (10 bis) |
+| C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente | `sending_is_blocked_until_identity_change_is_accepted` ; test relais hostile (10 bis) |
+| C10 groupes MLS uniquement | à faire (tâche 18) | à faire (tâche 18) |
+| C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
+| D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
+| D13 pas de canal de mise à jour propre | aucun code de mise à jour dans l'application | à vérifier par test en Phase 5/6 |
+| D14 clés de release hors ligne, journal | à faire | tâches 23–24 |
+| E15 aucun destinataire caché | un seul dépôt par message, dans la file du destinataire | `each_message_reaches_only_its_recipient` |
+| E16 relais interchangeables | adresse de relais choisie par l'utilisateur ; relais auto-hébergeable (Docker) | test e2e à deux relais (tâche 10) |
+| F17 correctif de sécurité de l'OS | à faire | Phase 5 (Android) |
+| F18 aucun identifiant d'appareil au relais | commandes limitées à des identifiants de file et clés jetables | `relay_never_receives_a_device_identifier` |
+| F19 README honnête | section protège / ne protège pas | `tests/tests/readme.rs` |
+
+## Audit des phases 1 et 2 contre les règles A, B, C et E (2026-12-18)
+
+Écarts trouvés et corrigés (un test par correction, voir tableau ci-dessus) :
+1. **A1** — `AuthKey::secret_bytes()` était public (export des octets de la clé d'authentification) :
+   supprimé. `QueueKey::as_bytes()`, `QueueKey::from_bytes`, `Store::identity_key_pair()` (qui rendait la
+   paire libsignal, clé privée comprise) : remplacés par des accesseurs internes et le type `Identity`.
+   Les types secrets avaient un `Debug` masqué : supprimé (plus aucun `Debug`).
+2. **A1** — la phrase de passe circulait en `&[u8]` : type `Passphrase` (borné, effacé).
+3. **A1** — `random_auth` laissait une copie de la graine Ed25519 sur la pile : graine en `Zeroizing`,
+   effacée par `AuthKey::from_seed`.
+4. **A2** — le bundle libsignal circulait sous forme brute dans l'invitation : type `PublicKeyBundle`.
+5. **B6/B7** — les magasins libsignal en mémoire ne supprimaient ni les pré-clés signées ni les pré-clés
+   Kyber, et une invitation expirée laissait ses pré-clés privées en mémoire : magasins effaçables.
+6. **C9** — un changement de clé en attente n'empêchait pas d'envoyer (vers l'ancienne session) : bloqué.
+7. **C11** — l'invitation ne portait pas d'empreinte d'identité : invitation v2.
+
+Conformes sans correction : A3, A4 (décodeurs stricts, rejet silencieux, seules 3 étapes de protocole) ;
+B5 ; E15, E16 ; aucune clé statique ne chiffre de message (la clé de file ajoute une couche, le contenu
+reste chiffré par le ratchet).
+
+Limites restantes (à traiter, non bloquantes pour un prototype) :
+- libsignal désérialise les enregistrements de pré-clés et garde les sessions et la clé d'identité dans
+  des structures qu'il n'efface pas ; les sessions ne sont pas encore persistées dans le coffre (« en
+  base » : sans objet tant que la persistance n'existe pas ; à tester lors de son ajout).
+- La clé de file est un secret transmis au contact par l'invitation (décision du 2026-12-18) : une
+  interception du lien avant le contact n'est détectée que par le numéro de sécurité.
+
 ## Revue de phase 0 — Fondations (2026-12-17)
 
 **Livré** : workspace Rust sans dépendance, lints stricts, politique de dépendances (`deny.toml`), règles

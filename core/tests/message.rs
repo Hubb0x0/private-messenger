@@ -148,8 +148,8 @@ fn noise_must_have_empty_payload() {
 #[test]
 fn encrypted_messages_have_identical_sizes_regardless_of_content() {
     let mut rng = rand::rng();
-    let mut alice = Client::new(IdentityKeyPair::generate(&mut rng)).unwrap();
-    let mut bob = Client::new(IdentityKeyPair::generate(&mut rng)).unwrap();
+    let mut alice = Client::new(&IdentityKeyPair::generate(&mut rng).into()).unwrap();
+    let mut bob = Client::new(&IdentityKeyPair::generate(&mut rng).into()).unwrap();
     let (b, a) = (ContactId::random().unwrap(), ContactId::random().unwrap());
     alice
         .start_session(&b, &bob.prekey_bundle().unwrap())

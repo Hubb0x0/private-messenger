@@ -27,22 +27,41 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 ## Cœur (`pm-core`)
 
+### Types secrets (`pm_core::secrets`, `pm_proto::secrets`) — règle A1
+- `Passphrase::new(octets)` (1 à 1 024 octets), `DeviceSecret::from_bytes(&mut octets)` (efface la copie
+  de l'appelant), `StorageKey`, `QueueKey::random()`, `Identity::generate()` / `Identity::from(paire)` /
+  `Identity::public_key()`, `AuthKey::from_seed(&mut graine)` (efface la graine) / `AuthKey::public()`.
+- Aucun de ces types n'implémente `Debug`, `Display` ni `Serialize` ; tous s'effacent à la destruction ;
+  aucun accesseur public ne rend leurs octets (on peut y faire entrer un secret, pas l'en faire sortir).
+
+### Bundle de clés publiques (`pm_core::bundle`) — règle A2
+- `PublicKeyBundle` : seul type par lequel des clés quittent l'appareil (clés publiques et signatures) ;
+  `as_bytes`, `decode` (strict et canonique), `identity_key`, `identity_fingerprint`.
+- `identity_fingerprint(clé)` : empreinte SHA-256 d'une clé d'identité (règle C11).
+
 ### Coffre local (`pm_core::store`, `pm_core::keys`)
 - `Store::create(dossier, phrase_de_passe, secret_appareil, paramètres)` : crée un coffre chiffré
   (`vault.params` + `vault.db` SQLCipher, mode 0600) et génère l'identité libsignal de l'utilisateur.
   Aucune inscription, aucune donnée envoyée sur le réseau.
 - `Store::open(dossier, phrase_de_passe, secret_appareil)` : ouvre le coffre ; erreur unique
   `WrongCredentials` si l'un des deux facteurs est faux.
-- `Store::identity_key_pair()` : relit la paire de clés d'identité.
+- `Store::identity()` : relit l'identité de l'utilisateur (type secret, octets jamais exposés).
 - Journalisation interne de SQLCipher désactivée (`cipher_log_level = NONE`).
 - `derive_storage_key` : dérivation Argon2id + HKDF de la clé de la base (deux facteurs).
 - `VaultParams::parse` / `to_bytes` : lecture et écriture strictes de l'en-tête du coffre.
 
 ### Sessions 1-à-1 (`pm_core::session`)
 - `Client::new(identité)` : client en mémoire (sessions non persistées pour l'instant).
-- `Client::prekey_bundle()` : génère un bundle de pré-clés neuf (unique, signée, Kyber1024).
+- `Client::prekey_bundle()` : génère un bundle de pré-clés neuf (unique, signée, Kyber1024) et n'en
+  renvoie que la partie publique (`PublicKeyBundle`).
 - `Client::start_session(contact, bundle)` : établit une session PQXDH ; refuse une identité modifiée.
 - `Client::encrypt` / `Client::decrypt` : chiffrement Double Ratchet, format filaire `[type] || message`.
+  `encrypt` est refusé (`IdentityChanged`) tant qu'un changement de clé du contact attend une validation
+  (règle C9).
+- **Effacement des pré-clés** (règles B6, B7) : pré-clés unique, Kyber et signée d'un bundle effacées dès
+  le premier message accepté ; `Client::discard_bundle(bundle)` efface un bundle abandonné ;
+  `Client::stored_prekeys()` compte les pré-clés privées encore conservées (contrôle).
+- `Client::identity_fingerprint(contact)` : empreinte de l'identité de confiance d'un contact.
 - `ContactId::random()` : identifiant local aléatoire d'un contact (jamais transmis).
 - `parse_wire` : validation stricte de l'en-tête et de la taille d'un message reçu.
 
@@ -65,22 +84,25 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Les pièces jointes (type 2) sont réservées et refusées jusqu'à la tâche 15.
 
 ### Files et chiffrement de file (`pm_core::queue`)
-- `QueueKey::random()` : clé symétrique de file (32 octets), effacée à la destruction, jamais affichée.
 - `seal_blob(clé, send_id, message)` / `open_blob` : chiffrement XChaCha20-Poly1305 avec padding vers un
   blob de taille fixe (12 328 octets), lié à sa file ; tout blob altéré ou déplacé est refusé.
 
 ### Invitations (`pm_core::invitation`)
-- `Invitation` : invitation à usage unique valable 7 jours (file d'invitation, clé de file, bundle
-  libsignal) ; `encode` / `decode` (QR code, décodage strict et canonique), `to_link` / `from_link`
-  (`pm://invite/<base64url>`).
+- `Invitation` (format v2) : invitation à usage unique valable 7 jours (file d'invitation, clé de file,
+  empreinte de la clé d'identité, bundle de clés publiques) ; `encode` / `decode` (QR code, décodage
+  strict et canonique ; empreinte non conforme = `IdentityMismatch`), `to_link` / `from_link`
+  (`pm://invite/<base64url>`), `identity_fingerprint`, `bundle`.
 
 ### Contacts et messagerie (`pm_core::messenger`, `pm_core::handshake`)
 - `Messenger::create_invitation(lien, relais, maintenant)` : crée une file et une invitation.
 - `Messenger::accept_invitation(lien, invitation, mon_relais, nom, maintenant)` : refuse une invitation
-  expirée (`Expired`) ou déjà utilisée ; crée la file de réponse et envoie la demande.
+  expirée (`Expired`), déjà utilisée, ou dont l'identité ne correspond pas à l'empreinte
+  (`IdentityMismatch`) ; crée la file de réponse et envoie la demande.
 - `Messenger::poll(lien, maintenant)` : relève toutes les files, mène la poignée de main à trois messages
   (événements `ContactRequested`, `ContactConnected`), renvoie les messages reçus (`Message`), ignore les
-  messages factices et tout blob illisible, détruit les invitations expirées.
+  messages factices et tout blob illisible ou inattendu (type inconnu, mauvaise version, champ en trop),
+  détruit les invitations expirées et efface leurs pré-clés. Un message reçu ne déclenche jamais d'autre
+  commande que `RECV` / `ACK` (aucune commande à distance, règle A4).
 - `Messenger::send(lien, contact, message)` : envoie un message applicatif (`NotReady` avant la fin de la
   poignée de main) ; chaque dépôt est signé par la clé d'envoi de la file.
 - `Messenger::delete_contact` : détruit la file de réception sur le relais et oublie session et clés.
@@ -89,6 +111,14 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `RelayAddress` : adresse de relais validée (`[a-z0-9._:-]`, ≤ 255 octets), masquée en débogage.
 - `RelayLink` : interface vers les relais, implémentée par le transport ; le cœur ne fait aucune E/S.
 - `Client::forget(contact)` : oubli de la session libsignal d'un contact.
+
+## Contrôles automatiques (CI)
+
+- Règle semgrep `.semgrep/dynamic-code.yml` (règle D12) : interdit tout chargement de code dynamique
+  (Rust : `libloading`, `dlopen`, `Command::new` côté client ; Android : chargeurs de classes, réflexion,
+  WebView ; iOS : `dlopen`, `NSClassFromString`, WebKit, JavaScriptCore), avec fixtures de test.
+- Test `tests/tests/readme.rs` (règle F19) : le README dit contre quoi l'application protège et contre quoi
+  non, sans jamais se dire « inviolable ».
 
 ## Tests de bout en bout (`pm-e2e`, outil de test, jamais livré)
 
