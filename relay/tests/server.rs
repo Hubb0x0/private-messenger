@@ -9,7 +9,9 @@
 
 use std::time::Duration;
 
-use pm_proto::{AuthKey, BLOCK_LEN, Command, ErrorCode, Response, SessionNonce, SignedCommand};
+use pm_proto::{
+    AuthKey, BLOCK_LEN, Command, ErrorCode, QueueLifetime, Response, SessionNonce, SignedCommand,
+};
 use pm_relay::config::Config;
 use pm_relay::server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,6 +59,7 @@ async fn session_nonce_then_fixed_size_responses() {
     let cmd = SignedCommand::sign(
         Command::New {
             recipient_pub: key.public(),
+            lifetime: QueueLifetime::Relay,
         },
         &key,
         &n,
@@ -95,6 +98,7 @@ async fn signature_from_another_session_is_refused() {
     let cmd = SignedCommand::sign(
         Command::New {
             recipient_pub: key.public(),
+            lifetime: QueueLifetime::Relay,
         },
         &key,
         &na,

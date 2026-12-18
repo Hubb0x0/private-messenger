@@ -141,6 +141,48 @@ impl std::fmt::Debug for Blob {
     }
 }
 
+/// Durée d'inactivité au terme de laquelle le relais efface une file que son destinataire ne relève plus
+/// (expiration de l'identité). Trois classes seulement : une durée libre ferait de la valeur un marqueur
+/// reliant les files d'un même utilisateur. Le relais applique toujours sa propre limite si elle est plus
+/// courte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueLifetime {
+    /// Limite du relais.
+    Relay,
+    /// 7 jours.
+    Week,
+    /// 30 jours.
+    Month,
+}
+
+impl QueueLifetime {
+    /// Durée en heures demandée par le destinataire (`None` : celle du relais).
+    pub fn hours(self) -> Option<u64> {
+        match self {
+            Self::Relay => None,
+            Self::Week => Some(7 * 24),
+            Self::Month => Some(30 * 24),
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Relay => 0,
+            Self::Week => 1,
+            Self::Month => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self> {
+        match code {
+            0 => Ok(Self::Relay),
+            1 => Ok(Self::Week),
+            2 => Ok(Self::Month),
+            _ => Err(ProtoError::Malformed),
+        }
+    }
+}
+
 /// Commande client → relais.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -148,6 +190,8 @@ pub enum Command {
     New {
         /// Clé publique d'authentification du destinataire.
         recipient_pub: [u8; PUB_LEN],
+        /// Durée d'inactivité avant effacement de la file.
+        lifetime: QueueLifetime,
     },
     /// Enregistre la clé d'envoi de l'expéditeur.
     Key {
@@ -197,7 +241,13 @@ impl Command {
     pub(crate) fn body(&self) -> Vec<u8> {
         let mut b = Vec::new();
         match self {
-            Command::New { recipient_pub } => b.extend_from_slice(recipient_pub),
+            Command::New {
+                recipient_pub,
+                lifetime,
+            } => {
+                b.extend_from_slice(recipient_pub);
+                b.push(lifetime.code());
+            }
             Command::Key {
                 recv_id,
                 sender_pub,
@@ -223,6 +273,7 @@ impl Command {
         let cmd = match code {
             CMD_NEW => Command::New {
                 recipient_pub: r.array()?,
+                lifetime: QueueLifetime::from_code(u8::from_be_bytes(r.array()?))?,
             },
             CMD_KEY => Command::Key {
                 recv_id: RecvId(r.array()?),

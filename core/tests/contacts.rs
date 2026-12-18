@@ -535,7 +535,7 @@ fn relay_never_receives_a_device_identifier() {
     let mut pubs = Vec::new();
     for (_, cmd) in &net.log {
         match cmd {
-            Command::New { recipient_pub } => pubs.push(*recipient_pub),
+            Command::New { recipient_pub, .. } => pubs.push(*recipient_pub),
             Command::Key { sender_pub, .. } => pubs.push(*sender_pub),
             Command::Send { .. }
             | Command::Recv { .. }

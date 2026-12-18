@@ -98,7 +98,7 @@ pour une connexion (pas de rejeu d'une connexion à l'autre). Toute commande se 
 
 | Cmd | Corps (client → relais) | Signée par | Réponse | Effet |
 |---|---|---|---|---|
-| `NEW` 0x01 | `recipient_pub`(32) ‖ sig(64) ‖ pow(8) | clé du destinataire (preuve de possession) + preuve de travail | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
+| `NEW` 0x01 | `recipient_pub`(32) ‖ classe d'inactivité(1) ‖ sig(64) ‖ pow(8) | clé du destinataire (preuve de possession) + preuve de travail | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
 | `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre la clé d'envoi (une seule fois) |
 | `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig ‖ pow | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé, avec preuve de travail) | `OK` | dépose un blob |
 | `RECV` 0x04 | `recv_id` ‖ sig | destinataire | `MSG` ou `EMPTY` | renvoie le plus ancien blob non acquitté : `blob_id`(16) ‖ blob |
@@ -110,7 +110,12 @@ Réponses : `HELLO` 0x80, `OK` 0x81, `IDS` 0x82, `MSG` 0x83, `EMPTY` 0x84, `ERR`
 invalide, preuve de travail absente ou insuffisante et opération non permise (pas d'oracle sur l'existence d'une file).
 
 - **TTL** : tout blob non récupéré est effacé après 14 jours *(configurable, plafond dur 14 jours)* ; une
-  file sans aucune activité est détruite après le délai d'inactivité configuré (expiration d'identité).
+  file que son destinataire ne relève plus (`RECV`/`ACK`/`KEY`/`DEL` signés ; un dépôt ne compte pas) est
+  détruite après la plus courte de deux durées : la limite du relais (`queue_inactivity_days`, défaut
+  90 jours) et la **classe d'inactivité** demandée dans `NEW` (0 = limite du relais, 1 = 7 jours,
+  2 = 30 jours ; toute autre valeur est mal formée). C'est l'**expiration de l'identité** : un utilisateur
+  qui n'ouvre plus l'application voit ses files disparaître. Trois classes seulement, pour qu'une durée
+  choisie ne devienne pas un marqueur reliant les files d'un même utilisateur.
 - **Horodatages** : le relais ne conserve que l'heure arrondie (heures depuis l'époque Unix).
 - **Quotas** : nombre de files, de blobs par file et de blobs au total bornés par configuration.
 - **Journalisation** : le relais n'a **aucune** journalisation ; il ne connaît pas l'adresse IP des clients
@@ -364,8 +369,21 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
 | Mécanisme | Où | Défaut |
 |---|---|---|
 | Messages éphémères | appareils (§6, implémenté) | désactivé ; 5 min → 4 semaines |
-| Contacts inactifs | appareil | désactivé *(provisoire)* ; avertissement local avant suppression |
-| Identité | relais (files sans activité) | désactivable ; délai à fixer |
+| Contacts inactifs | appareil (implémenté, tâche 17) | désactivé ; 14 à 365 jours ; avertissement local 7 jours avant la destruction |
+| Identité | relais (files sans relève, §3.2, implémenté) | limite du relais (90 jours par défaut) ; 7 ou 30 jours au choix |
+
+- **Contacts inactifs** (`Messenger::set_inactivity_limit`) : le dernier signe de vie d'un contact est
+  l'instant local de création du contact ou du dernier message déchiffré venant de lui (bruit de trafic
+  compris : il prouve que son appareil vit). Sept jours avant l'échéance, `Event::InactivityWarning` est
+  émis une fois ; l'utilisateur peut garder le contact (`postpone_expiry`). À l'échéance, le contact est
+  détruit comme par `delete_contact` (session libsignal et clé d'identité effacées, état local supprimé,
+  `DEL` de sa file tenté une fois) et `Event::ContactExpired` est émis ; l'application efface
+  l'historique (`Store::delete_conversation`). Vérifié après chaque relève (un message en attente compte)
+  et à l'ouverture (`expire_inactive`, sans réseau si besoin). Les invitations en attente gardent leur
+  propre expiration (7 jours).
+- **Identité** (`Messenger::set_queue_lifetime`) : classe appliquée aux files créées ensuite (invitation,
+  acceptation). Les files existantes gardent leur classe (pas de commande de modification : une commande
+  de plus pour un réglage rare) ; elles suivent de toute façon la limite du relais.
 | Blobs non récupérés | relais | 14 jours max |
 
 ## 11. Notifications (tâches 21, 22)

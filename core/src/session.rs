@@ -15,9 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsignal_protocol::{
     CiphertextMessage, DeviceId, Fingerprint, GenericSignedPreKey, IdentityKey, IdentityKeyStore,
-    InMemIdentityKeyStore, InMemSessionStore, KeyPair, KyberPreKeyRecord, KyberPreKeyStore,
-    PreKeyBundle, PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress,
-    ScannableFingerprint, SessionRecord, SessionStore, SignalMessage, SignalProtocolError,
+    KeyPair, KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeyRecord, PreKeySignalMessage,
+    PreKeyStore, ProtocolAddress, ScannableFingerprint, SignalMessage, SignalProtocolError,
     SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
     process_prekey_bundle,
 };
@@ -25,6 +24,7 @@ use rand::rngs::{OsRng, StdRng};
 use rand::{Rng, SeedableRng, TryRngCore};
 
 use crate::bundle::{FINGERPRINT_LEN, PublicKeyBundle, identity_fingerprint};
+use crate::contact_keys::{Identities, Sessions};
 use crate::error::{Error, Result};
 use crate::prekeys::{KyberStore, OneTimeStore, SignedStore};
 use crate::secrets::Identity;
@@ -144,8 +144,8 @@ pub fn parse_wire(wire: &[u8]) -> Result<WireKind> {
 
 /// Client de messagerie : identité et état des sessions (en mémoire pour l'instant).
 pub struct Client {
-    identity_store: InMemIdentityKeyStore,
-    session_store: InMemSessionStore,
+    identity_store: Identities,
+    session_store: Sessions,
     one_time: OneTimeStore,
     signed: SignedStore,
     kyber: KyberStore,
@@ -168,8 +168,8 @@ impl Client {
         // Identifiant d'enregistrement libsignal : local, aléatoire, jamais publié hors des bundles.
         let registration_id = rng.random_range(1..=16380);
         Ok(Self {
-            identity_store: InMemIdentityKeyStore::new(identity, registration_id),
-            session_store: InMemSessionStore::new(),
+            identity_store: Identities::new(identity, registration_id),
+            session_store: Sessions::default(),
             one_time: OneTimeStore::default(),
             signed: SignedStore::default(),
             kyber: KyberStore::default(),
@@ -441,17 +441,11 @@ impl Client {
         Ok(())
     }
 
-    /// Oublie un contact : sa session est remplacée par un enregistrement vide et son état local supprimé.
-    ///
-    /// Limite connue (docs/AUDIT.md) : les magasins en mémoire de libsignal n'effacent pas les anciens
-    /// octets de la mémoire ; la clé d'identité du contact reste dans le magasin d'identités jusqu'à la
-    /// persistance dans le coffre.
+    /// Oublie un contact : session (octets écrasés) et clé d'identité mémorisée sont supprimées (`crate::contact_keys`).
     pub fn forget(&mut self, contact: &ContactId) -> Result<()> {
         let remote = contact.address()?;
-        run(self
-            .session_store
-            .store_session(&remote, &SessionRecord::new_fresh()))?
-        .map_err(map_err)?;
+        self.session_store.remove(&remote);
+        self.identity_store.remove(&remote);
         self.contacts.remove(contact);
         Ok(())
     }
@@ -534,6 +528,26 @@ fn map_err(e: SignalProtocolError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_a_contact_erases_its_session_and_identity_key() {
+        let new = || Client::new(&Identity::generate().unwrap()).unwrap();
+        let (mut alice, mut bob) = (new(), new());
+        let (b, other) = (ContactId::random().unwrap(), ContactId::random().unwrap());
+        let bundle = bob.prekey_bundle().unwrap();
+        alice.start_session(&b, &bundle).unwrap();
+        let bundle = bob.prekey_bundle().unwrap();
+        alice.start_session(&other, &bundle).unwrap();
+        alice.encrypt(&b, b"x").unwrap();
+        assert_eq!(alice.session_store.len(), 2);
+        assert_eq!(alice.identity_store.len(), 2);
+        alice.forget(&b).unwrap();
+        assert_eq!(alice.session_store.len(), 1, "seule l'autre session reste");
+        assert_eq!(alice.identity_store.len(), 1);
+        assert!(matches!(alice.encrypt(&b, b"x"), Err(Error::NoSession)));
+        assert!(matches!(alice.safety_number(&b), Err(Error::NoSession)));
+        assert!(alice.encrypt(&other, b"x").is_ok());
+    }
 
     #[test]
     fn wire_header_parsing() {

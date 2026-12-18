@@ -7,7 +7,9 @@
 )]
 
 use pm_proto::pow::{self, MAX_POW_BITS};
-use pm_proto::{AuthKey, BLOB_LEN, Blob, Command, Response, SendId, SessionNonce, SignedCommand};
+use pm_proto::{
+    AuthKey, BLOB_LEN, Blob, Command, QueueLifetime, Response, SendId, SessionNonce, SignedCommand,
+};
 
 fn nonce(b: u8) -> SessionNonce {
     SessionNonce::from_bytes([b; 32])
@@ -16,6 +18,7 @@ fn nonce(b: u8) -> SessionNonce {
 fn new_cmd() -> Command {
     Command::New {
         recipient_pub: AuthKey::from_seed(&mut [5; 32]).public(),
+        lifetime: QueueLifetime::Relay,
     }
 }
 

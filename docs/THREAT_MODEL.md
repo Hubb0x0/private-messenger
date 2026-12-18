@@ -71,8 +71,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 ### A4 — Contact qui devient inactif (clés laissées à l'abandon)
 - **Capacités** : l'appareil d'un contact inactif est perdu/compromis plus tard ; ses clés anciennes
   permettraient de lire ou d'injecter des messages.
-- **Protections** : expiration des contacts inactifs (destruction de la conversation, des clés et des files
-  après avertissement local) ; confidentialité persistante du ratchet ; TTL des blobs sur les relais.
+- **Protections** : expiration des contacts inactifs (implémentée, tâche 17 : destruction de la
+  conversation, de la session, de la clé d'identité mémorisée et de la file après avertissement local ;
+  désactivée par défaut, 14 à 365 jours) ; expiration de l'identité sur les relais (files non relevées
+  effacées après 7, 30 ou 90 jours) ; confidentialité persistante du ratchet ; TTL des blobs sur les relais.
 - **Risques résiduels** : messages déjà reçus et conservés par le contact avant compromission.
 
 ### A5 — Mise à jour piégée envoyée à quelques utilisateurs ciblés
@@ -157,6 +159,8 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Date d'expiration d'une invitation | Quiconque voit l'invitation (QR, lien) | À transmettre uniquement par un canal de confiance ; elle ne révèle que l'heure de création | Tâche 8 |
 | Difficulté de preuve de travail réussie (temps de calcul) | Opérateur du relais | Aucune : seule la validité est vérifiée, pas la durée | Tâche 9 |
 | Ordre de grandeur de la taille d'une pièce jointe (rafale de dépôts dans une file) | Opérateur du relais | Nombre de dépôts arrondi à la puissance de deux supérieure par des messages factices ; bruit de trafic optionnel ; contenu, type et nom chiffrés | Tâche 15 |
+| Classe d'inactivité d'une file (limite du relais, 7 ou 30 jours) | Opérateur du relais | Trois valeurs seulement, la plupart des files ayant la valeur par défaut : partitionne grossièrement les utilisateurs d'un relais, ne relie pas deux files entre elles de façon fiable | Tâche 17 |
+| Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
 
 ## 6. Suivi

@@ -7,8 +7,8 @@
 )]
 
 use pm_proto::{
-    AuthKey, BLOB_LEN, BLOCK_LEN, Blob, BlobId, Command, ErrorCode, ProtoError, RecvId, Response,
-    SendId, SessionNonce, SignedCommand,
+    AuthKey, BLOB_LEN, BLOCK_LEN, Blob, BlobId, Command, ErrorCode, ProtoError, QueueLifetime,
+    RecvId, Response, SendId, SessionNonce, SignedCommand,
 };
 
 fn key(b: u8) -> AuthKey {
@@ -19,6 +19,7 @@ fn commands() -> Vec<Command> {
     vec![
         Command::New {
             recipient_pub: key(1).public(),
+            lifetime: QueueLifetime::Relay,
         },
         Command::Key {
             recv_id: RecvId::from_bytes([2; 32]),
@@ -195,4 +196,44 @@ fn debug_output_hides_identifiers_and_blobs() {
     let r = RecvId::from_bytes([0x5a; 32]);
     let s = format!("{r:?} {:?}", SendId::from_bytes([0x5a; 32]));
     assert!(!s.contains("5a") && !s.contains("90"));
+}
+
+#[test]
+fn queue_lifetime_roundtrips_and_unknown_classes_are_rejected() {
+    for lifetime in [
+        QueueLifetime::Relay,
+        QueueLifetime::Week,
+        QueueLifetime::Month,
+    ] {
+        let cmd = Command::New {
+            recipient_pub: key(1).public(),
+            lifetime,
+        };
+        let block =
+            SignedCommand::sign(cmd.clone(), &key(1), &SessionNonce::from_bytes([1; 32])).encode();
+        assert_eq!(SignedCommand::decode(&block[..]).unwrap().command(), &cmd);
+    }
+    // Trois classes seulement : une durée libre ferait de la valeur un marqueur reliant les files d'un
+    // même utilisateur.
+    assert_eq!(QueueLifetime::Relay.hours(), None);
+    assert_eq!(QueueLifetime::Week.hours(), Some(7 * 24));
+    assert_eq!(QueueLifetime::Month.hours(), Some(30 * 24));
+    let block = SignedCommand::sign(
+        Command::New {
+            recipient_pub: key(1).public(),
+            lifetime: QueueLifetime::Week,
+        },
+        &key(1),
+        &SessionNonce::from_bytes([1; 32]),
+    )
+    .encode();
+    for bad in [3u8, 4, 0x80, 0xff] {
+        let mut m = block.to_vec();
+        m[4 + 32] = bad; // octet de classe, après la clé publique
+        assert_eq!(
+            SignedCommand::decode(&m),
+            Err(ProtoError::Malformed),
+            "{bad}"
+        );
+    }
 }

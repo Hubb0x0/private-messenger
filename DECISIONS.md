@@ -437,3 +437,25 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
 - **Limite connue** : l'état du `Messenger` (contacts, réglages) n'est pas encore persisté dans le coffre ;
   ce sera fait avec les liaisons (tâche 19), réglage éphémère compris.
 - Aucune nouvelle dépendance.
+
+## 2026-12-18 — Tâche 17 : contacts inactifs et expiration de l'identité
+- **Contacts inactifs, côté appareil** : décompte depuis le dernier message authentifié par la session du
+  contact (le bruit compte : il prouve que l'appareil vit ; un message illisible ou une clé changée ne
+  compte pas). Désactivé par défaut (une destruction inattendue de contacts serait pire pour l'utilisateur
+  moyen), 14 à 365 jours, avertissement 7 jours avant, une fois par décompte. La destruction est locale et
+  ne dépend pas du réseau (le relais efface la file de lui-même) ; elle a lieu **après** la relève pour
+  qu'un message en attente sauve le contact.
+- **Expiration de l'identité, côté relais** : la limite d'inactivité existait (tâche 7, réglage de
+  l'opérateur). Pour qu'elle soit réglable par l'utilisateur, `NEW` porte une **classe** (limite du relais,
+  7 jours, 30 jours) et non un nombre de jours : une valeur libre (ex. 37 jours) serait un marqueur reliant
+  les files d'un même utilisateur sur un relais. Le relais applique la plus courte des deux durées ; il ne
+  peut être prolongé par le client. « Désactiver » signifie s'en remettre à la limite du relais (jamais
+  infinie par défaut). Changement de format de `NEW` (1 octet) sans changement de version : prototype non
+  diffusé ; cible de fuzzing `blocks` relancée, graine mise à jour.
+- **Pas de commande pour changer la classe d'une file existante** : une commande de plus pour un réglage
+  rare ; le nouveau réglage s'applique aux files créées ensuite. À réexaminer avec la rotation des files.
+- **Magasins de session et d'identité propres** (`pm_core::contact_keys`) au lieu de `InMemSessionStore` /
+  `InMemIdentityKeyStore` : ceux de libsignal n'offrent aucune suppression (la clé d'identité d'un contact
+  détruit restait connue, AUDIT §3) et gardent les sessions en clair dans des structures non effacées.
+  Simples tables, même sémantique que les magasins de référence (confiance au premier usage puis clé
+  épinglée) ; aucune cryptographie (règle 1). Aucune nouvelle dépendance (`async-trait` déjà utilisée).

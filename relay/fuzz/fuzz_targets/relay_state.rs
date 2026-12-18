@@ -4,7 +4,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pm_proto::{
-    AuthKey, BLOB_LEN, Blob, BlobId, Command, RecvId, Response, SendId, SessionNonce, SignedCommand,
+    AuthKey, BLOB_LEN, Blob, BlobId, Command, QueueLifetime, RecvId, Response, SendId, SessionNonce, SignedCommand,
 };
 use pm_relay::state::{Limits, RelayState};
 
@@ -34,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
         let r = recv[usize::from(a) % recv.len()];
         let s = send[usize::from(a) % send.len()];
         let cmd = match op % 8 {
-            0 => Command::New { recipient_pub: key.public() },
+            0 => Command::New { recipient_pub: key.public(), lifetime: QueueLifetime::Relay, },
             1 => Command::Key { recv_id: r, sender_pub: keys[usize::from(b & 1)].public() },
             2 => Command::Send { send_id: s, blob: blob.clone() },
             3 => Command::Recv { recv_id: r },

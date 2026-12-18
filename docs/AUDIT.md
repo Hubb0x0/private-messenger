@@ -155,9 +155,10 @@ sans plantage.
 2. **Persistance** : sessions libsignal, contacts, clés de file et état de confiance sont toujours en
    mémoire ; un redémarrage du client perd les conversations. Le relais aussi est en mémoire (choix assumé :
    un redémarrage perd les blobs en attente). Prochaine priorité côté cœur.
-3. **Effacement des clés à la suppression d'un contact** : `Client::forget` remplace la session, mais les
-   magasins en mémoire de libsignal n'effacent pas les anciens octets ; la clé d'identité du contact reste
-   dans le magasin d'identités. À corriger avec la persistance (suppression réelle en base, `secure_delete`).
+3. **Effacement des clés à la suppression d'un contact** : *corrigé en tâche 17* — magasins propres
+   (`pm_core::contact_keys`) : sessions sérialisées dans des tampons `Zeroizing` (écrasées à chaque pas du
+   ratchet et à la suppression), clé d'identité du contact réellement supprimée (test unitaire). Reste :
+   copies transitoires désérialisées par libsignal le temps d'une opération ; persistance à faire.
 4. **Reprise de la poignée de main** : une coupure réseau au milieu d'une étape la laisse inachevée
    (l'invitation expire) ; logique de reprise à ajouter avec le transport réel.
 5. **Déni de service** : la preuve de travail (20 bits ≈ 50 ms) renchérit le spam sans empêcher un

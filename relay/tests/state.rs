@@ -8,8 +8,8 @@
 )]
 
 use pm_proto::{
-    AuthKey, BLOB_LEN, Blob, BlobId, Command, ErrorCode, RecvId, Response, SendId, SessionNonce,
-    SignedCommand,
+    AuthKey, BLOB_LEN, Blob, BlobId, Command, ErrorCode, QueueLifetime, RecvId, Response, SendId,
+    SessionNonce, SignedCommand,
 };
 use pm_relay::state::{Limits, RelayState};
 
@@ -35,6 +35,7 @@ fn new_queue(st: &mut RelayState) -> (RecvId, SendId) {
         st,
         Command::New {
             recipient_pub: rk().public(),
+            lifetime: QueueLifetime::Relay,
         },
         &rk(),
         H,
@@ -169,6 +170,7 @@ fn new_requires_proof_of_key_possession() {
         &mut st,
         Command::New {
             recipient_pub: rk().public(),
+            lifetime: QueueLifetime::Relay,
         },
         &sk(),
         H,
@@ -289,7 +291,8 @@ fn quotas_are_enforced() {
         run(
             &mut st,
             Command::New {
-                recipient_pub: rk().public()
+                recipient_pub: rk().public(),
+                lifetime: QueueLifetime::Relay,
             },
             &rk(),
             H
@@ -468,6 +471,7 @@ fn new_queue_requires_proof_of_work() {
     let k = AuthKey::from_seed(&mut [4; 32]);
     let cmd = Command::New {
         recipient_pub: k.public(),
+        lifetime: QueueLifetime::Relay,
     };
     let without = SignedCommand::sign(cmd.clone(), &k, &n);
     assert_eq!(st.handle(&without, &n, H), REFUSED);
@@ -493,6 +497,7 @@ fn unsigned_send_requires_proof_signed_send_does_not() {
         &SignedCommand::sign(
             Command::New {
                 recipient_pub: k.public(),
+                lifetime: QueueLifetime::Relay,
             },
             &k,
             &n,
@@ -564,4 +569,75 @@ fn pow_bits_are_bounded_and_announced() {
     })
     .unwrap();
     assert_eq!(st.pow_bits(), 0);
+}
+
+fn new_queue_for(st: &mut RelayState, lifetime: QueueLifetime) -> RecvId {
+    match run(
+        st,
+        Command::New {
+            recipient_pub: rk().public(),
+            lifetime,
+        },
+        &rk(),
+        H,
+    ) {
+        Response::Ids { recv_id, .. } => recv_id,
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn queue_lifetime_chosen_by_the_recipient_never_exceeds_the_relay_limit() {
+    // Relais à 90 jours : la classe « semaine » expire après 7 jours sans relève, « mois » après 30,
+    // la classe par défaut après 90.
+    let mut st = RelayState::new(Limits {
+        queue_inactivity_hours: Some(90 * 24),
+        ..limits()
+    })
+    .unwrap();
+    let week = new_queue_for(&mut st, QueueLifetime::Week);
+    let month = new_queue_for(&mut st, QueueLifetime::Month);
+    let _default = new_queue_for(&mut st, QueueLifetime::Relay);
+    st.sweep(H + 7 * 24 - 1);
+    assert_eq!(st.queue_count(), 3);
+    st.sweep(H + 7 * 24);
+    assert_eq!(st.queue_count(), 2);
+    assert_eq!(
+        run(&mut st, Command::Recv { recv_id: week }, &rk(), H + 7 * 24),
+        REFUSED
+    );
+    // Une relève par le destinataire repousse l'échéance de sa propre file uniquement.
+    run(
+        &mut st,
+        Command::Recv { recv_id: month },
+        &rk(),
+        H + 29 * 24,
+    );
+    st.sweep(H + 30 * 24);
+    assert_eq!(st.queue_count(), 2);
+    st.sweep(H + 59 * 24);
+    assert_eq!(st.queue_count(), 1);
+    st.sweep(H + 90 * 24);
+    assert_eq!(st.queue_count(), 0);
+
+    // Relais plus strict (10 jours) : la classe « mois » ne prolonge rien.
+    let mut st = RelayState::new(Limits {
+        queue_inactivity_hours: Some(10 * 24),
+        ..limits()
+    })
+    .unwrap();
+    new_queue_for(&mut st, QueueLifetime::Month);
+    st.sweep(H + 10 * 24);
+    assert_eq!(st.queue_count(), 0);
+
+    // Relais sans limite d'inactivité : la classe choisie s'applique quand même.
+    let mut st = RelayState::new(Limits {
+        queue_inactivity_hours: None,
+        ..limits()
+    })
+    .unwrap();
+    new_queue_for(&mut st, QueueLifetime::Week);
+    new_queue_for(&mut st, QueueLifetime::Relay);
+    st.sweep(H + 7 * 24);
+    assert_eq!(st.queue_count(), 1);
 }

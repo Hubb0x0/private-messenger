@@ -499,7 +499,7 @@ aucune connexion hors Tor.
 
 - [x] Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
 - [x] Tâche 16 — Messages éphémères
-- [ ] Tâche 17 — Expiration des contacts inactifs et de l'identité
+- [x] Tâche 17 — Expiration des contacts inactifs et de l'identité
 - [ ] Tâche 18 — Groupes OpenMLS
 
 ## Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
@@ -560,3 +560,30 @@ Revue (checklist §7) : aucune crypto ajoutée (SQLCipher existant) ; données r
 connexion ni métadonnée nouvelle (la durée voyage chiffrée dans le message de taille fixe) ; réglage reçu
 limité à la conversation et visible (DECISIONS) ; aucun destinataire caché ; aucun code dynamique.
 Limite : l'état du `Messenger` n'est pas encore persisté (tâche 19).
+
+## Tâche 17 — Expiration des contacts inactifs et de l'identité
+Statut : terminée
+Plan : décompte d'inactivité par contact dans `Messenger` (dernier signe de vie, avertissement, destruction,
+report explicite) ; classe d'inactivité de file dans `NEW` (`QueueLifetime`), appliquée par le relais au plus
+juste ; magasins de session et d'identité qui effacent réellement (`contact_keys`).
+Fichiers touchés : `proto/src/lib.rs`, `relay/src/state.rs`, `core/src/{contact_keys,lib,messenger,session}.rs`,
+`core/tests/inactivity.rs`, tests existants (champ `lifetime`), `relay/fuzz` (cible et graine), docs.
+Risques sécurité : destruction d'un contact encore actif (message en attente, horloge) ; clés d'un contact
+détruit restant en mémoire ; durée choisie servant de marqueur entre files ; client prolongeant une file
+au-delà de la limite du relais ; nouveau champ du protocole mal validé.
+Tests : `inactivity.rs` (6 : désactivé par défaut et bornes ; avertissement unique puis destruction avec la
+file sur le relais ; message, bruit et report relancent le décompte ; destruction hors ligne et clés
+effacées ; classe des files créées ; file d'Alice effacée par le relais après 7 jours sans relève, celle de
+Bob conservée) ; relais `queue_lifetime_chosen_by_the_recipient_never_exceeds_the_relay_limit` ; protocole
+`queue_lifetime_roundtrips_and_unknown_classes_are_rejected` ; unitaire
+`forgetting_a_contact_erases_its_session_and_identity_key`.
+Échecs en cours de tâche : test de report mal calculé (avertissement attendu à l'échéance) corrigé ; clé
+d'identité d'un contact détruit encore présente (magasin libsignal sans suppression) → magasins propres.
+Démo : scénarios de `inactivity.rs` sur le vrai état du relais (files réellement effacées par `sweep`).
+Résultat boucle : build ✅ (0 warning) tests ✅ (169, 0 ignoré) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅
+fuzz ✅ (`blocks` : 1,8 M exécutions en 306 s ; `relay_state` : 44,7 k en 306 s ; aucun plantage)
+revue ✅ démo ✅.
+Revue (checklist §7) : aucune crypto ajoutée ; nouveau champ réseau validé (3 valeurs, sinon mal formé) ;
+aucun `unwrap` ; aucun secret journalisé ; métadonnée nouvelle (classe) justifiée dans THREAT_MODEL ;
+aucun message réseau ne déclenche la destruction (horloge locale et absence de messages seulement) ; clés
+d'un contact détruit effacées (test) ; aucun destinataire caché ; aucun code dynamique.

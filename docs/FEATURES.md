@@ -11,7 +11,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Service de files (PROTOCOL §3.2) : création (`NEW`), enregistrement de la clé d'envoi (`KEY`), dépôt
   (`SEND`), lecture (`RECV`), acquittement (`ACK`), destruction (`DEL`) ; blocs de 16 Kio dans les deux sens.
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
-  destinataire détruites après `queue_inactivity_days` ; vérification toutes les 10 minutes.
+  destinataire détruites après `queue_inactivity_days`, ou plus tôt si le destinataire a demandé la classe
+  d'inactivité 7 ou 30 jours à la création (`NEW`, tâche 17) ; vérification toutes les 10 minutes.
 - Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées.
 - Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, annoncée dans `HELLO`) exigée pour la
   création de file et le dépôt non signé de premier contact ; aucune identification des clients.
@@ -126,7 +127,19 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `Messenger::contacts`, `pending_invitations`, `client_mut` (numéros de sécurité, vérification).
 - `RelayAddress` : adresse de relais validée (`[a-z0-9._:-]`, ≤ 255 octets), masquée en débogage.
 - `RelayLink` : interface vers les relais, implémentée par le transport ; le cœur ne fait aucune E/S.
-- `Client::forget(contact)` : oubli de la session libsignal d'un contact.
+- `Client::forget(contact)` : efface la session libsignal (octets écrasés) et la clé d'identité mémorisée
+  d'un contact (`contact_keys` : magasins qui suppriment réellement, tâche 17).
+
+## Expiration des contacts inactifs et de l'identité (tâche 17)
+
+- `Messenger::set_inactivity_limit(None | Some(jours))` (14 à 365 ; désactivé par défaut),
+  `inactivity_limit()`, `last_seen(contact)`.
+- `Event::InactivityWarning { contact, deletes_at }` (une fois, 7 jours avant) puis
+  `Event::ContactExpired { contact }` (contact détruit) ; `Messenger::postpone_expiry(contact, maintenant)`
+  pour le garder ; `Messenger::expire_inactive(link, maintenant)` (appelée par `poll`, utilisable hors
+  ligne).
+- `Messenger::set_queue_lifetime(QueueLifetime::{Relay, Week, Month})` / `queue_lifetime()` : classe
+  d'inactivité des nouvelles files (expiration de l'identité sur les relais).
 
 ## Contrôles automatiques (CI)
 

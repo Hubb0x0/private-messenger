@@ -81,6 +81,8 @@ struct Queue {
     blobs: VecDeque<StoredBlob>,
     /// Dernière activité du **destinataire** (heure arrondie).
     last_activity_hour: u64,
+    /// Inactivité maximale : la plus courte de la classe demandée et de la limite du relais.
+    max_idle_hours: Option<u64>,
 }
 
 /// État complet du relais (en mémoire uniquement).
@@ -142,7 +144,10 @@ impl RelayState {
             return REFUSED;
         }
         match cmd.command() {
-            Command::New { recipient_pub } => {
+            Command::New {
+                recipient_pub,
+                lifetime,
+            } => {
                 if !cmd.verify(recipient_pub, nonce) {
                     return REFUSED;
                 }
@@ -159,6 +164,11 @@ impl RelayState {
                         unsigned_used: false,
                         blobs: VecDeque::new(),
                         last_activity_hour: hour,
+                        max_idle_hours: match (lifetime.hours(), self.limits.queue_inactivity_hours)
+                        {
+                            (Some(asked), Some(relay)) => Some(asked.min(relay)),
+                            (asked, relay) => asked.or(relay),
+                        },
                     },
                 );
                 self.by_send.insert(send_id, recv_id);
@@ -218,16 +228,17 @@ impl RelayState {
             removed = removed.saturating_add(before.saturating_sub(q.blobs.len()));
         }
         self.total_blobs = self.total_blobs.saturating_sub(removed);
-        if let Some(max_idle) = self.limits.queue_inactivity_hours {
-            let expired: Vec<RecvId> = self
-                .queues
-                .iter()
-                .filter(|(_, q)| hour.saturating_sub(q.last_activity_hour) >= max_idle)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in expired {
-                self.remove_queue(&id);
-            }
+        let expired: Vec<RecvId> = self
+            .queues
+            .iter()
+            .filter(|(_, q)| {
+                q.max_idle_hours
+                    .is_some_and(|max| hour.saturating_sub(q.last_activity_hour) >= max)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.remove_queue(&id);
         }
     }
 

@@ -15,7 +15,7 @@ use libsignal_protocol::IdentityKeyPair;
 use pm_core::Error;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
-use pm_proto::{AuthKey, Command, Response};
+use pm_proto::{AuthKey, Command, QueueLifetime, Response};
 use pm_relay::config::Config;
 use pm_transport::{Connector, IsolationKey, Link};
 use tokio::net::TcpStream;
@@ -127,6 +127,7 @@ fn non_accepted_relay_is_refused_without_connecting() {
         &onion,
         Command::New {
             recipient_pub: key.public(),
+            lifetime: QueueLifetime::Relay,
         },
         Some(&key),
     );
@@ -145,6 +146,7 @@ fn reconnects_after_relay_closed_idle_connection() {
             &relay,
             Command::New {
                 recipient_pub: key.public(),
+                lifetime: QueueLifetime::Relay,
             },
             Some(&key),
         )
@@ -175,7 +177,8 @@ fn unreachable_relay_gives_generic_network_error() {
         l.request(
             &dead,
             Command::New {
-                recipient_pub: key.public()
+                recipient_pub: key.public(),
+                lifetime: QueueLifetime::Relay,
             },
             Some(&key)
         ),

@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use pm_proto::{Command, RecvId, Response, SendId};
+use pm_proto::{Command, QueueLifetime, RecvId, Response, SendId};
 use rand::TryRngCore;
 use rand::rngs::OsRng;
 
@@ -115,6 +115,20 @@ pub enum Event {
         /// Message.
         message: AppMessage,
     },
+    /// Contact silencieux depuis longtemps : il sera détruit à `deletes_at` sans nouveau signe de vie
+    /// (avertissement local, émis une fois par décompte ; voir [`Messenger::postpone_expiry`]).
+    InactivityWarning {
+        /// Contact.
+        contact: ContactId,
+        /// Instant de la destruction.
+        deletes_at: u64,
+    },
+    /// Contact détruit pour inactivité : clés, files et état effacés. L'application efface aussi
+    /// l'historique de la conversation (`Store::delete_conversation`).
+    ContactExpired {
+        /// Contact (désormais inconnu).
+        contact: ContactId,
+    },
     /// Pièce jointe reçue en entier (tous ses blocs, dans l'ordre, aux bonnes longueurs).
     Attachment {
         /// Expéditeur.
@@ -128,6 +142,13 @@ pub enum Event {
 
 /// Pièces jointes inachevées gardées par contact ; au-delà, la plus ancienne est abandonnée.
 pub const MAX_INCOMING_ATTACHMENTS: usize = 2;
+
+/// Durée minimale réglable avant la destruction d'un contact inactif (jours).
+pub const MIN_INACTIVITY_DAYS: u32 = 14;
+/// Durée maximale réglable avant la destruction d'un contact inactif (jours).
+pub const MAX_INACTIVITY_DAYS: u32 = 365;
+/// Délai entre l'avertissement d'inactivité et la destruction du contact.
+pub const INACTIVITY_WARNING_SECS: u64 = 7 * 24 * 3600;
 
 /// Pièce jointe à envoyer.
 #[derive(Clone, Copy, Debug)]
@@ -201,12 +222,20 @@ struct Contact {
     incoming: Vec<Incoming>,
     /// Durée des messages éphémères de la conversation (0 = désactivé).
     ephemeral: u32,
+    /// Dernier signe de vie du contact : création, ou dernier message déchiffré venant de lui.
+    last_seen: u64,
+    /// Avertissement d'inactivité déjà émis pour le décompte en cours.
+    warned: bool,
 }
 
 /// Messagerie : session libsignal, contacts et leurs files.
 pub struct Messenger {
     client: Client,
     contacts: HashMap<ContactId, Contact>,
+    /// Expiration des contacts inactifs, en jours (`None` = désactivée).
+    inactivity_limit: Option<u32>,
+    /// Classe d'expiration des files créées (expiration de l'identité sur les relais).
+    queue_lifetime: QueueLifetime,
 }
 
 impl std::fmt::Debug for Messenger {
@@ -221,12 +250,90 @@ impl Messenger {
         Ok(Self {
             client: Client::new(identity)?,
             contacts: HashMap::new(),
+            inactivity_limit: None,
+            queue_lifetime: QueueLifetime::Relay,
         })
     }
 
     /// Client libsignal (numéros de sécurité, vérification, changements de clé).
     pub fn client_mut(&mut self) -> &mut Client {
         &mut self.client
+    }
+
+    /// Expiration des contacts inactifs, en jours (`None` = désactivée, valeur par défaut).
+    pub fn inactivity_limit(&self) -> Option<u32> {
+        self.inactivity_limit
+    }
+
+    /// Règle l'expiration des contacts inactifs : `None`, ou de [`MIN_INACTIVITY_DAYS`] à
+    /// [`MAX_INACTIVITY_DAYS`] jours ([`Error::InvalidParams`] sinon). Un contact qui ne donne aucun signe
+    /// de vie pendant cette durée est averti ([`Event::InactivityWarning`]) puis détruit
+    /// ([`Event::ContactExpired`]).
+    pub fn set_inactivity_limit(&mut self, days: Option<u32>) -> Result<()> {
+        if days.is_some_and(|d| !(MIN_INACTIVITY_DAYS..=MAX_INACTIVITY_DAYS).contains(&d)) {
+            return Err(Error::InvalidParams);
+        }
+        self.inactivity_limit = days;
+        Ok(())
+    }
+
+    /// Dernier signe de vie d'un contact (instant local).
+    pub fn last_seen(&self, contact: &ContactId) -> Result<u64> {
+        Ok(self.contacts.get(contact).ok_or(Error::NotFound)?.last_seen)
+    }
+
+    /// Choix explicite de l'utilisateur de garder un contact silencieux : le décompte repart de `now`.
+    pub fn postpone_expiry(&mut self, contact: &ContactId, now: u64) -> Result<()> {
+        let c = self.contacts.get_mut(contact).ok_or(Error::NotFound)?;
+        c.last_seen = now;
+        c.warned = false;
+        Ok(())
+    }
+
+    /// Classe d'expiration des files créées par la suite (expiration de l'identité sur les relais).
+    pub fn queue_lifetime(&self) -> QueueLifetime {
+        self.queue_lifetime
+    }
+
+    /// Règle la classe d'expiration des files créées par la suite : le relais efface une file que
+    /// l'utilisateur ne relève plus pendant cette durée (au plus la limite du relais).
+    pub fn set_queue_lifetime(&mut self, lifetime: QueueLifetime) {
+        self.queue_lifetime = lifetime;
+    }
+
+    /// Avertit puis détruit les contacts inactifs (voir [`Messenger::set_inactivity_limit`]). La
+    /// destruction locale (clés, état) a lieu même sans réseau ; l'effacement de la file sur le relais est
+    /// tenté une fois (sinon le relais l'efface de lui-même après inactivité). Appelée par
+    /// [`Messenger::poll`] après la relève ; à appeler aussi à l'ouverture de l'application.
+    pub fn expire_inactive(&mut self, link: &mut dyn RelayLink, now: u64) -> Vec<Event> {
+        let Some(days) = self.inactivity_limit else {
+            return Vec::new();
+        };
+        let limit = u64::from(days).saturating_mul(24 * 3600);
+        let mut events = Vec::new();
+        let mut expired = Vec::new();
+        for (id, c) in &mut self.contacts {
+            // Les invitations en attente ont leur propre expiration.
+            if matches!(c.stage, Stage::Invited { .. }) {
+                continue;
+            }
+            let deletes_at = c.last_seen.saturating_add(limit);
+            if now >= deletes_at {
+                expired.push(id.clone());
+            } else if !c.warned && now >= deletes_at.saturating_sub(INACTIVITY_WARNING_SECS) {
+                c.warned = true;
+                events.push(Event::InactivityWarning {
+                    contact: id.clone(),
+                    deletes_at,
+                });
+            }
+        }
+        for id in expired {
+            // Erreur réseau sans conséquence : la destruction locale a eu lieu (voir `delete_contact`).
+            let _ = self.delete_contact(link, &id);
+            events.push(Event::ContactExpired { contact: id });
+        }
+        events
     }
 
     /// Contacts connus (hors invitations en attente).
@@ -271,7 +378,7 @@ impl Messenger {
         relay: &RelayAddress,
         now: u64,
     ) -> Result<Invitation> {
-        let recv = create_queue(link, relay)?;
+        let recv = create_queue(link, relay, self.queue_lifetime)?;
         let expires_at = now.saturating_add(INVITATION_TTL_SECS);
         let bundle = self.client.prekey_bundle()?;
         let invitation = Invitation::new(
@@ -291,6 +398,8 @@ impl Messenger {
                 send: None,
                 incoming: Vec::new(),
                 ephemeral: 0,
+                last_seen: now,
+                warned: false,
             },
         );
         Ok(invitation)
@@ -338,6 +447,8 @@ impl Messenger {
                         send: Some(send),
                         incoming: Vec::new(),
                         ephemeral: 0,
+                        last_seen: now,
+                        warned: false,
                     },
                 );
                 Ok(contact)
@@ -356,7 +467,7 @@ impl Messenger {
         invitation: &Invitation,
         my_relay: &RelayAddress,
     ) -> Result<(RecvQueue, AuthKey)> {
-        let recv = create_queue(link, my_relay)?;
+        let recv = create_queue(link, my_relay, self.queue_lifetime)?;
         let sender = random_auth()?;
         let request = Handshake::Request {
             relay: my_relay.clone(),
@@ -653,7 +764,7 @@ impl Messenger {
                 };
                 let relay = c.recv.relay.clone();
                 if let Ok(wire) = wire {
-                    match self.process(link, &id, &wire) {
+                    match self.process(link, &id, &wire, now) {
                         Ok(Some(ev)) => events.push(ev),
                         // Relais injoignable : le blob n'est pas acquitté, il sera relu (puis rejeté
                         // par libsignal comme doublon).
@@ -667,6 +778,8 @@ impl Messenger {
                 expect_ok(link.request(&relay, ack, Some(&c.recv.auth)))?;
             }
         }
+        // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
+        events.extend(self.expire_inactive(link, now));
         Ok(events)
     }
 
@@ -696,6 +809,7 @@ impl Messenger {
         link: &mut dyn RelayLink,
         id: &ContactId,
         wire: &[u8],
+        now: u64,
     ) -> Result<Option<Event>> {
         let plain = match self.client.decrypt(id, wire) {
             Ok(plain) => plain,
@@ -708,9 +822,13 @@ impl Messenger {
             Err(_) => return Ok(None),
         };
         let plain = zeroize::Zeroizing::new(plain);
-        let Some(stage) = self.contacts.get(id).map(|c| c.stage) else {
+        let Some(c) = self.contacts.get_mut(id) else {
             return Ok(None);
         };
+        // Signe de vie : tout message authentifié par la session du contact (y compris le bruit).
+        c.last_seen = c.last_seen.max(now);
+        c.warned = false;
+        let stage = c.stage;
         if !is_handshake(&plain) {
             if stage != Stage::Ready {
                 return Ok(None);
@@ -843,12 +961,17 @@ fn random_auth() -> Result<AuthKey> {
     Ok(AuthKey::from_seed(&mut seed))
 }
 
-fn create_queue(link: &mut dyn RelayLink, relay: &RelayAddress) -> Result<RecvQueue> {
+fn create_queue(
+    link: &mut dyn RelayLink,
+    relay: &RelayAddress,
+    lifetime: QueueLifetime,
+) -> Result<RecvQueue> {
     let auth = random_auth()?;
     let response = link.request(
         relay,
         Command::New {
             recipient_pub: auth.public(),
+            lifetime,
         },
         Some(&auth),
     )?;
@@ -935,6 +1058,8 @@ mod tests {
                 }),
                 incoming: Vec::new(),
                 ephemeral: 0,
+                last_seen: 0,
+                warned: false,
             },
         );
         (alice, b, bob, a)
@@ -1012,13 +1137,13 @@ mod tests {
         let mut link = Recorder::default();
         for plain in &variants {
             let wire = bob.encrypt(&a, plain).unwrap();
-            assert!(matches!(alice.process(&mut link, &b, &wire), Ok(None)));
+            assert!(matches!(alice.process(&mut link, &b, &wire, 0), Ok(None)));
         }
         assert_eq!(link.0, 0);
         // La conversation n'a pas changé d'état et reste utilisable.
         let wire = bob.encrypt(&a, &valid).unwrap();
         assert!(matches!(
-            alice.process(&mut link, &b, &wire),
+            alice.process(&mut link, &b, &wire, 0),
             Ok(Some(Event::Message { .. }))
         ));
         assert_eq!(link.0, 0);
