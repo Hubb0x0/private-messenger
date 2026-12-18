@@ -99,7 +99,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   expirée (`Expired`), déjà utilisée, ou dont l'identité ne correspond pas à l'empreinte
   (`IdentityMismatch`) ; crée la file de réponse et envoie la demande.
 - `Messenger::poll(lien, maintenant)` : relève toutes les files, mène la poignée de main à trois messages
-  (événements `ContactRequested`, `ContactConnected`), renvoie les messages reçus (`Message`), ignore les
+  (événements `ContactRequested`, `ContactConnected`), renvoie les messages reçus (`Message`), signale un
+  changement de clé d'un contact (`IdentityChanged` : alerte, envoi bloqué jusqu'à validation), ignore les
   messages factices et tout blob illisible ou inattendu (type inconnu, mauvaise version, champ en trop),
   détruit les invitations expirées et efface leurs pré-clés. Un message reçu ne déclenche jamais d'autre
   commande que `RECV` / `ACK` (aucune commande à distance, règle A4).
@@ -113,6 +114,9 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `Client::forget(contact)` : oubli de la session libsignal d'un contact.
 
 ## Contrôles automatiques (CI)
+
+- Test « relais hostile » (`core/tests/hostile_relay.rs`, tâche 10 bis) : relais simulé qui enregistre
+  tout, forge, rejoue, renvoie des réponses incohérentes et substitue une clé de contact.
 
 - Règle semgrep `.semgrep/dynamic-code.yml` (règle D12) : interdit tout chargement de code dynamique
   (Rust : `libloading`, `dlopen`, `Command::new` côté client ; Android : chargeurs de classes, réflexion,

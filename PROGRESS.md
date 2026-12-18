@@ -195,7 +195,7 @@ Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue 
 - [x] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
 - [x] Tâche 10 — Test e2e : 2 clients + 1 relais en local
 - [x] Audit des phases 1–2 contre les règles anti-compromission A, B, C, E
-- [ ] Tâche 10 bis — Test relais hostile
+- [x] Tâche 10 bis — Test relais hostile
 
 ## Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
 Statut : terminée
@@ -361,6 +361,29 @@ Revue (checklist §7, dont les 5 nouveaux points) : aucun type secret sérialisa
 à la compilation) ; aucun message réseau ne déclenche d'action (tests A3/A4) ; clés usagées effacées
 (pré-clés, clés de message ; tests B6/B7) ; aucun code dynamique (semgrep D12) ; aucun destinataire caché
 (test E15).
+
+## Tâche 10 bis — Test relais hostile
+Statut : terminée
+Plan : relais simulé (`core/tests/hostile_relay.rs`) sur le vrai `RelayState`, qui enregistre tout
+(octets bruts des blocs, blobs), forge des blobs, rejoue tout le trafic, renvoie des réponses incohérentes,
+et substitue la clé d'un contact (lien d'invitation intercepté, usage unique contourné). Vérifier : aucun
+secret ne sort ; aucune action déclenchée ; envoi bloqué au changement de clé ; anciens messages illisibles
+après vol de l'état courant.
+Fichiers touchés : `core/tests/hostile_relay.rs` (nouveau), `core/src/messenger.rs` (événement
+`IdentityChanged`), docs.
+Risques sécurité : test trop faible (faux sentiment de sécurité) → vérifié par mutations.
+Tests : `no_secret_ever_reaches_the_relay`, `forged_and_replayed_traffic_triggers_nothing`,
+`replaced_contact_key_blocks_sending_until_explicit_approval`,
+`stealing_current_state_does_not_reveal_past_messages` (d'abord en échec : l'événement d'alerte n'existait
+pas).
+Résultat boucle : build ✅ (0 warning) tests ✅ (130) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a.
+(aucun nouveau parseur) revue ✅ démo ✅ (le test est la démonstration : relais réel en mémoire, coffre
+SQLCipher réel pour Bob).
+Mutations (non commitées) : blocage C9 retiré → 2 tests échouent ; effacement de la pré-clé signée retiré →
+1 test échoue.
+Revue (checklist §7) : aucun type secret sérialisable ; aucun message réseau ne déclenche d'action
+(vérifié sur le trafic forgé et rejoué) ; clés usagées effacées ; aucun code dynamique ; aucun destinataire
+caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 Statut : bloquée (question de sécurité posée, règle 10)

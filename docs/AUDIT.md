@@ -23,14 +23,14 @@ toute diffusion publique.
 | Règle | Application dans le code | Vérification |
 |---|---|---|
 | A1 types secrets | modules `pm_core::secrets`, `pm_proto::secrets` ; ni `Debug`/`Display`/`Serialize`, `ZeroizeOnDrop`, aucun accesseur public d'octets | `core/tests/secrets.rs`, `proto/tests/secrets.rs` (assertions **à la compilation**) |
-| A2 seules des clés publiques sortent | `PublicKeyBundle` ; `Client::prekey_bundle` ne rend que lui | `public_key_bundle_never_contains_the_identity_private_key` ; test relais hostile (10 bis) |
+| A2 seules des clés publiques sortent | `PublicKeyBundle` ; `Client::prekey_bundle` ne rend que lui | `public_key_bundle_never_contains_the_identity_private_key` ; `no_secret_ever_reaches_the_relay` |
 | A3 liste fermée, version stricte | décodeurs stricts `AppMessage`, `Handshake` ; rejet silencieux | `unknown_or_malformed_messages_are_dropped_without_response` (unitaire, `messenger.rs`) ; fuzzing |
-| A4 aucune commande à distance | `Messenger::process` : seuls événements locaux et 3 étapes de poignée de main | `incoming_messages_never_trigger_relay_actions` ; test relais hostile (10 bis) |
+| A4 aucune commande à distance | `Messenger::process` : seuls événements locaux et 3 étapes de poignée de main | `incoming_messages_never_trigger_relay_actions` ; `forged_and_replayed_traffic_triggers_nothing` |
 | B5 ratchet, jamais de clé statique | libsignal Double Ratchet (1-à-1) ; MLS en Phase 4 | tests de session (tâche 4) ; groupes : tâche 18 |
 | B6 clés usagées effacées | `prekeys.rs` (enregistrements `Zeroizing`, suppression à la consommation) ; clés de message : libsignal | `consumed_prekeys_are_erased`, `message_keys_are_erased_after_decryption`, `invitation_prekeys_are_erased_when_used_or_expired` |
 | B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
-| B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | test relais hostile (10 bis) |
-| C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente | `sending_is_blocked_until_identity_change_is_accepted` ; test relais hostile (10 bis) |
+| B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | `stealing_current_state_does_not_reveal_past_messages` |
+| C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente ; événement `IdentityChanged` | `sending_is_blocked_until_identity_change_is_accepted` ; `replaced_contact_key_blocks_sending_until_explicit_approval` |
 | C10 groupes MLS uniquement | à faire (tâche 18) | à faire (tâche 18) |
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
@@ -68,6 +68,31 @@ Limites restantes (à traiter, non bloquantes pour un prototype) :
   base » : sans objet tant que la persistance n'existe pas ; à tester lors de son ajout).
 - La clé de file est un secret transmis au contact par l'invitation (décision du 2026-12-18) : une
   interception du lien avant le contact n'est détectée que par le numéro de sécurité.
+
+## Tâche 10 bis — test « relais hostile » (2026-12-18)
+
+`core/tests/hostile_relay.rs` : un relais simulé, bâti sur le vrai état de relais, enregistre l'intégralité
+du trafic (octets bruts des blocs et blobs), puis :
+
+| Attaque | Résultat vérifié |
+|---|---|
+| Lecture de tout ce que les clients envoient | aucun des secrets suivants dans aucun bloc : clé privée d'identité, phrase de passe, secret d'appareil, clé de file de l'invitation, textes clairs |
+| Blobs forgés (aléatoires, nuls, altérés) — seule forme possible d'une « demande de clé » | aucun événement, seules commandes émises : `RECV` / `ACK` |
+| Rejeu intégral du trafic enregistré (poignée de main comprise) | aucun événement, aucune action ; la conversation continue normalement |
+| Réponses incohérentes (`HELLO`, `IDS`, `ERR` à un `RECV`) | relève interrompue, aucune commande |
+| Substitution de la clé d'un contact (lien d'invitation intercepté, usage unique contourné par le relais) | événement `IdentityChanged`, envoi bloqué (aucun `SEND` n'atteint le relais) ; la réception du vrai contact continue ; même après validation forcée, la clé substituée ne peut pas ouvrir de session (pré-clés effacées) |
+| Vol de l'état courant complet de l'appareil + rejeu de tout le trafic enregistré | aucun message passé relu (confidentialité persistante) ; aucune pré-clé restante |
+
+Vérification que les tests détectent une régression (mutations temporaires, non commitées) : suppression du
+blocage C9 → `replaced_contact_key_blocks_sending_until_explicit_approval` et
+`sending_is_blocked_until_identity_change_is_accepted` échouent ; suppression de l'effacement de la pré-clé
+signée → `invitation_prekeys_are_erased_when_used_or_expired` échoue.
+
+Ajout issu de la tâche : événement local `IdentityChanged` (avant, un changement de clé reçu n'était visible
+qu'en interrogeant `Client::identity_changed`).
+
+Limites du test : le relais simulé ne voit que ce qui passe par `RelayLink` (le transport Tor est testé en
+tâche 11) ; le « vol » porte sur l'état en mémoire (la persistance des sessions n'existe pas encore).
 
 ## Revue de phase 0 — Fondations (2026-12-17)
 

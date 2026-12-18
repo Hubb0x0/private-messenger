@@ -218,7 +218,9 @@ réponse (règle A3).
 **Aucune commande à distance** (règle A4) : hors des trois étapes ci-dessus, dans l'ordre et une seule
 fois, un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
 réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
-sécurité : les seules commandes émises lors d'une relève sont `RECV` et `ACK`.
+sécurité : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
+d'identité diffère de celle du contact produit l'événement local `IdentityChanged` (alerte) et bloque
+l'envoi vers ce contact (§2).
 
 ### 4.3 Suppression d'un contact
 `DEL` sur la file de réception, puis oubli local de la session libsignal et des clés de file (même si le

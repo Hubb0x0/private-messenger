@@ -99,6 +99,12 @@ pub enum Event {
         /// Contact.
         contact: ContactId,
     },
+    /// La clé d'identité du contact a changé : alerte à afficher. L'envoi vers ce contact est bloqué
+    /// jusqu'à validation explicite (`Client::accept_identity_change`, règle C9).
+    IdentityChanged {
+        /// Contact.
+        contact: ContactId,
+    },
     /// Message reçu.
     Message {
         /// Expéditeur.
@@ -450,8 +456,15 @@ impl Messenger {
         id: &ContactId,
         wire: &[u8],
     ) -> Result<Option<Event>> {
-        let Ok(plain) = self.client.decrypt(id, wire) else {
-            return Ok(None);
+        let plain = match self.client.decrypt(id, wire) {
+            Ok(plain) => plain,
+            // Alerte locale uniquement : aucune action vers le réseau.
+            Err(Error::IdentityChanged) => {
+                return Ok(Some(Event::IdentityChanged {
+                    contact: id.clone(),
+                }));
+            }
+            Err(_) => return Ok(None),
         };
         let plain = zeroize::Zeroizing::new(plain);
         let Some(stage) = self.contacts.get(id).map(|c| c.stage) else {
