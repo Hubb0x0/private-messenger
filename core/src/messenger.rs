@@ -29,7 +29,10 @@ use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
 use crate::handshake::{Handshake, is_handshake};
 use crate::invitation::{INVITATION_TTL_SECS, Invitation};
-use crate::message::{AppMessage, Body, MessageId};
+use crate::media::{self, MediaKind};
+use crate::message::{
+    AppMessage, AttachmentInfo, AttachmentKind, Body, CHUNK_LEN, MAX_CHUNKS, MessageId,
+};
 use crate::queue::{open_blob, seal_blob};
 use crate::secrets::{AuthKey, Identity, QueueKey};
 use crate::session::{Client, ContactId};
@@ -112,6 +115,51 @@ pub enum Event {
         /// Message.
         message: AppMessage,
     },
+    /// Pièce jointe reçue en entier (tous ses blocs, dans l'ordre, aux bonnes longueurs).
+    Attachment {
+        /// Expéditeur.
+        contact: ContactId,
+        /// Message d'en-tête (`Body::Attachment`) : identifiant, réponse, expiration, genre, type, nom.
+        header: AppMessage,
+        /// Contenu.
+        data: Vec<u8>,
+    },
+}
+
+/// Pièces jointes inachevées gardées par contact ; au-delà, la plus ancienne est abandonnée.
+pub const MAX_INCOMING_ATTACHMENTS: usize = 2;
+
+/// Pièce jointe à envoyer.
+#[derive(Clone, Copy, Debug)]
+pub struct OutgoingAttachment<'a> {
+    /// Genre. Pour une image, le contenu doit être un JPEG ou un PNG.
+    pub kind: AttachmentKind,
+    /// Type MIME (remplacé par le type réel pour une image).
+    pub mime: &'a str,
+    /// Nom de fichier proposé au destinataire.
+    pub name: Option<&'a str>,
+    /// Contenu (les métadonnées de toute image JPEG ou PNG sont retirées avant l'envoi).
+    pub data: &'a [u8],
+    /// Message auquel la pièce jointe répond.
+    pub reply_to: Option<MessageId>,
+    /// Expiration en secondes (0 = aucune), comme pour un message.
+    pub expire_secs: u32,
+}
+
+/// Nombre de dépôts d'une pièce jointe de `parts` messages (en-tête + blocs) : la puissance de deux
+/// supérieure, au plus le maximum (en-tête + [`MAX_CHUNKS`] blocs). Le relais n'apprend ainsi qu'un ordre
+/// de grandeur de la taille (PROTOCOL §7).
+pub fn attachment_deposits(parts: usize) -> usize {
+    let max = usize::from(MAX_CHUNKS).saturating_add(1);
+    parts.checked_next_power_of_two().unwrap_or(max).min(max)
+}
+
+/// Pièce jointe en cours de réception.
+struct Incoming {
+    header: AppMessage,
+    info: AttachmentInfo,
+    next: u16,
+    data: Vec<u8>,
 }
 
 /// File dont on est le destinataire.
@@ -151,6 +199,8 @@ struct Contact {
     stage: Stage,
     recv: RecvQueue,
     send: Option<SendQueue>,
+    /// Pièces jointes en cours de réception, de la plus ancienne à la plus récente.
+    incoming: Vec<Incoming>,
 }
 
 /// Messagerie : session libsignal, contacts et leurs files.
@@ -239,6 +289,7 @@ impl Messenger {
                 stage: Stage::Invited { expires_at },
                 recv,
                 send: None,
+                incoming: Vec::new(),
             },
         );
         Ok(invitation)
@@ -284,6 +335,7 @@ impl Messenger {
                         stage: Stage::AwaitingAccept,
                         recv: recv.0,
                         send: Some(send),
+                        incoming: Vec::new(),
                     },
                 );
                 Ok(contact)
@@ -346,6 +398,121 @@ impl Messenger {
         }
         let plain = message.encode()?;
         self.send_plain(link, contact, &plain)
+    }
+
+    /// Envoie une pièce jointe : métadonnées retirées (toute image JPEG ou PNG, quel que soit le genre
+    /// annoncé), puis un en-tête et ses blocs, chacun dans un message ordinaire de taille fixe.
+    /// [`Error::InvalidParams`] (rien n'est envoyé) si le contenu dépasse la taille maximale, si une image
+    /// n'est ni JPEG ni PNG, ou si le type ou le nom sont invalides ; [`Error::Malformed`] si une image
+    /// est corrompue. Renvoie l'identifiant de la pièce jointe (celui de l'en-tête).
+    pub fn send_attachment(
+        &mut self,
+        link: &mut dyn RelayLink,
+        contact: &ContactId,
+        out: &OutgoingAttachment<'_>,
+    ) -> Result<MessageId> {
+        let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
+        if c.stage != Stage::Ready {
+            return Err(Error::NotReady);
+        }
+        let clean = media::sanitize(out.data)?;
+        let mime = match (out.kind, media::detect(&clean)) {
+            (AttachmentKind::Image, MediaKind::Other) => return Err(Error::InvalidParams),
+            (AttachmentKind::Image, MediaKind::Jpeg) => "image/jpeg",
+            (AttachmentKind::Image, MediaKind::Png) => "image/png",
+            _ => out.mime,
+        };
+        let size = u32::try_from(clean.len()).map_err(|_| Error::InvalidParams)?;
+        let info = AttachmentInfo::new(out.kind, size, mime, out.name)
+            .map_err(|_| Error::InvalidParams)?;
+        let header = AppMessage::new(
+            MessageId::random()?,
+            out.reply_to,
+            out.expire_secs,
+            Body::Attachment(info),
+        )?;
+        // Tous les messages sont construits (et validés) avant le premier envoi.
+        let mut parts = vec![header.clone()];
+        for (index, data) in clean.chunks(CHUNK_LEN).enumerate() {
+            parts.push(AppMessage::new(
+                MessageId::random()?,
+                None,
+                out.expire_secs,
+                Body::Chunk {
+                    attachment: header.id(),
+                    index: u16::try_from(index).map_err(|_| Error::InvalidParams)?,
+                    data: data.to_vec(),
+                },
+            )?);
+        }
+        // Taille masquée : le nombre de dépôts est arrondi à la puissance de deux supérieure (au plus le
+        // maximum possible) par des messages factices, indiscernables des blocs pour le relais.
+        let target = attachment_deposits(parts.len());
+        while parts.len() < target {
+            parts.push(AppMessage::new(MessageId::random()?, None, 0, Body::Noise)?);
+        }
+        for part in &parts {
+            self.send(link, contact, part)?;
+        }
+        Ok(header.id())
+    }
+
+    /// Nombre de pièces jointes en cours de réception (tous contacts confondus).
+    pub fn incoming_attachments(&self) -> usize {
+        self.contacts.values().map(|c| c.incoming.len()).sum()
+    }
+
+    /// Réassemblage strict : en-tête d'abord, puis blocs dans l'ordre, chacun à la longueur exacte
+    /// attendue. Toute incohérence abandonne la pièce jointe, sans réponse (règles A3, A4).
+    fn on_attachment_part(&mut self, id: &ContactId, message: AppMessage) -> Option<Event> {
+        let c = self.contacts.get_mut(id)?;
+        match message.body() {
+            Body::Attachment(info) => {
+                let info = info.clone();
+                if c.incoming.iter().any(|i| i.header.id() == message.id()) {
+                    return None;
+                }
+                if c.incoming.len() >= MAX_INCOMING_ATTACHMENTS {
+                    c.incoming.remove(0);
+                }
+                c.incoming.push(Incoming {
+                    header: message,
+                    info,
+                    next: 0,
+                    data: Vec::new(),
+                });
+                None
+            }
+            Body::Chunk {
+                attachment,
+                index,
+                data,
+            } => {
+                let pos = c
+                    .incoming
+                    .iter()
+                    .position(|i| i.header.id() == *attachment)?;
+                let inc = c.incoming.get_mut(pos)?;
+                let size = usize::try_from(inc.info.size()).ok()?;
+                let expected = size.saturating_sub(inc.data.len()).min(CHUNK_LEN);
+                if *index != inc.next || data.len() != expected {
+                    c.incoming.remove(pos);
+                    return None;
+                }
+                inc.data.extend_from_slice(data);
+                inc.next = inc.next.checked_add(1)?;
+                if inc.next < inc.info.chunks() {
+                    return None;
+                }
+                let done = c.incoming.remove(pos);
+                Some(Event::Attachment {
+                    contact: id.clone(),
+                    header: done.header,
+                    data: done.data,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Bruit de trafic : envoie un message factice (`Body::Noise`) à un contact prêt tiré au hasard,
@@ -494,13 +661,16 @@ impl Messenger {
             if stage != Stage::Ready {
                 return Ok(None);
             }
-            return Ok(match AppMessage::decode(&plain) {
-                Ok(m) if *m.body() == Body::Noise => None,
-                Ok(message) => Some(Event::Message {
+            let Ok(message) = AppMessage::decode(&plain) else {
+                return Ok(None);
+            };
+            return Ok(match message.body() {
+                Body::Noise => None,
+                Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
+                _ => Some(Event::Message {
                     contact: id.clone(),
                     message,
                 }),
-                Err(_) => None,
             });
         }
         let Ok(hs) = Handshake::decode(&plain) else {
@@ -698,6 +868,7 @@ mod tests {
                     auth: random_auth().unwrap(),
                     key: QueueKey::random().unwrap(),
                 }),
+                incoming: Vec::new(),
             },
         );
         (alice, b, bob, a)

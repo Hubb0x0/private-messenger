@@ -384,3 +384,31 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
 - **Test conditionné par une fonctionnalité, pas ignoré** (règle 6) : même raisonnement qu'à la tâche 11 ;
   `pm-transport` devient une dépendance de test de `pm-e2e` (crate interne, aucune nouvelle dépendance
   externe).
+
+## 2026-12-18 — Tâche 15 : pièces jointes et métadonnées
+- **Changement par rapport à PROTOCOL v0 §7** (clé aléatoire par fichier, chiffrement AEAD par blocs,
+  file dédiée à usage unique) : chaque bloc est un **message applicatif ordinaire** chiffré par la session
+  libsignal et déposé dans la file du contact. Raisons : aucune composition cryptographique nouvelle (pas
+  de mode « flux » à assembler, règle 1), aucune file supplémentaire (pas de `NEW` avec preuve de travail,
+  pas de file au motif d'usage reconnaissable), blocs indiscernables des messages. Coûts acceptés : le
+  ratchet avance à chaque bloc ; taille limitée à **1 Mio** (quota de 256 blobs par file du relais ; 130
+  dépôts au plus par pièce jointe) ; pas de transfert sans renvoi. À réexaminer si de plus gros fichiers
+  sont demandés (Phase 6).
+- **Nettoyage des images écrit ici plutôt qu'avec `img-parts` 0.4.2** (évalué, non retenu) : son
+  analyseur JPEG garde tel quel tout ce qui suit le premier SOS — segments APP/COM glissés entre les
+  balayages d'une image progressive et données cachées après EOI — et il aurait fallu les filtrer à la main
+  de toute façon. Deux analyseurs par liste blanche (JPEG, PNG), bornés, sans indexation, couverts par la
+  cible de fuzzing `media` ; aucune nouvelle dépendance. Les pixels ne sont jamais décodés ni réencodés
+  (pas de bibliothèque de décodage d'images, grande surface d'attaque).
+- **Type 11 pour les blocs**, pas 8 : 8 à 10 sont les types de la poignée de main, qui partage le même canal
+  chiffré (`is_handshake`). Découvert par les tests (les blocs étaient traités comme des messages de
+  poignée de main) ; test de non-collision ajouté pour tous les types. Le test
+  `strict_decoding_rejects_every_violation` voit sa liste de types refusés étendue (règle 6 : il refusait 2
+  et 8 car « non supportés » ; 2 reste refusé avec une charge de texte, comme 11, et 8 à 10 sont réservés à
+  la poignée de main).
+- **Taille masquée** : le relais voit une rafale de dépôts dans une file ; leur nombre est arrondi à la
+  puissance de deux supérieure par des messages factices (coût ≤ ×2), ce qui ne laisse qu'un ordre de
+  grandeur (THREAT_MODEL §5).
+- **Réception** : blocs dans l'ordre uniquement (une file est FIFO) ; toute incohérence abandonne la pièce
+  jointe ; 2 inachevées au plus par contact (la plus ancienne cède) — un contact hostile ne peut gêner que
+  ses propres envois. La mémoire n'est allouée qu'à l'arrivée des blocs.

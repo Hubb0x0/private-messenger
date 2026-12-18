@@ -22,8 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pm_core::Error;
 use pm_core::invitation::Invitation;
 use pm_core::keys::KdfParams;
-use pm_core::message::{AppMessage, Body, MessageId};
-use pm_core::messenger::{Event, Messenger, RelayAddress};
+use pm_core::message::{AppMessage, AttachmentKind, Body, MessageId};
+use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress};
 use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::{ContactId, Trust};
 use pm_core::store::Store;
@@ -231,6 +231,28 @@ fn full_conversation_through_tor_on_two_onion_relays() {
     assert_eq!(bob.messages(5), sent);
     assert!(bob.messenger.send_noise(&mut bob.link).unwrap());
     alice.nothing_pending();
+
+    // Pièce jointe via Tor (tâche 15) : image dont les métadonnées sont retirées avant l'envoi.
+    let photo = include_bytes!("../../core/tests/fixtures/gps.jpg");
+    let out = OutgoingAttachment {
+        kind: AttachmentKind::Image,
+        mime: "image/jpeg",
+        name: Some("photo.jpg"),
+        data: photo,
+        reply_to: None,
+        expire_secs: 0,
+    };
+    let id = alice
+        .messenger
+        .send_attachment(&mut alice.link, &b, &out)
+        .unwrap();
+    let ev = bob.events(1);
+    let [Event::Attachment { header, data, .. }] = &ev[..] else {
+        panic!("{ev:?}")
+    };
+    assert_eq!(header.id(), id);
+    assert_eq!(data, &pm_core::media::sanitize(photo).unwrap());
+    assert!(!data.windows(6).any(|w| w == b"Secret"));
 
     // Bob supprime Alice : sa file est détruite sur le relais B, Alice ne peut plus lui écrire.
     bob.messenger.delete_contact(&mut bob.link, &a).unwrap();

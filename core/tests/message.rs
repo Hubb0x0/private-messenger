@@ -8,7 +8,10 @@
 
 use libsignal_protocol::IdentityKeyPair;
 use pm_core::Error;
-use pm_core::message::{APP_MESSAGE_LEN, AppMessage, Body, MAX_TEXT_LEN, MessageId};
+use pm_core::message::{
+    APP_MESSAGE_LEN, AppMessage, AttachmentInfo, AttachmentKind, Body, CHUNK_LEN,
+    MAX_ATTACHMENT_LEN, MAX_CHUNKS, MAX_MIME_LEN, MAX_NAME_LEN, MAX_TEXT_LEN, MessageId,
+};
 use pm_core::session::{Client, ContactId};
 
 fn id(b: u8) -> MessageId {
@@ -99,9 +102,11 @@ fn strict_decoding_rejects_every_violation() {
     let mut m = v.clone();
     m[0] = 2; // version inconnue
     assert!(rejected(&m));
-    for kind in [0u8, 2, 8, 255] {
+    for kind in [0u8, 2, 8, 9, 10, 11, 12, 255] {
         let mut m = v.clone();
-        m[1] = kind; // type inconnu ou pièce jointe (non encore supportée)
+        // Type inconnu (0, 12, 255), réservé à la poignée de main (8 à 10), ou charge « abc » invalide
+        // pour une pièce jointe (2, 11 : tâche 15).
+        m[1] = kind;
         assert!(rejected(&m), "type {kind}");
     }
     let mut m = v.clone();
@@ -164,4 +169,180 @@ fn encrypted_messages_have_identical_sizes_regardless_of_content() {
         .map(|m| alice.encrypt(&b, &m.encode().unwrap()).unwrap().len())
         .collect();
     assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+}
+
+fn info(size: u32, name: Option<&str>) -> AttachmentInfo {
+    AttachmentInfo::new(AttachmentKind::Image, size, "image/jpeg", name).unwrap()
+}
+
+#[test]
+fn attachment_header_and_chunks_roundtrip_at_fixed_size() {
+    let msgs = [
+        AppMessage::new(id(1), None, 0, Body::Attachment(info(1, None))).unwrap(),
+        AppMessage::new(
+            id(2),
+            Some(id(1)),
+            300,
+            Body::Attachment(
+                AttachmentInfo::new(
+                    AttachmentKind::Voice,
+                    MAX_ATTACHMENT_LEN,
+                    "audio/ogg",
+                    Some(&"é".repeat(MAX_NAME_LEN / 2)),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        AppMessage::new(
+            id(3),
+            None,
+            0,
+            Body::Chunk {
+                attachment: id(1),
+                index: 0,
+                data: vec![7],
+            },
+        )
+        .unwrap(),
+        AppMessage::new(
+            id(4),
+            None,
+            0,
+            Body::Chunk {
+                attachment: id(1),
+                index: MAX_CHUNKS - 1,
+                data: vec![0; CHUNK_LEN],
+            },
+        )
+        .unwrap(),
+    ];
+    for m in msgs {
+        let bytes = m.encode().unwrap();
+        assert_eq!(bytes.len(), APP_MESSAGE_LEN);
+        assert_eq!(AppMessage::decode(&bytes).unwrap(), m);
+    }
+}
+
+#[test]
+fn attachment_limits_are_enforced() {
+    assert_eq!(info(1, None).chunks(), 1);
+    assert_eq!(info(u32::try_from(CHUNK_LEN).unwrap(), None).chunks(), 1);
+    assert_eq!(
+        info(u32::try_from(CHUNK_LEN).unwrap() + 1, None).chunks(),
+        2
+    );
+    assert_eq!(info(MAX_ATTACHMENT_LEN, None).chunks(), MAX_CHUNKS);
+
+    let bad = |size: u32, mime: &str, name: Option<&str>| {
+        AttachmentInfo::new(AttachmentKind::File, size, mime, name).is_err()
+    };
+    assert!(bad(0, "a/b", None), "taille nulle");
+    assert!(bad(MAX_ATTACHMENT_LEN + 1, "a/b", None), "trop grand");
+    assert!(bad(1, "", None));
+    assert!(bad(1, "sans-barre", None));
+    assert!(bad(1, "a/b/c", None));
+    assert!(bad(1, "texte/é", None));
+    assert!(bad(1, "a/b c", None));
+    assert!(bad(1, &format!("a/{}", "b".repeat(MAX_MIME_LEN)), None));
+    assert!(bad(1, "a/b", Some("")));
+    assert!(bad(1, "a/b", Some("../secret")), "chemin");
+    assert!(bad(1, "a/b", Some("dossier\\nom")), "chemin Windows");
+    assert!(bad(1, "a/b", Some("nom\nligne")), "caractère de contrôle");
+    assert!(bad(1, "a/b", Some(&"x".repeat(MAX_NAME_LEN + 1))));
+    assert!(!bad(
+        1,
+        "application/vnd.oasis.opendocument.text",
+        Some("Rapport final.odt")
+    ));
+
+    let chunk = |index: u16, data: Vec<u8>| {
+        AppMessage::new(
+            id(1),
+            None,
+            0,
+            Body::Chunk {
+                attachment: id(2),
+                index,
+                data,
+            },
+        )
+        .is_err()
+    };
+    assert!(chunk(0, vec![]), "bloc vide");
+    assert!(chunk(0, vec![0; CHUNK_LEN + 1]), "bloc trop long");
+    assert!(chunk(MAX_CHUNKS, vec![1]), "indice hors bornes");
+}
+
+#[test]
+fn attachment_decoding_is_strict() {
+    let header = AppMessage::new(id(1), None, 0, Body::Attachment(info(10, Some("a.jpg"))))
+        .unwrap()
+        .encode()
+        .unwrap()
+        .to_vec();
+    // Charge : genre (1) | taille (4) | longueur du type (1) | type | longueur du nom (1) | nom.
+    let mut m = header.clone();
+    m[42] = 0; // genre inconnu
+    assert!(rejected(&m));
+    let mut m = header.clone();
+    m[42] = 4;
+    assert!(rejected(&m));
+    let mut m = header.clone();
+    m[43..47].copy_from_slice(&0u32.to_be_bytes()); // taille nulle
+    assert!(rejected(&m));
+    let mut m = header.clone();
+    m[47] = 200; // longueur du type au-delà de la charge
+    assert!(rejected(&m));
+    let mut m = header.clone();
+    let len = usize::from(u16::from_be_bytes([m[40], m[41]]));
+    m[40..42].copy_from_slice(&u16::try_from(len + 1).unwrap().to_be_bytes()); // octet en trop
+    assert!(rejected(&m));
+
+    let chunk = AppMessage::new(
+        id(3),
+        None,
+        0,
+        Body::Chunk {
+            attachment: id(1),
+            index: 0,
+            data: vec![1, 2, 3],
+        },
+    )
+    .unwrap()
+    .encode()
+    .unwrap()
+    .to_vec();
+    let mut m = chunk.clone();
+    m[58..60].copy_from_slice(&MAX_CHUNKS.to_be_bytes()); // indice hors bornes
+    assert!(rejected(&m));
+    let mut m = chunk.clone();
+    m[40..42].copy_from_slice(&18u16.to_be_bytes()); // bloc vide
+    m[60..63].fill(0);
+    assert!(rejected(&m));
+}
+
+#[test]
+fn no_application_message_can_be_taken_for_a_handshake() {
+    let mut all = samples();
+    all.push(AppMessage::new(id(1), None, 0, Body::Attachment(info(1, None))).unwrap());
+    all.push(
+        AppMessage::new(
+            id(2),
+            None,
+            0,
+            Body::Chunk {
+                attachment: id(1),
+                index: 0,
+                data: vec![1],
+            },
+        )
+        .unwrap(),
+    );
+    for m in all {
+        assert!(
+            !pm_core::handshake::is_handshake(&m.encode().unwrap()),
+            "{m:?}"
+        );
+    }
 }

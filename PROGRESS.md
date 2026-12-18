@@ -495,3 +495,41 @@ Résultat boucle (local) : build ✅ (0 warning) tests ✅ (138, 0 ignoré) clip
 Revue (checklist §7) : aucun code de production modifié ; aucun secret affiché (seules des durées) ;
 aucune connexion hors Tor.
 
+# Phase 4 — Fonctionnalités de messagerie
+
+- [x] Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
+- [ ] Tâche 16 — Messages éphémères
+- [ ] Tâche 17 — Expiration des contacts inactifs et de l'identité
+- [ ] Tâche 18 — Groupes OpenMLS
+
+## Tâche 15 — Pièces jointes chiffrées par blocs + suppression EXIF
+Statut : terminée (le passage par Tor est vérifié par le job CI `tor` : envoi d'une image dans `tor_e2e.rs`)
+Plan : `pm_core::media` (détection par contenu ; nettoyage par liste blanche JPEG et PNG, sans réencodage) ;
+types de message 2 (en-tête) et 11 (bloc) ; `Messenger::send_attachment` (nettoyage, validation, en-tête +
+blocs, dépôts arrondis à la puissance de deux par du bruit) ; réassemblage strict et borné ;
+`Event::Attachment`.
+Fichiers touchés : `core/src/{media,message,messenger,lib}.rs`, `core/tests/{media,attachments,message}.rs`,
+`core/tests/fixtures/` (images produites par Pillow, avec métadonnées), `core/fuzz/` (cible `media`,
+graines), docs.
+Risques sécurité : fuite de métadonnées d'image (GPS, appareil, auteur, données cachées après la fin ou
+entre balayages) ; analyseur d'images (entrées arbitraires) ; type ou nom de fichier piégé (chemin,
+caractères de contrôle) ; mémoire épuisée par des pièces jointes inachevées ; taille du fichier révélée par
+le nombre de dépôts ; confusion de types avec la poignée de main.
+Tests : `media.rs` (7 : détection par contenu, EXIF/GPS/XMP/ICC/COM retirés avec données d'image
+identiques, segments entre balayages progressifs et données après EOI/IEND retirés, PNG réduit à
+IHDR/IDAT/IEND, idempotence, autres formats inchangés, images corrompues refusées) ; `message.rs`
+(aller-retour, limites, décodage strict, aucune confusion avec la poignée de main) ; `attachments.rs`
+(7 : image reçue sans métadonnées en blocs de taille fixe, 1 Mio intact et 1 Mio + 1 refusé sans envoi,
+une « image » doit en être une, séquences forgées sans effet, inachevées bornées, suppression du contact,
+nombre de dépôts arrondi).
+Échecs en cours de tâche : blocs d'abord en type 8, pris pour des messages de poignée de main (tests
+rouges) ; corrigé (type 11) avec test de non-collision.
+Démo : images nettoyées décodées par Pillow — pixels identiques à l'original, aucun EXIF ni texte
+(gps.jpg 1 193 → 660 o ; progressive.jpg 837 → 798 o ; meta.png 489 → 86 o).
+Résultat boucle : build ✅ (0 warning) tests ✅ (156, 0 ignoré) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅
+fuzz ✅ (`media` : 16,7 M exécutions en 311 s ; `app_message` avec les nouveaux types : 4,7 M en 311 s ;
+aucun plantage) revue ✅ démo ✅.
+Revue (checklist §7) : aucune crypto ajoutée (blocs chiffrés par la session libsignal) ; entrées bornées et
+validées (en-tête, blocs, images) ; aucun `unwrap` ; aucune nouvelle connexion ; nouvelle métadonnée
+(ordre de grandeur de la taille) justifiée dans THREAT_MODEL et atténuée ; aucun message réseau ne déclenche
+d'action (réassemblage local seulement) ; aucun destinataire caché ; aucun code dynamique.

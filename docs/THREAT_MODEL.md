@@ -155,6 +155,7 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Dépôt non signé suivi d'un `KEY` (poignée de main) sur une file neuve | Opérateur du relais | Révèle qu'une file vient d'être utilisée pour une mise en relation, pas par qui ; les deux files d'un même contact sont sur des relais potentiellement différents, sans identifiant commun | Tâche 8 |
 | Date d'expiration d'une invitation | Quiconque voit l'invitation (QR, lien) | À transmettre uniquement par un canal de confiance ; elle ne révèle que l'heure de création | Tâche 8 |
 | Difficulté de preuve de travail réussie (temps de calcul) | Opérateur du relais | Aucune : seule la validité est vérifiée, pas la durée | Tâche 9 |
+| Ordre de grandeur de la taille d'une pièce jointe (rafale de dépôts dans une file) | Opérateur du relais | Nombre de dépôts arrondi à la puissance de deux supérieure par des messages factices ; bruit de trafic optionnel ; contenu, type et nom chiffrés | Tâche 15 |
 | Réveil de l'app (notification aveugle) | Apple / service UnifiedPush | Aucun contenu ni identifiant de conversation | Phase 5 |
 
 ## 6. Suivi

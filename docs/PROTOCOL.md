@@ -257,7 +257,7 @@ applicatifs ont tous la même taille avant chiffrement (§6), donc tous les blob
 - Limites : le relais voit toujours le nombre total de dépôts par file (bruit compris) et l'activité de
   relève ; le bruit masque les instants et le volume des vrais messages, pas l'existence de la file.
 
-## 6. Message applicatif (implémenté, tâche 5 ; pièces jointes : tâche 15)
+## 6. Message applicatif (implémenté, tâches 5 et 15)
 
 Sérialisation stricte, versionnée, de **taille fixe** `APP_MESSAGE_LEN = 8 192` octets (le chiffré d'un
 message Signal a donc toujours la même taille). Format binaire défini ici (pas de format auto-descriptif
@@ -266,7 +266,7 @@ tolérant). Entiers big-endian.
 | octets | champ |
 |---|---|
 | 0 | version (= 1) |
-| 1 | type : 1 texte, 2 pièce jointe (réservé, refusé pour l'instant), 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice |
+| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe (8 à 10 : poignée de main, §4.2) |
 | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 | 3 | réservé (zéro) |
 | 4..20 | identifiant aléatoire du message |
@@ -277,7 +277,7 @@ tolérant). Entiers big-endian.
 
 Charges utiles : texte = UTF-8 non vide ≤ 8 134 octets ; modification = cible (16 o) + texte ;
 suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé, sinon 300 s à 4 semaines) ;
-factice = vide.
+factice = vide ; en-tête de pièce jointe et bloc : §7.
 
 Règles de décodage : longueur exacte, version et type connus, bits de drapeau inconnus nuls, octet réservé
 nul, `reply_to` nul si le drapeau est absent, bornes d'expiration, longueur de charge bornée, UTF-8 valide,
@@ -289,14 +289,31 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
 - **Éphémère** : `expire_s` est appliqué par chaque appareil participant à partir de la réception ;
   suppression de la base et des fichiers locaux.
 
-## 7. Pièces jointes (tâche 15)
+## 7. Pièces jointes (implémenté, tâche 15 : `Messenger::send_attachment`, `pm_core::media`)
 
-1. Suppression des métadonnées (EXIF, etc.) avant tout chiffrement.
-2. Clé aléatoire de 32 octets par pièce jointe ; chiffrement AEAD (bibliothèque éprouvée, pas de mode
-   maison) découpé en **blocs de taille fixe** ; le dernier bloc est paddé.
-3. Les blocs sont déposés sur une file dédiée à usage unique ; le message `kind = 2` contient l'adresse
-   de cette file, la clé, le hachage et le nombre de blocs.
-4. Le téléchargement passe par Tor, comme tout le reste.
+1. **Métadonnées retirées avant tout chiffrement** (`pm_core::media::sanitize`), pour toute image JPEG ou
+   PNG reconnue par son contenu, quel que soit le genre annoncé : liste blanche des segments nécessaires
+   au décodage, recopiés octet pour octet (pixels jamais réencodés) ; tout le reste disparaît (EXIF dont
+   GPS, XMP, IPTC, ICC, commentaires, vignettes, segments entre balayages progressifs, données après la
+   fin d'image). Une image corrompue est refusée. Le genre « image » exige un JPEG ou un PNG ; le type MIME
+   d'une image est déduit du contenu. Les autres formats ne sont pas nettoyés (l'application convertit les
+   autres formats d'image en JPEG et applique l'orientation avant l'envoi).
+2. **En-tête** (`kind = 2`) : genre (u8 : 1 image, 2 fichier, 3 note vocale) ‖ taille u32 (1 octet à
+   1 Mio) ‖ longueur u8 + type MIME (`type/sous-type`, ASCII restreint, ≤ 64) ‖ longueur u8 + nom (UTF-8
+   ≤ 128 octets, sans caractère de contrôle ni séparateur de chemin ; longueur 0 = aucun nom). Son
+   identifiant de message est l'identifiant de la pièce jointe.
+3. **Blocs** (`kind = 11`) : identifiant de la pièce jointe (16 o) ‖ indice u16 ‖ données (1 à
+   `CHUNK_LEN` = 8 132 octets ; tous pleins sauf le dernier). Au plus 129 blocs.
+4. Chaque en-tête et chaque bloc est un **message applicatif ordinaire** de 8 192 octets, chiffré par la
+   session libsignal et déposé dans la file du contact : rien ne les distingue d'un message texte pour le
+   relais ou le réseau. Le **nombre de dépôts** est arrondi à la puissance de deux supérieure (au plus 130)
+   par des messages factices : le relais n'apprend qu'un ordre de grandeur de la taille.
+5. **Réception stricte et bornée** : en-tête d'abord, puis blocs dans l'ordre, chacun à la longueur exacte
+   attendue ; toute incohérence (bloc sans en-tête, désordre, doublon, longueur fausse, indice hors bornes)
+   abandonne la pièce jointe sans réponse. Au plus 2 pièces jointes inachevées par contact (la plus
+   ancienne est abandonnée) ; supprimées avec le contact. L'événement `Attachment` n'est émis qu'une fois
+   tout reçu.
+6. Le téléchargement passe par Tor, comme tout le reste (ce sont des relèves de file ordinaires).
 
 ## 8. Groupes (tâche 18)
 

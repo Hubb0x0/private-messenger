@@ -11,6 +11,7 @@ pub mod store;
 pub use error::{Error, Result};
 pub mod handshake;
 pub mod invitation;
+pub mod media;
 pub mod message;
 pub mod messenger;
 pub mod noise;

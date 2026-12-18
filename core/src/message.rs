@@ -6,7 +6,7 @@
 //! | octets | champ |
 //! |---|---|
 //! | 0 | version (= 1) |
-//! | 1 | type : 1 texte, 2 pièce jointe (réservé), 3 modification, 4 suppression, 5 accusé, 6 éphémère, 7 factice |
+//! | 1 | type : 1 texte, 2 pièce jointe (en-tête), 3 modification, 4 suppression, 5 accusé, 6 éphémère, 7 factice, 11 bloc de pièce jointe (8 à 10 : poignée de main) |
 //! | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 //! | 3 | réservé (zéro) |
 //! | 4..20 | identifiant du message |
@@ -16,7 +16,11 @@
 //! | 42.. | charge utile, puis zéros jusqu'à la fin |
 //!
 //! Charge utile selon le type : texte = UTF-8 non vide ; modification = cible (16 o) + texte UTF-8 non vide ;
-//! suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé) ; factice = vide.
+//! suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé) ; factice = vide ;
+//! pièce jointe = genre (u8 : 1 image, 2 fichier, 3 note vocale) ‖ taille u32 ‖ longueur du type MIME (u8)
+//! ‖ type MIME ‖ longueur du nom (u8, 0 = aucun) ‖ nom UTF-8 ; bloc = pièce jointe (16 o) ‖ indice u16 ‖
+//! données (1 à [`CHUNK_LEN`] octets). Une pièce jointe est envoyée comme un en-tête suivi de ses blocs,
+//! chacun étant un message ordinaire de taille fixe (PROTOCOL §7).
 
 use rand::TryRngCore;
 use rand::rngs::OsRng;
@@ -45,6 +49,131 @@ const KIND_DELETE: u8 = 4;
 const KIND_RECEIPT: u8 = 5;
 const KIND_EPHEMERAL: u8 = 6;
 const KIND_NOISE: u8 = 7;
+const KIND_ATTACHMENT: u8 = 2;
+/// 8 à 10 sont pris par la poignée de main (`handshake`), qui partage le même canal chiffré.
+const KIND_CHUNK: u8 = 11;
+
+/// Données d'un bloc de pièce jointe (octets).
+pub const CHUNK_LEN: usize = MAX_PAYLOAD_LEN - ID_LEN - 2;
+/// Taille maximale d'une pièce jointe (1 Mio).
+pub const MAX_ATTACHMENT_LEN: u32 = 1 << 20;
+/// Nombre maximal de blocs d'une pièce jointe.
+pub const MAX_CHUNKS: u16 = 129;
+/// Longueur maximale du type MIME.
+pub const MAX_MIME_LEN: usize = 64;
+/// Longueur maximale du nom de fichier (octets UTF-8).
+pub const MAX_NAME_LEN: usize = 128;
+
+/// Genre de pièce jointe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Image (JPEG ou PNG, métadonnées retirées avant l'envoi).
+    Image,
+    /// Fichier quelconque.
+    File,
+    /// Note vocale.
+    Voice,
+}
+
+impl AttachmentKind {
+    fn code(self) -> u8 {
+        match self {
+            Self::Image => 1,
+            Self::File => 2,
+            Self::Voice => 3,
+        }
+    }
+
+    fn from_code(c: u8) -> Result<Self> {
+        match c {
+            1 => Ok(Self::Image),
+            2 => Ok(Self::File),
+            3 => Ok(Self::Voice),
+            _ => Err(Error::Malformed),
+        }
+    }
+}
+
+/// En-tête d'une pièce jointe, validé à la construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    kind: AttachmentKind,
+    size: u32,
+    mime: String,
+    name: Option<String>,
+}
+
+impl AttachmentInfo {
+    /// Construit un en-tête : taille 1 à [`MAX_ATTACHMENT_LEN`] ; type MIME `type/sous-type` en ASCII
+    /// (lettres, chiffres, `+ - . _`), au plus [`MAX_MIME_LEN`] octets ; nom facultatif, non vide, d'au
+    /// plus [`MAX_NAME_LEN`] octets, sans caractère de contrôle ni séparateur de chemin.
+    pub fn new(kind: AttachmentKind, size: u32, mime: &str, name: Option<&str>) -> Result<Self> {
+        if size == 0 || size > MAX_ATTACHMENT_LEN {
+            return Err(Error::Malformed);
+        }
+        check_mime(mime)?;
+        if let Some(n) = name {
+            check_name(n)?;
+        }
+        Ok(Self {
+            kind,
+            size,
+            mime: mime.to_owned(),
+            name: name.map(str::to_owned),
+        })
+    }
+
+    /// Genre.
+    pub fn kind(&self) -> AttachmentKind {
+        self.kind
+    }
+
+    /// Taille en octets.
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// Type MIME déclaré par l'expéditeur (indicatif : le contenu fait foi).
+    pub fn mime(&self) -> &str {
+        &self.mime
+    }
+
+    /// Nom de fichier proposé par l'expéditeur.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Nombre de blocs : ⌈taille / [`CHUNK_LEN`]⌉.
+    pub fn chunks(&self) -> u16 {
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        let n = size.div_ceil(CHUNK_LEN);
+        u16::try_from(n).unwrap_or(u16::MAX)
+    }
+}
+
+fn check_mime(m: &str) -> Result<()> {
+    let ok_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | '_');
+    let (top, sub) = m.split_once('/').ok_or(Error::Malformed)?;
+    if m.len() > MAX_MIME_LEN
+        || top.is_empty()
+        || sub.is_empty()
+        || !top.chars().all(ok_char)
+        || !sub.chars().all(ok_char)
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+fn check_name(n: &str) -> Result<()> {
+    if n.is_empty()
+        || n.len() > MAX_NAME_LEN
+        || n.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
 const FLAG_REPLY: u8 = 0b1;
 
 /// Identifiant aléatoire d'un message.
@@ -99,6 +228,17 @@ pub enum Body {
     },
     /// Message factice (bruit de trafic), jeté à la réception.
     Noise,
+    /// En-tête d'une pièce jointe (son identifiant est celui de ce message).
+    Attachment(AttachmentInfo),
+    /// Bloc d'une pièce jointe.
+    Chunk {
+        /// Pièce jointe (identifiant du message d'en-tête).
+        attachment: MessageId,
+        /// Indice du bloc (0 à [`MAX_CHUNKS`] − 1).
+        index: u16,
+        /// Données (1 à [`CHUNK_LEN`] octets).
+        data: Vec<u8>,
+    },
 }
 
 /// Message applicatif validé.
@@ -122,7 +262,12 @@ impl AppMessage {
         match &body {
             Body::Text(t) | Body::Edit { text: t, .. } => check_text(t)?,
             Body::SetEphemeral { seconds } => check_expiry(*seconds)?,
-            Body::Delete { .. } | Body::Receipt { .. } | Body::Noise => {}
+            Body::Chunk { index, data, .. } => {
+                if *index >= MAX_CHUNKS || data.is_empty() || data.len() > CHUNK_LEN {
+                    return Err(Error::Malformed);
+                }
+            }
+            Body::Delete { .. } | Body::Receipt { .. } | Body::Noise | Body::Attachment(_) => {}
         }
         Ok(Self {
             id,
@@ -178,6 +323,23 @@ impl AppMessage {
                 KIND_EPHEMERAL
             }
             Body::Noise => KIND_NOISE,
+            Body::Attachment(info) => {
+                payload.push(info.kind.code());
+                payload.extend_from_slice(&info.size.to_be_bytes());
+                push_short(&mut payload, info.mime.as_bytes())?;
+                push_short(&mut payload, info.name.as_deref().unwrap_or("").as_bytes())?;
+                KIND_ATTACHMENT
+            }
+            Body::Chunk {
+                attachment,
+                index,
+                data,
+            } => {
+                payload.extend_from_slice(&attachment.0);
+                payload.extend_from_slice(&index.to_be_bytes());
+                payload.extend_from_slice(data);
+                KIND_CHUNK
+            }
         };
         if payload.len() > MAX_PAYLOAD_LEN {
             return Err(Error::Malformed);
@@ -253,7 +415,26 @@ impl AppMessage {
                 seconds: u32::from_be_bytes(payload.try_into().map_err(|_| Error::Malformed)?),
             },
             KIND_NOISE if payload.is_empty() => Body::Noise,
-            // 2 (pièce jointe) : réservé, refusé tant que la tâche 15 ne l'a pas implémenté.
+            KIND_ATTACHMENT => {
+                let mut r = Reader(payload);
+                let kind = AttachmentKind::from_code(r.u8()?)?;
+                let size = u32::from_be_bytes(r.array()?);
+                let mime = std::str::from_utf8(r.short()?).map_err(|_| Error::Malformed)?;
+                let name = std::str::from_utf8(r.short()?).map_err(|_| Error::Malformed)?;
+                if !r.0.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                let name = if name.is_empty() { None } else { Some(name) };
+                Body::Attachment(AttachmentInfo::new(kind, size, mime, name)?)
+            }
+            KIND_CHUNK => {
+                let mut r = Reader(payload);
+                Body::Chunk {
+                    attachment: MessageId(r.array()?),
+                    index: u16::from_be_bytes(r.array()?),
+                    data: r.0.to_vec(),
+                }
+            }
             _ => return Err(Error::Malformed),
         };
         Self::new(id, reply_to, expire_secs, body).map_err(|_| Error::Malformed)
@@ -263,11 +444,19 @@ impl AppMessage {
 /// Lecteur séquentiel borné (aucune indexation directe).
 struct Reader<'a>(&'a [u8]);
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn u8(&mut self) -> Result<u8> {
         let (first, rest) = self.0.split_first().ok_or(Error::Malformed)?;
         self.0 = rest;
         Ok(*first)
+    }
+
+    /// Champ préfixé par sa longueur (u8).
+    fn short(&mut self) -> Result<&'a [u8]> {
+        let n = usize::from(self.u8()?);
+        let (head, rest) = self.0.split_at_checked(n).ok_or(Error::Malformed)?;
+        self.0 = rest;
+        Ok(head)
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
@@ -275,6 +464,12 @@ impl Reader<'_> {
         self.0 = rest;
         head.try_into().map_err(|_| Error::Malformed)
     }
+}
+
+fn push_short(out: &mut Vec<u8>, field: &[u8]) -> Result<()> {
+    out.push(u8::try_from(field.len()).map_err(|_| Error::Malformed)?);
+    out.extend_from_slice(field);
+    Ok(())
 }
 
 fn text(bytes: &[u8]) -> Result<String> {

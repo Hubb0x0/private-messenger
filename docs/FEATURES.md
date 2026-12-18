@@ -149,6 +149,21 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   clés, conversation complète dans les deux sens, bruit de trafic, suppression de contact. Exécuté par le
   job CI `tor`.
 
+## Pièces jointes (tâche 15)
+
+- `pm_core::media` : `detect(data)` (JPEG, PNG ou autre, d'après le contenu) et `sanitize(data)` (retire
+  toutes les métadonnées d'une image JPEG ou PNG par liste blanche de segments, sans réencoder les pixels ;
+  autre contenu rendu inchangé ; image corrompue refusée). L'orientation EXIF est perdue.
+- Messages `Body::Attachment(AttachmentInfo)` (genre image / fichier / note vocale, taille ≤ 1 Mio,
+  type MIME, nom facultatif) et `Body::Chunk` (blocs de 8 132 octets au plus).
+- `Messenger::send_attachment(link, contact, &OutgoingAttachment)` : nettoie, vérifie (une image doit être
+  un JPEG ou un PNG ; type MIME déduit du contenu), envoie l'en-tête et les blocs, complète par des messages
+  factices jusqu'à `attachment_deposits(n)` dépôts (puissance de deux) ; renvoie l'identifiant.
+- Réception : `Event::Attachment { contact, header, data }` une fois la pièce jointe complète et
+  cohérente ; au plus `MAX_INCOMING_ATTACHMENTS` (2) inachevées par contact ;
+  `Messenger::incoming_attachments()` (nombre en cours).
+- Non retiré : les métadonnées des autres formats (PDF, documents, audio) — l'interface devra le signaler.
+
 ## Bruit de trafic (`pm_core::noise`, tâche 13)
 
 - `NoiseLevel` : `Off` (défaut), `Low` (≈ 30 min), `Normal` (≈ 5 min), `High` (≈ 1 min) ;
