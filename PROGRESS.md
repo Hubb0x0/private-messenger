@@ -386,7 +386,7 @@ Revue (checklist §7) : aucun type secret sérialisable ; aucun message réseau 
 caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
-Statut : bloquée (question de sécurité posée, règle 10)
+Statut : en cours — terminée seulement quand le job CI `tor` (réseau Tor réel) est vert
 Plan :
 - `pm-transport` : `Link<C>` implémente `RelayLink` (interface synchrone du cœur) au-dessus d'un runtime
   tokio interne et d'un `Connector`. `TorConnector` (Arti 0.49, client de services onion) : n'accepte que
@@ -414,3 +414,12 @@ propriétaire (voir DECISIONS, « Question ouverte : TLS du lien Tor ») : `aws-
 bibliothèque C hors de la liste de la règle 1) ou `ring` (liste de la règle 1, mais nécessite
 `#[allow(deprecated)]`, soit désactiver un lint — règle 6) ou TLS natif.
 Non testable ici : connexion réelle au réseau Tor (accès réseau de l'environnement refusé).
+Reprise (décision du propriétaire, option (b)) : `#[allow(deprecated)]` sur la seule ligne qui installe le
+fournisseur `ring`, commentaire renvoyant à DECISIONS. Test réel ajouté : `transport/tests/tor_network.rs`
+(fonctionnalité `tor-network-tests`) — deux liens `tor_link` (Alice, Bob), amorçage d'Arti, invitation,
+demande de contact, connexion dans les deux sens et messages dans les deux sens via un relais `pm-relay`
+publié en service onion par le démon `tor` du job CI `tor` (`PM_TEST_ONION`).
+Résultat boucle (local) : build ✅ (0 warning) tests ✅ (130, 0 ignoré) clippy ✅ (y compris avec
+`--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun nouveau parseur)
+revue ✅ (aucune connexion hors `.onion`, circuit isolé par connexion, aucun journal, aucun secret
+transmis) démo : job CI `tor` (à confirmer).

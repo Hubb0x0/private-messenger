@@ -283,6 +283,12 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
   builds Android/iOS, ou plus tôt si rustls retire le fournisseur `ring`.
 - **Condition de fin de la tâche 11** (propriétaire) : un test d'intégration démarre vraiment Arti et passe
   par le réseau Tor (amorçage, puis connexion à un service `.onion` de test) en CI GitHub Actions.
+- **Mise en œuvre du test réel.** `transport/tests/tor_network.rs`, compilé seulement avec la fonctionnalité
+  `tor-network-tests`. Ce n'est pas un test ignoré (règle 6) : il ne peut pas réussir sans le réseau Tor ni
+  sans un service onion de test, il est donc exécuté par un job CI dédié (`tor`) qui le fournit, et chaque
+  push le lance. Le service onion est publié par le démon `tor` du système (paquet Ubuntu), car Arti 0.49
+  ne publie pas encore de service onion de façon stable ; c'est l'objet de la tâche 12. Le relais du job
+  n'écoute qu'en local (127.0.0.1). Attente bornée (15 min) pour la propagation du descripteur onion.
 
 ## 2026-12-18 — Règles anti-compromission (CLAUDE.md §1 bis)
 Demandées par le propriétaire après analyse de Sky ECC, EncroChat et ANOM : aucun n'a été cassé par la

@@ -134,4 +134,17 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 
 ## Transport (`pm-transport`)
 
-- Aucune fonctionnalité pour l'instant (crate vide, documentée).
+- `Link<C: Connector>` : implémente `RelayLink` (interface synchrone du cœur) au-dessus d'un runtime tokio
+  interne. Une connexion par file (`IsolationKey::for_command`, clé locale jamais transmise), connexion
+  jetable pour `NEW`, au plus `MAX_SESSIONS` connexions, réutilisation limitée à `REUSE_WINDOW` (90 s),
+  délai `OPERATION_TIMEOUT` (60 s) par opération, reprise unique si le relais a fermé une connexion
+  inactive avant toute réponse. `open_sessions()` (nombre de connexions ouvertes, pour les tests).
+- `BlockSession` : échange de blocs de 16 384 octets (`HELLO`, signature, preuve de travail).
+- `TorConnector` (Arti) : n'accepte que des adresses `.onion` (toute autre adresse est refusée sans
+  connexion, donc sans résolution DNS) ; chaque connexion sur un circuit isolé (`IsolationToken` neuf).
+  `is_bootstrapped()`. État d'Arti (gardes, cache d'annuaire) dans les dossiers `TorDirs::under(base)`.
+- `tor_link(&TorDirs)` : construit le lien client complet via Tor.
+- Aucun journal (aucun abonné `tracing`), erreurs génériques (`Error::Network`).
+- Fonctionnalité Cargo `tor-network-tests` (tests uniquement) : active le test d'intégration
+  `tests/tor_network.rs`, qui démarre vraiment Arti et converse via un relais publié en service onion
+  (`PM_TEST_ONION`). Exécuté par le job CI `tor` ; n'ajoute aucun code au crate.

@@ -64,3 +64,45 @@ jobs:
           done
       - name: Analyse (télémétrie désactivée)
         run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config p/rust .
+
+  # Tâche 11 : test sur le vrai réseau Tor. Le relais pm-relay est publié en service onion par le démon
+  # `tor` du système ; le test démarre Arti (amorçage réel) et mène une conversation complète à travers ce
+  # service onion. Seul ce job a besoin du réseau Tor ; le relais n'écoute qu'en local.
+  tor:
+    name: Tor réel (Arti → relais en service onion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (version figée par rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: protoc et tor
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler tor
+      - name: Construire le relais et le test
+        run: |
+          cargo build --locked -p pm-relay
+          cargo test --locked -p pm-transport --features tor-network-tests --test tor_network --no-run
+      - name: Démarrer le relais et son service onion
+        run: |
+          set -eu
+          W="$RUNNER_TEMP/pm"
+          mkdir -p "$W/hs" "$W/tor-data"
+          chmod 700 "$W/hs" "$W/tor-data"
+          printf 'listen = "127.0.0.1:5223"\npow_bits = 16\n' > "$W/relay.toml"
+          nohup ./target/debug/pm-relay --config "$W/relay.toml" > /dev/null 2>&1 &
+          printf 'DataDirectory %s\nSocksPort 0\nHiddenServiceDir %s\nHiddenServicePort 5223 127.0.0.1:5223\n' \
+            "$W/tor-data" "$W/hs" > "$W/torrc"
+          nohup tor -f "$W/torrc" > "$W/tor.log" 2>&1 &
+          for _ in $(seq 1 180); do
+            if [ -s "$W/hs/hostname" ]; then break; fi
+            sleep 1
+          done
+          test -s "$W/hs/hostname"
+          echo "PM_TEST_ONION=$(cat "$W/hs/hostname"):5223" >> "$GITHUB_ENV"
+      - name: Test sur le réseau Tor (amorçage d'Arti, conversation via le service onion)
+        run: cargo test --locked -p pm-transport --features tor-network-tests --test tor_network -- --nocapture
+      - name: Journal du démon tor (en cas d'échec)
+        if: failure()
+        run: tail -n 50 "$RUNNER_TEMP/pm/tor.log" || true
