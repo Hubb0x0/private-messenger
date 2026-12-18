@@ -217,3 +217,139 @@ fn every_block_is_flushed_on_buffered_streams() {
         "bloc envoyé sans attendre un délai"
     );
 }
+
+/// Flux TCP qui compte les octets réellement écrits et lus (ce que voit un observateur du flux).
+struct Counting {
+    inner: TcpStream,
+    written: Arc<Mutex<Vec<usize>>>,
+    read: Arc<Mutex<Vec<usize>>>,
+    slot: usize,
+}
+
+impl tokio::io::AsyncRead for Counting {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let r = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = buf.filled().len() - before;
+        let slot = self.slot;
+        self.read.lock().unwrap()[slot] += n;
+        r
+    }
+}
+
+impl tokio::io::AsyncWrite for Counting {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        let r = std::pin::Pin::new(&mut self.inner).poll_write(cx, data);
+        if let std::task::Poll::Ready(Ok(n)) = &r {
+            let slot = self.slot;
+            self.written.lock().unwrap()[slot] += *n;
+        }
+        r
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[derive(Clone, Default)]
+struct CountingTcp {
+    written: Arc<Mutex<Vec<usize>>>,
+    read: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Connector for CountingTcp {
+    type Stream = Counting;
+
+    fn accepts(&self, relay: &RelayAddress) -> bool {
+        relay.as_str().starts_with("127.0.0.1:")
+    }
+
+    async fn connect(
+        &self,
+        relay: &RelayAddress,
+        _isolation: &IsolationKey,
+    ) -> io::Result<Counting> {
+        let inner = TcpStream::connect(relay.as_str()).await?;
+        let slot = {
+            let mut w = self.written.lock().unwrap();
+            self.read.lock().unwrap().push(0);
+            w.push(0);
+            w.len() - 1
+        };
+        Ok(Counting {
+            inner,
+            written: self.written.clone(),
+            read: self.read.clone(),
+            slot,
+        })
+    }
+}
+
+/// Tâche 13 : sur chaque connexion, tout ce qui circule dans les deux sens est une suite de blocs de
+/// taille identique (`BLOCK_LEN`), quels que soient la commande, la longueur du texte ou le bruit.
+#[test]
+fn every_request_and_response_is_exactly_whole_blocks() {
+    let relay = start_relay(60);
+    let (ca, cb) = (CountingTcp::default(), CountingTcp::default());
+    let (mut la, mut lb) = (
+        Link::new(ca.clone()).unwrap(),
+        Link::new(cb.clone()).unwrap(),
+    );
+    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
+    let mut bob = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
+
+    let inv = alice.create_invitation(&mut la, &relay, now()).unwrap();
+    let a = bob
+        .accept_invitation(&mut lb, &inv, &relay, "Alice", now())
+        .unwrap();
+    let Event::ContactRequested { contact: b } = alice.poll(&mut la, now()).unwrap()[0].clone()
+    else {
+        panic!()
+    };
+    bob.poll(&mut lb, now()).unwrap();
+    alice.poll(&mut la, now()).unwrap();
+    for t in ["a", &"x".repeat(4000)] {
+        let m = AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Text(t.into()));
+        alice.send(&mut la, &b, &m.unwrap()).unwrap();
+    }
+    assert!(alice.send_noise(&mut la).unwrap());
+    assert!(bob.send_noise(&mut lb).unwrap());
+    assert_eq!(
+        bob.poll(&mut lb, now()).unwrap().len(),
+        2,
+        "le bruit est jeté"
+    );
+    alice.poll(&mut la, now()).unwrap();
+    bob.delete_contact(&mut lb, &a).unwrap();
+
+    for c in [&ca, &cb] {
+        let (w, r) = (c.written.lock().unwrap(), c.read.lock().unwrap());
+        for (written, read) in w.iter().zip(r.iter()) {
+            assert!(*written > 0);
+            assert_eq!(written % pm_proto::BLOCK_LEN, 0, "écrit : {written}");
+            assert_eq!(read % pm_proto::BLOCK_LEN, 0, "lu : {read}");
+            // HELLO du relais + une réponse par requête.
+            assert_eq!(
+                read / pm_proto::BLOCK_LEN,
+                written / pm_proto::BLOCK_LEN + 1
+            );
+        }
+    }
+}

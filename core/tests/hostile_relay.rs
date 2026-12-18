@@ -375,6 +375,8 @@ fn replaced_contact_key_blocks_sending_until_explicit_approval() {
             Err(Error::IdentityChanged)
         ));
     }
+    // Le bruit de trafic n'est pas envoyé non plus à ce contact (seul contact d'Alice : rien ne part).
+    assert!(!s.alice.send_noise(&mut s.net).unwrap());
     assert_eq!(s.net.sends(), sends);
 
     // Bob, lui, n'est pas affecté et peut toujours écrire ; Alice reçoit (réception non bloquée).

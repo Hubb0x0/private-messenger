@@ -45,7 +45,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   - Horodatages arrondis et TTL maximal (14 jours) : historique limité même en cas de saisie.
 - **Risques résiduels** : déni de service (suppression ou rétention des blobs) ; corrélation temporelle
   entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (atténuée par
-  le bruit de trafic et le délai) ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  le bruit de trafic, PROTOCOL §5.1, qui est désactivé par défaut) ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 
@@ -55,7 +55,8 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   uniforme ; bruit de trafic optionnel.
 - **Risques résiduels** : l'observateur sait que l'appareil utilise Tor (et peut-être cette application,
   par empreinte de trafic) ; les volumes globaux et les plages d'activité restent partiellement visibles
-  sans bruit de trafic.
+  sans bruit de trafic (désactivé par défaut pour la batterie ; trois niveaux au choix, PROTOCOL §5.1).
+  Le bruit ne part que vers les contacts existants : un appareil sans contact n'en émet pas.
 
 ### A3 — Vol ou perte du téléphone verrouillé
 - **Capacités** : accès physique à l'appareil verrouillé ; extraction du stockage.

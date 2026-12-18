@@ -29,7 +29,7 @@ use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
 use crate::handshake::{Handshake, is_handshake};
 use crate::invitation::{INVITATION_TTL_SECS, Invitation};
-use crate::message::{AppMessage, Body};
+use crate::message::{AppMessage, Body, MessageId};
 use crate::queue::{open_blob, seal_blob};
 use crate::secrets::{AuthKey, Identity, QueueKey};
 use crate::session::{Client, ContactId};
@@ -346,6 +346,26 @@ impl Messenger {
         }
         let plain = message.encode()?;
         self.send_plain(link, contact, &plain)
+    }
+
+    /// Bruit de trafic : envoie un message factice (`Body::Noise`) à un contact prêt tiré au hasard,
+    /// indiscernable d'un vrai message pour le relais et le réseau, jeté sans trace à la réception.
+    /// Les contacts dont l'envoi est bloqué (changement de clé non validé, règle C9) sont exclus.
+    /// Renvoie `false`, sans aucune requête, s'il n'y a aucun contact éligible.
+    pub fn send_noise(&mut self, link: &mut dyn RelayLink) -> Result<bool> {
+        use rand::seq::IndexedRandom;
+        let mut eligible = Vec::new();
+        for (id, c) in &self.contacts {
+            if c.stage == Stage::Ready && self.client.pending_identity_change(id)?.is_none() {
+                eligible.push(id.clone());
+            }
+        }
+        let Some(target) = eligible.choose(&mut rand::rng()).cloned() else {
+            return Ok(false);
+        };
+        let noise = AppMessage::new(MessageId::random()?, None, 0, Body::Noise)?;
+        self.send(link, &target, &noise)?;
+        Ok(true)
     }
 
     fn send_plain(

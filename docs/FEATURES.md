@@ -144,6 +144,15 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   et vérification par QR, deux relais, blocs de taille fixe uniquement, suppression de contact, invitation
   à usage unique — avec de vrais coffres SQLCipher et de vrais serveurs relais.
 
+## Bruit de trafic (`pm_core::noise`, tâche 13)
+
+- `NoiseLevel` : `Off` (défaut), `Low` (≈ 30 min), `Normal` (≈ 5 min), `High` (≈ 1 min) ;
+  `mean_interval()`, `next_delay(rng)` (loi exponentielle bornée à [`MIN_DELAY` = 1 s,
+  `MAX_DELAY_FACTOR` × moyenne]).
+- `Messenger::send_noise(link)` : envoie un message factice à un contact prêt tiré au hasard (jamais à un
+  contact bloqué par un changement de clé) ; `false` sans requête s'il n'y en a aucun. Indiscernable d'un
+  vrai message pour le relais et le réseau ; jeté sans événement à la réception.
+
 ## Transport (`pm-transport`)
 
 - `Link<C: Connector>` : implémente `RelayLink` (interface synchrone du cœur) au-dessus d'un runtime tokio

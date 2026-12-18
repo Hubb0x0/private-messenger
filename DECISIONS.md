@@ -349,3 +349,24 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   sur un déploiement volontairement fautif (`relay/tests/compose.exposed.yml`), qui doit être refusé.
   Mutations vérifiées localement : réseau non interne, système de fichiers modifiable, relais en root →
   chacune refusée.
+
+## 2026-12-18 — Tâche 13 : padding uniforme et bruit de trafic
+- **Padding** : déjà assuré par construction (blocs de 16 384 octets, messages applicatifs de taille fixe,
+  tâches 5 et 7). La tâche ajoute la vérification de bout en bout au niveau des octets réellement écrits
+  et lus sur chaque connexion (`every_request_and_response_is_exactly_whole_blocks`) : ce test passe
+  d'emblée, il fige une propriété existante. Le correctif de la tâche 11 (`flush` après chaque bloc)
+  garantit en outre qu'Arti émet le bloc entier.
+- **Bruit = vrai message chiffré, pas un paquet aléatoire.** Un dépôt de données aléatoires se trahirait
+  (l'expéditeur n'a pas de raison d'écrire dans une file sans session) et forcerait le destinataire à
+  distinguer bruit et attaque. Le message `Noise` (déjà dans l'enum fermé, tâche 5) passe par la session
+  libsignal : identique en tout point pour le relais, jeté sans événement chez le destinataire (règle A4 :
+  aucune action). Coût : le ratchet avance, un blob occupe la file jusqu'à sa relève.
+- **Poisson** (loi exponentielle) plutôt qu'un intervalle fixe ou uniforme : sans régularité exploitable,
+  et un vrai message ne se distingue pas d'un tirage. Calcul en `f64` sans conversion `as`
+  (`Duration::try_from_secs_f64`), borné. Pas de nouvelle dépendance (`rand` déjà présent ; pas de
+  `rand_distr`).
+- **Désactivé par défaut** (batterie, données mobiles) ; trois niveaux pour l'utilisateur (5.5 de
+  CLAUDE.md : « réglage de l'impact batterie »). L'application (Phase 5) planifie les envois ; le cœur ne
+  lance aucune tâche de fond.
+- **C9** : jamais de bruit vers un contact dont l'envoi est bloqué par un changement de clé (vérifié dans
+  `hostile_relay.rs` ; mutation retirant le filtre → test en échec).

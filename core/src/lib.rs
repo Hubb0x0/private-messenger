@@ -13,6 +13,7 @@ pub mod handshake;
 pub mod invitation;
 pub mod message;
 pub mod messenger;
+pub mod noise;
 mod prekeys;
 pub mod queue;
 pub mod secrets;

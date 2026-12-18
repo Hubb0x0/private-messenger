@@ -389,7 +389,7 @@ caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 
 - [x] Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 - [x] Tâche 12 — Relais accessible en service onion
-- [ ] Tâche 13 — Padding uniforme + bruit de trafic optionnel
+- [x] Tâche 13 — Padding uniforme + bruit de trafic optionnel
 - [ ] Tâche 14 — Test e2e complet via Tor
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
@@ -438,7 +438,7 @@ transmis) démo ✅ : job CI `tor`, réseau Tor réel — amorçage d'Arti 17,1 
 conversation complète (invitation, connexion, messages dans les deux sens) : 2 tests verts en 72 s.
 
 ## Tâche 12 — Relais accessible en service onion
-Statut : terminée sous réserve du job CI `tor` (déploiement Docker réel + réseau Tor réel)
+Statut : terminée sous réserve du job CI `tor` (déploiement Docker réel + réseau Tor réel) — voir plus bas
 Plan : déploiement `relay/compose.yml` : `pm-relay` sur un réseau Docker interne (aucun port publié, aucune
 route vers Internet), conteneur `tor` (`relay/tor/`, Debian trixie épinglée, paquet `tor`) qui le publie en
 service onion v3 ; script de vérification du déploiement ; job CI qui déploie, vérifie, puis lance le test
@@ -456,3 +456,21 @@ réseau Tor n'est pas joignable d'ici, la démonstration complète est le job CI
 Revue (checklist §7) : aucune crypto ajoutée ; aucune nouvelle connexion hors Tor (le relais n'a aucune
 route vers Internet) ; aucun journal (relais muet, Tor : erreurs fatales seulement) ; aucune nouvelle
 métadonnée (le relais voit moins qu'avant : plus d'adresse IP du tout) ; aucun code dynamique.
+
+## Tâche 13 — Padding uniforme + bruit de trafic optionnel
+Statut : terminée
+Plan : vérifier l'uniformité au niveau des octets du flux ; module `pm_core::noise` (niveaux, délais
+exponentiels bornés) ; `Messenger::send_noise` (message `Noise` chiffré vers un contact prêt tiré au hasard,
+jamais vers un contact bloqué par C9).
+Fichiers touchés : `core/src/{noise,messenger,lib}.rs`, `core/tests/{noise,hostile_relay}.rs`,
+`transport/tests/link.rs`, docs.
+Risques sécurité : bruit distinguable (taille, commande, file, régularité) ; bruit qui contourne le blocage
+C9 ; bruit qui déclenche une action chez le destinataire ; régularité des délais.
+Tests : `core/tests/noise.rs` (6 : désactivé par défaut, délais aléatoires bornés et moyenne par niveau,
+bruit jeté sans événement, indiscernable sur le fil — même commande, file et taille de bloc qu'un texte
+court ou long —, rien sans contact prêt, répartition sur tous les contacts) ; C9 dans
+`hostile_relay.rs` ; `every_request_and_response_is_exactly_whole_blocks` (octets réels du flux TCP).
+Mutation : filtre C9 retiré → `replaced_contact_key_blocks_sending_until_explicit_approval` échoue.
+Revue (checklist §7) : aucune crypto ajoutée (session libsignal existante) ; aucune nouvelle connexion ;
+aucune nouvelle métadonnée (le bruit en retire) ; aucun journal ; aucun code dynamique ; le bruit ne part
+qu'aux vrais contacts (aucun destinataire caché).

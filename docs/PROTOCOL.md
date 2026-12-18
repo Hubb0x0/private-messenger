@@ -227,7 +227,7 @@ l'envoi vers ce contact (§2).
 relais est injoignable). Les messages du contact sont ensuite refusés par le relais. Limite actuelle : les
 magasins libsignal en mémoire n'effacent pas les anciens octets (voir `docs/AUDIT.md`).
 
-## 5. Format des blocs sur le réseau (implémenté, tâche 7 ; uniformisation complète : tâche 13)
+## 5. Format des blocs sur le réseau (implémenté, tâches 7 et 13)
 
 Toute requête et toute réponse client ↔ relais a **exactement** la même taille : `BLOCK_LEN = 16 384`
 octets.
@@ -238,6 +238,24 @@ Bloc = version(u8 = 1) ‖ cmd(u8) ‖ body_len(u16) ‖ corps ‖ zéros jusqu'
 
 Décodage strict : taille exacte, version connue, commande connue, `body_len ≤ BLOCK_LEN − 4`, padding nul,
 longueur du corps exacte pour la commande. Toute violation ⇒ `ERR` « mal formé ».
+
+Uniformité vérifiée de bout en bout (tâche 13) : sur chaque connexion, le client n'écrit et ne lit que des
+blocs entiers (le relais envoie `HELLO`, puis exactement une réponse par requête), quels que soient la
+commande, la longueur du message ou le bruit ; chaque bloc est vidé (`flush`) aussitôt écrit. Les messages
+applicatifs ont tous la même taille avant chiffrement (§6), donc tous les blobs aussi (`BLOB_LEN`).
+
+### 5.1 Bruit de trafic (implémenté, tâche 13 : `pm_core::noise`)
+
+- Message factice = message applicatif `Noise` (§6), chiffré par la session libsignal du contact et déposé
+  par `SEND` dans sa file, avec la clé d'authentification de cette file : même commande, même taille, même
+  file qu'un vrai message. Le destinataire le déchiffre (le ratchet avance) puis le jette sans événement.
+- Destinataire tiré uniformément parmi les contacts prêts ; jamais un contact dont l'envoi est bloqué par un
+  changement de clé non validé (règle C9).
+- Délais : loi exponentielle (processus de Poisson) de moyenne 30 min (`Low`), 5 min (`Normal`) ou 1 min
+  (`High`), bornée à [1 s, 10 × moyenne]. **Désactivé par défaut** (`Off`) : coût en batterie et en données ;
+  l'application propose le réglage. L'application planifie les envois ; le cœur tire les délais.
+- Limites : le relais voit toujours le nombre total de dépôts par file (bruit compris) et l'activité de
+  relève ; le bruit masque les instants et le volume des vrais messages, pas l'existence de la file.
 
 ## 6. Message applicatif (implémenté, tâche 5 ; pièces jointes : tâche 15)
 
@@ -337,7 +355,8 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
    officielle figée sur un tag stable (autorisée par `deny.toml`). API interne susceptible de changer.
 3. **OpenMLS post-quantique** : disponibilité d'une ciphersuite hybride (X-Wing) stable.
 4. **Valeurs** : `BLOCK_SIZE`, taille du message applicatif, TTL, délais d'expiration par défaut.
-5. **Corrélation dépôt/retrait** sur un même relais : délai aléatoire côté client et bruit de trafic
-   suffisent-ils ? À évaluer en Phase 3.
+5. **Corrélation dépôt/retrait** sur un même relais : bruit de trafic implémenté (§5.1) ; il masque les
+   instants des vrais dépôts, mais un relais qui voit un dépôt puis une relève peut encore les relier
+   statistiquement quand le bruit est désactivé. Évaluation à poursuivre (audit externe).
 6. **Anti-spam** : difficulté adaptative au remplissage du relais ou jetons anonymes (Privacy Pass) pour
    résister à un adversaire riche en calcul (§9).
