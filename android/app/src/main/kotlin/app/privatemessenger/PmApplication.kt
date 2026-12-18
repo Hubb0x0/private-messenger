@@ -16,12 +16,15 @@ open class PmApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        model = AppModel(createFactory(), ioDispatcher(), { now() }, timing())
+        model = AppModel(createFactory(), ioDispatcher(), { now() }, timing(), createNotifier())
     }
 
     /** Accès au cœur Rust ; remplacé dans les tests. */
     protected open fun createFactory(): BackendFactory =
         RustBackendFactory(noBackupFilesDir, KeystoreDeviceSecret(File(noBackupFilesDir, "device_secret")))
+
+    /** Notifications et service de connexion. */
+    protected open fun createNotifier(): Notifier = AndroidNotifier(this)
 
     /** Un seul appel au cœur à la fois, hors du fil principal. */
     @OptIn(ExperimentalCoroutinesApi::class)

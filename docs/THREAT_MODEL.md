@@ -239,7 +239,28 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
-- **Fonctions absentes** : groupes, export de sauvegarde, notifications (tâche 21).
+- **Fonctions absentes** : groupes, export de sauvegarde.
 - **Composants ajoutés par les bibliothèques** : `ProfileInstallReceiver` (androidx, protégé par la
   permission système `DUMP`) et fournisseur d'initialisation androidx ; aucun ne reçoit de données du
   réseau.
+
+## Notifications Android (tâche 21) — limites
+
+- **Mode « connecté en arrière-plan »** (désactivé par défaut) : la clé du coffre et l'état de la
+  messagerie restent en mémoire pendant que l'interface est verrouillée. Un téléphone volé déverrouillé,
+  ou dont la mémoire est lue, expose alors plus qu'avec le coffre fermé. Compromis présenté dans le
+  réglage ; « Verrouiller » ferme tout.
+- **Fréquence de relève** : une relève toutes les 30 s sur Tor révèle à un observateur local qu'une
+  application de ce type tourne (trafic Tor régulier), pas avec qui elle parle ; le relais voit des
+  relèves régulières sur chaque file (déjà le cas au premier plan). Le bruit de trafic optionnel brouille
+  le rythme des envois, pas celui des relèves.
+- **Notification** : son apparition révèle qu'un message est arrivé (pas de qui ni quoi) à quelqu'un qui
+  voit l'écran.
+- **Android peut retarder** la relève (mode Doze) si l'application n'est pas exemptée de l'optimisation
+  de batterie : notifications en retard, jamais de contournement par un service tiers.
+- **UnifiedPush non implémenté** : il exigerait que le relais connaisse, pour chaque file, une adresse
+  de notification d'un serveur de push. Le serveur de push (et en partie le relais) pourrait alors
+  relier entre elles les files d'un même appareil et dater chaque message, ce qui contredit le modèle
+  « files non reliables » (§5.1). Décision demandée à l'utilisateur (règle 10) ; la même question se pose
+  pour les notifications iOS (APNs, tâche 22).
+

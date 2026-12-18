@@ -595,3 +595,32 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   construction (essai avec une empreinte altérée : « Dependency verification failed »). Toute montée de
   version régénère ce fichier (`--write-verification-metadata sha256`) et passe en revue. Il reste à
   confronter ces dépendances à une base d'avis de sécurité (OSV) : tâche 25, noté dans AUDIT.
+
+## 2026-12-18 — Tâche 21 : notifications Android
+
+- **Connexion persistante** (premier mode de §5.8) : service de premier plan de type
+  `remoteMessaging` qui garde le processus vivant ; la relève reste dans `AppModel`. **Désactivée par
+  défaut** : elle impose de garder le coffre ouvert pendant le verrouillage automatique (sinon rien ne
+  peut être relevé, les clés d'authentification des files sont dans le coffre). Choix : le verrouillage
+  automatique ne verrouille alors que l'interface ; le bouton « Verrouiller » ferme toujours tout.
+  Retour dans l'application : phrase de passe vérifiée par `verify_passphrase` (seconde ouverture du
+  coffre, sans Tor : une seconde instance d'Arti sur le même dossier entrerait en conflit).
+- **Notifications sans contenu** : texte fixe « Nouveau message », aucun nom, aucun nombre ; pas de
+  regroupement par conversation (qui révélerait le nombre de correspondants). Permission
+  `POST_NOTIFICATIONS` demandée seulement quand l'utilisateur active le mode.
+- **Démarrage du service** seulement depuis l'application au premier plan (Android 12+ l'interdit depuis
+  l'arrière-plan ; aucun récepteur de démarrage : après un redémarrage du téléphone, le coffre est fermé,
+  il faut le rouvrir).
+- **Optimisation de batterie** : bouton vers l'écran du système, sans la permission
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (le choix reste à l'utilisateur).
+- **UnifiedPush : non implémenté, question ouverte (règle 10).** Il faudrait que le relais garde pour
+  chaque file une adresse de notification (URL d'un serveur de push, par exemple ntfy) et la contacte à
+  chaque dépôt. Conséquences : le serveur de push voit, pour un appareil, toutes ses files et l'heure de
+  chaque message ; le relais voit les mêmes serveurs de push pour les files d'un même utilisateur ; le
+  relais doit faire des requêtes sortantes (via Tor). Cela affaiblit la non-reliabilité des files
+  (§5.1). Options proposées : (a) rester sur la connexion persistante seule ; (b) UnifiedPush avec une
+  adresse distincte par file et un dépôt du « réveil » retardé aléatoirement par le relais, en
+  acceptant la fuite vers le serveur de push ; (c) réveil groupé : une seule « file de réveil » par
+  appareil, qui ne transporte rien, sur un relais choisi par l'utilisateur. La même question décide
+  des notifications iOS (APNs, tâche 22), où Apple serait le serveur de push.
+

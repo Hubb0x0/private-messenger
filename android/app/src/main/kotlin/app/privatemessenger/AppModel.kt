@@ -59,6 +59,7 @@ data class Settings(
     val inactivityDays: UInt? = null,
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
+    val background: Boolean = false,
 ) {
     companion object {
         /** Délai de verrouillage par défaut après passage en arrière-plan. */
@@ -69,6 +70,7 @@ data class Settings(
 /** Cadence des tâches de fond (0 = désactivée, pour les tests). */
 data class Timing(
     val pollMs: Long = 10_000,
+    val backgroundPollMs: Long = 30_000,
     val idleCheckMs: Long = 15_000,
     val noiseMinMs: Long = 30_000,
     val noiseMaxMs: Long = 300_000,
@@ -83,6 +85,7 @@ class AppModel(
     private val io: CoroutineDispatcher,
     private val clock: () -> Long,
     private val timing: Timing = Timing(),
+    private val notifier: Notifier? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -90,6 +93,12 @@ class AppModel(
     private var loops: List<Job> = emptyList()
     private var lastInteraction = 0L
     private var backgroundSince: Long? = null
+
+    /**
+     * Interface verrouillée alors que le coffre reste ouvert (mode « connecté en arrière-plan »,
+     * tâche 21) : la relève continue, rien n'est affiché, la phrase de passe est exigée pour revenir.
+     */
+    private var uiLocked = false
 
     var screen by mutableStateOf<Screen>(if (factory.exists()) Screen.Unlock else Screen.Onboarding)
         private set
@@ -112,8 +121,11 @@ class AppModel(
     var settings by mutableStateOf(Settings())
         private set
 
-    /** Vrai si le coffre est ouvert. */
-    val unlocked: Boolean get() = backend != null
+    /** Vrai si l'interface est déverrouillée. */
+    val unlocked: Boolean get() = backend != null && !uiLocked
+
+    /** Vrai si le coffre est ouvert (même interface verrouillée). */
+    val vaultOpen: Boolean get() = backend != null
 
     // --- Compte et verrouillage ---
 
@@ -139,7 +151,47 @@ class AppModel(
     }
 
     /** Déverrouille. La phrase de passe est effacée dans tous les cas. */
-    fun unlock(passphrase: ByteArray) = openWith(passphrase) { f, p -> f.open(p) }
+    fun unlock(passphrase: ByteArray) {
+        val kept = backend
+        if (kept == null) {
+            openWith(passphrase) { f, p -> f.open(p) }
+            return
+        }
+        // Coffre resté ouvert : seule la phrase de passe est vérifiée.
+        if (busy) {
+            passphrase.fill(0)
+            return
+        }
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val ok = withContext(io) {
+                    try {
+                        factory.verify(kept, passphrase)
+                    } finally {
+                        passphrase.fill(0)
+                    }
+                }
+                if (backend !== kept) return@launch
+                if (ok) {
+                    uiLocked = false
+                    lastInteraction = clock()
+                    screen = Screen.Contacts
+                    notifier?.clearMessages()
+                    refresh(kept)
+                } else {
+                    error = describe(MessengerException.WrongCredentials())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = describe(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     private fun openWith(passphrase: ByteArray, op: (BackendFactory, ByteArray) -> Backend) {
         if (busy) {
@@ -171,19 +223,44 @@ class AppModel(
     private suspend fun onUnlocked(b: Backend) {
         settings = withContext(io) { readSettings(b) }
         backend = b
+        uiLocked = false
         lastInteraction = clock()
         backgroundSince = null
         screen = Screen.Contacts
         refresh(b)
         startLoops(b)
+        // Démarré au premier plan (Android interdit de démarrer ce service depuis l'arrière-plan).
+        if (settings.background) notifier?.keepConnected(true)
     }
 
-    /** Verrouille : ferme le coffre et efface l'état affiché. */
+    /** Verrouille : ferme le coffre, arrête la connexion en arrière-plan et efface l'état affiché. */
     fun lock() {
         val b = backend ?: return
         backend = null
+        uiLocked = false
         loops.forEach { it.cancel() }
         loops = emptyList()
+        if (settings.background) notifier?.keepConnected(false)
+        hideState()
+        // Après les appels déjà en file sur `io`.
+        scope.launch(io) { b.close() }
+    }
+
+    /**
+     * Verrouillage automatique : ferme le coffre, sauf en mode « connecté en arrière-plan » où seule
+     * l'interface est verrouillée (la relève et les notifications continuent).
+     */
+    private fun autoLock() {
+        if (backend == null) return
+        if (settings.background) {
+            uiLocked = true
+            hideState()
+        } else {
+            lock()
+        }
+    }
+
+    private fun hideState() {
         contacts = emptyList()
         history = emptyList()
         safety = null
@@ -192,8 +269,6 @@ class AppModel(
         notice = null
         error = null
         screen = Screen.Unlock
-        // Après les appels déjà en file sur `io`.
-        scope.launch(io) { b.close() }
     }
 
     /** Interaction de l'utilisateur (repousse le verrouillage pour inactivité). */
@@ -204,20 +279,21 @@ class AppModel(
     /** L'application passe en arrière-plan. */
     fun onBackground() {
         backgroundSince = clock()
-        if (settings.lockSecs == 0L) lock()
+        if (settings.lockSecs == 0L) autoLock()
     }
 
     /** L'application revient au premier plan : verrouille si l'absence a dépassé le délai. */
     fun onForeground() {
+        notifier?.clearMessages()
         val since = backgroundSince ?: return
         backgroundSince = null
-        if (clock() - since >= settings.lockSecs * 1000) lock() else touch()
+        if (clock() - since >= settings.lockSecs * 1000) autoLock() else touch()
     }
 
     /** Verrouille après [FOREGROUND_IDLE_MS] sans interaction au premier plan. */
     fun checkIdle() {
-        if (backend != null && backgroundSince == null && clock() - lastInteraction >= FOREGROUND_IDLE_MS) {
-            lock()
+        if (unlocked && backgroundSince == null && clock() - lastInteraction >= FOREGROUND_IDLE_MS) {
+            autoLock()
         }
     }
 
@@ -225,7 +301,7 @@ class AppModel(
 
     /** Affiche un écran (et charge ses données). */
     fun show(target: Screen) {
-        val b = backend ?: return
+        val b = backend?.takeIf { !uiLocked } ?: return
         error = null
         notice = null
         history = emptyList()
@@ -348,6 +424,15 @@ class AppModel(
     /** Délai de verrouillage après passage en arrière-plan. */
     fun setLockSecs(secs: Long) = saveSetting(PREF_LOCK, secs.toString()) { copy(lockSecs = secs) }
 
+    /**
+     * Mode « connecté en arrière-plan » (tâche 21) : service de premier plan, relève continue et
+     * notifications sans contenu ; le verrouillage automatique ne verrouille alors que l'interface.
+     */
+    fun setBackground(on: Boolean) = saveSetting(PREF_BACKGROUND, if (on) "1" else "0") {
+        notifier?.keepConnected(on)
+        copy(background = on)
+    }
+
     /** Bruit de trafic (messages factices à intervalles aléatoires). */
     fun setNoise(on: Boolean) = saveSetting(PREF_NOISE, if (on) "1" else "0") { copy(noise = on) }
 
@@ -386,6 +471,12 @@ class AppModel(
         }
         if (backend !== b) return
         online = true
+        val incoming = events.any {
+            it is MessengerEvent.Message || it is MessengerEvent.ContactConnected ||
+                it is MessengerEvent.ContactRequested || it is MessengerEvent.GroupMessage
+        }
+        if (incoming && (uiLocked || backgroundSince != null)) notifier?.newMessages()
+        if (uiLocked) return
         for (event in events) {
             when (event) {
                 is MessengerEvent.IdentityChanged ->
@@ -405,7 +496,7 @@ class AppModel(
             jobs += scope.launch {
                 while (isActive && backend === b) {
                     pollOnce()
-                    delay(timing.pollMs)
+                    delay(if (backgroundSince != null) timing.backgroundPollMs else timing.pollMs)
                 }
             }
         }
@@ -435,7 +526,7 @@ class AppModel(
     // --- Outils ---
 
     private fun <T> act(op: (Backend) -> T, done: (T) -> Unit = {}) {
-        val b = backend ?: return
+        val b = backend?.takeIf { !uiLocked } ?: return
         touch()
         busy = true
         error = null
@@ -458,6 +549,7 @@ class AppModel(
     }
 
     private suspend fun refresh(b: Backend) {
+        if (uiLocked) return
         val current = (screen as? Screen.Conversation)?.contact
         val loaded = try {
             withContext(io) {
@@ -469,7 +561,7 @@ class AppModel(
             if (backend === b) error = describe(e)
             return
         }
-        if (backend !== b) return
+        if (backend !== b || uiLocked) return
         contacts = loaded.first
         pending = loaded.second
         if (current != null && (screen as? Screen.Conversation)?.contact == current) {
@@ -486,6 +578,7 @@ class AppModel(
             ?.let { name -> QueueExpiry.entries.firstOrNull { it.name == name } }
             ?: QueueExpiry.RELAY,
         noise = b.preference(PREF_NOISE) == "1",
+        background = b.preference(PREF_BACKGROUND) == "1",
     )
 
     companion object {
@@ -505,6 +598,7 @@ class AppModel(
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
+        private const val PREF_BACKGROUND = "background"
 
         /** Message d'erreur affichable : jamais de détail technique ni de donnée. */
         fun describe(e: Throwable): String = when (e) {

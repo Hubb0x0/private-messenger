@@ -316,6 +316,8 @@ pub enum MessengerEvent {
 #[derive(uniffi::Object)]
 pub struct PrivateMessenger {
     inner: Mutex<Inner>,
+    /// Dossier du coffre (pour vérifier la phrase de passe sans rouvrir Tor).
+    vault_dir: String,
 }
 
 struct Inner {
@@ -408,7 +410,11 @@ fn view(
 
 impl PrivateMessenger {
     /// Construit sur un lien quelconque (Tor pour l'application ; relais en mémoire pour les tests).
-    fn with_link(store: Store, link: Box<dyn RelayLink + Send>) -> Result<Arc<Self>> {
+    fn with_link(
+        store: Store,
+        link: Box<dyn RelayLink + Send>,
+        vault_dir: String,
+    ) -> Result<Arc<Self>> {
         let messenger = Messenger::load(&store)?;
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
@@ -416,6 +422,7 @@ impl PrivateMessenger {
                 messenger,
                 link,
             }),
+            vault_dir,
         }))
     }
 
@@ -596,7 +603,7 @@ impl PrivateMessenger {
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
         let link =
             pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
-        Self::with_link(store, Box::new(link))
+        Self::with_link(store, Box::new(link), vault_dir)
     }
 
     /// Ouvre un coffre existant et démarre Tor.
@@ -613,7 +620,20 @@ impl PrivateMessenger {
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
         let link =
             pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
-        Self::with_link(store, Box::new(link))
+        Self::with_link(store, Box::new(link), vault_dir)
+    }
+
+    /// Vérifie la phrase de passe (et le secret d'appareil) en ouvrant le coffre une seconde fois, sans
+    /// Tor : déverrouillage de l'interface quand le coffre est resté ouvert pour les notifications
+    /// (tâche 21). Faux si elle est incorrecte.
+    pub fn verify_passphrase(&self, passphrase: Vec<u8>, device_secret: Vec<u8>) -> Result<bool> {
+        let (passphrase, device_secret) =
+            (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
+        match Self::open_vault(&self.vault_dir, &passphrase, &device_secret) {
+            Ok(_) => Ok(true),
+            Err(MessengerError::WrongCredentials) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Publie une invitation (file créée sur `relay`) ; renvoie le lien à usage unique (aussi contenu du

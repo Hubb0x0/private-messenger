@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertTextContains
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -84,6 +85,10 @@ class AppTest {
         val allowed = setOf(
             "android.permission.INTERNET",
             "android.permission.CAMERA",
+            // Tâche 21 : notifications sans contenu, service de connexion (optionnel, au choix).
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
             // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
             "app.privatemessenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
@@ -276,6 +281,79 @@ class AppTest {
         val decoded = requireNotNull(Images.decodeBounded(png))
         assertTrue(decoded.width <= Images.MAX_SIDE)
         assertEquals(null, Images.decodeBounded(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun background_mode_is_off_by_default_and_auto_lock_then_closes_the_vault() {
+        onboard()
+        assertFalse(model.settings.background)
+        assertNull(org.robolectric.Shadows.shadowOf(rule.activity.application).nextStartedService)
+        rule.runOnUiThread {
+            model.onBackground()
+            app.clock += 60_000
+            model.onForeground()
+        }
+        assertFalse(model.vaultOpen)
+        assertTrue(app.factory.opened.single().closed)
+    }
+
+    @Test
+    fun background_mode_keeps_polling_with_content_free_notifications() {
+        org.robolectric.Shadows.shadowOf(rule.activity.application)
+            .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.back() }
+        click("settings")
+        click("background")
+        assertEquals("1", state.prefs["background"])
+        val shadowApp = org.robolectric.Shadows.shadowOf(rule.activity.application)
+        assertEquals(ConnectionService::class.java.name, shadowApp.nextStartedService.component?.className)
+
+        // Verrouillage automatique : interface verrouillée, coffre ouvert, rien d'affiché.
+        rule.runOnUiThread {
+            model.onBackground()
+            app.clock += 60_000
+            model.onForeground()
+            model.onBackground()
+        }
+        assertFalse(model.unlocked)
+        assertTrue(model.vaultOpen)
+        assertFalse(app.factory.opened.single().closed)
+        assertTrue(model.contacts.isEmpty())
+
+        // Message reçu : notification générique, sans nom ni contenu.
+        state.receive(alice, "rendez-vous à 18 h")
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        val manager = rule.activity.getSystemService(android.app.NotificationManager::class.java)
+        val posted = org.robolectric.Shadows.shadowOf(manager).allNotifications.filter {
+            it.channelId == "messages"
+        }
+        val shown = posted.single().extras.let {
+            "${it.getCharSequence("android.title")} ${it.getCharSequence("android.text")}"
+        }
+        assertTrue(shown, shown.startsWith(AndroidNotifier.MESSAGE_TEXT))
+        assertFalse(shown.contains("Alice") || shown.contains("rendez-vous"))
+        assertTrue("rien d'affiché tant que verrouillé", model.history.isEmpty() && model.contacts.isEmpty())
+
+        // Déverrouillage : phrase vérifiée sans rouvrir le coffre ni Tor.
+        rule.runOnUiThread { model.onForeground() }
+        type("passphrase", "mauvaise phrase de passe")
+        click("unlock")
+        rule.onNodeWithTag("error").assertTextContains("incorrecte", substring = true)
+        type("passphrase", PASS)
+        click("unlock")
+        assertTrue(model.unlocked)
+        assertEquals(1, app.factory.opened.size)
+        rule.onNodeWithTag("contact-Alice").assertIsDisplayed()
+        assertTrue(app.factory.received.all { b -> b.all { it == 0.toByte() } })
+
+        // « Verrouiller » ferme tout : coffre fermé, service arrêté.
+        click("lock")
+        assertFalse(model.vaultOpen)
+        assertTrue(app.factory.opened.single().closed)
+        assertEquals(ConnectionService::class.java.name, shadowApp.nextStoppedService.component?.className)
     }
 
     @Test

@@ -193,6 +193,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   dans le coffre, tâche 20).
 - Les copies de la phrase de passe et du secret d'appareil reçues par `create` / `open` sont effacées
   (`Zeroizing`) dès le coffre ouvert.
+- `verify_passphrase(phrase, secret_appareil)` (tâche 21) : rouvre le coffre une seconde fois, sans Tor,
+  pour vérifier la phrase de passe quand le coffre est resté ouvert ; vrai ou faux.
 - Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
   `leave_group`, `groups`, `group_members`.
 - Après chaque opération qui modifie l'état, celui-ci est enregistré dans le coffre ; l'historique 1-à-1
@@ -241,9 +243,21 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
   jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min).
 - **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90
   jours (GrapheneOS recommandé).
+- **Notifications (tâche 21)**, réglage « Rester connecté en arrière-plan », **désactivé par défaut** :
+  - service de premier plan non exporté (`ConnectionService`, type « messagerie à distance »), démarré
+    seulement depuis l'application au premier plan, avec une notification permanente discrète ;
+  - relève des files sur Tor toutes les 30 s en arrière-plan (10 s au premier plan) ;
+  - notification **« Nouveau message »** : texte fixe, ni nom de contact, ni contenu, ni nombre, même
+    sur l'écran verrouillé ; retirée au retour dans l'application ; aucun service de notification tiers ;
+  - le verrouillage automatique ne verrouille alors que l'interface (coffre ouvert en mémoire, rien
+    d'affiché ; la phrase de passe est vérifiée par `verify_passphrase` pour revenir) ; « Verrouiller »
+    ferme le coffre et arrête le service ;
+  - bouton vers l'écran du système qui exempte l'application de l'optimisation de batterie (choix de
+    l'utilisateur ; sinon Android peut retarder la relève).
+  - Désactivé : aucune relève ni notification quand l'application est verrouillée (coffre fermé).
+  - UnifiedPush : **non implémenté**, en attente de décision (voir DECISIONS, tâche 21).
 - Pas encore dans l'application : groupes (disponibles dans le cœur et la liaison), export de sauvegarde
-  chiffrée (§5.6, désactivé par défaut de toute façon), notifications (tâche 21), choix de plusieurs
-  relais par conversation.
+  chiffrée (§5.6, désactivé par défaut de toute façon), choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
 

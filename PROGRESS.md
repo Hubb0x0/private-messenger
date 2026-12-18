@@ -619,7 +619,7 @@ feuilles (THREAT_MODEL).
 
 - [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 - [x] Tâche 20 — App Android (Compose)
-- [ ] Tâche 21 — Notifications Android
+- [x] Tâche 21 — Notifications Android (connexion persistante ; UnifiedPush en attente de décision)
 - [ ] Tâche 22 — App iOS + notifications aveugles
 
 ## Tâche 19 — Bindings UniFFI (avec persistance de l'état)
@@ -703,4 +703,30 @@ effacés (côté Kotlin et Rust) ; aucune journalisation (semgrep) ; aucun rése
 aucun identifiant d'appareil (semgrep) ; aucune nouvelle métadonnée vers le relais ; aucun code
 dynamique ; aucun destinataire caché. Limites : chaînes Java non effaçables, clavier tiers, décodeur
 d'images du système, groupes et export de sauvegarde absents de l'interface (THREAT_MODEL).
+
+## Tâche 21 — Notifications Android
+Statut : terminée pour la connexion persistante ; UnifiedPush en attente de décision (règle 10, voir
+DECISIONS)
+Plan : mode optionnel « Rester connecté en arrière-plan » : service de premier plan, relève continue,
+notifications sans contenu, verrouillage automatique de l'interface seule, retour par vérification de
+la phrase de passe (`verify_passphrase`, sans rouvrir Tor).
+Fichiers touchés : `ffi/src/{lib,in_process}.rs`, `ffi/tests/bindings.rs`, `android/app/src/main`
+(`Notifications.kt`, `AppModel.kt`, `Backend.kt`, `PmApplication.kt`, `ui/Screens.kt`, manifeste),
+tests Android, docs.
+Risques sécurité : contenu ou nom dans une notification (écran verrouillé) ; coffre ouvert pendant le
+verrouillage ; service exporté ou démarrable par une autre application ; relève hors Tor ; métadonnées
+données à un serveur de push.
+Tests : liaison (`verify_passphrase` vrai, faux pour la phrase et pour le secret d'appareil, coffre
+toujours utilisable) ; Robolectric : mode désactivé par défaut (le verrouillage automatique ferme le
+coffre, aucun service démarré) ; mode activé : service démarré, interface verrouillée mais coffre
+ouvert, rien d'affiché, notification « Nouveau message » sans nom ni contenu, mauvaise phrase refusée,
+bonne phrase acceptée sans rouvrir le coffre, tampons effacés, « Verrouiller » ferme le coffre et arrête
+le service ; permissions exactes mises à jour.
+Résultat boucle : build ✅ (0 warning) tests ✅ (197 Rust + 3 + 3 `pm-ffi`, 0 ignoré ; Android 21/21) clippy ✅
+fmt ✅ audit ✅ deny ✅ (aucune nouvelle dépendance) semgrep ✅ (0 résultat) lint ✅ (0 erreur) fuzz n.a.
+(aucun parseur) revue ✅ démo ✅ (tests Robolectric ; pas d'appareil ici).
+Revue (checklist §7) : aucune crypto ajoutée ; aucune donnée du réseau dans les notifications ;
+service non exporté, sans action déclenchable de l'extérieur (règle A4) ; aucun réseau hors du cœur ;
+aucun journal ; phrase de passe effacée (Kotlin et Rust) ; aucun identifiant d'appareil. Compromis du
+mode connecté documenté (THREAT_MODEL) et désactivé par défaut.
 

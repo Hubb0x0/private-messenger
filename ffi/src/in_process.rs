@@ -73,7 +73,7 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))))
+        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))), vault_dir)
     }
 
     /// Rouvre un coffre relié au relais en mémoire (tests des liaisons uniquement).
@@ -88,6 +88,6 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))))
+        Self::with_link(store, Box::new(Link(Arc::clone(&relay.0))), vault_dir)
     }
 }

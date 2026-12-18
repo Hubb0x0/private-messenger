@@ -21,6 +21,9 @@ interface BackendFactory {
 
     /** Ouvre le compte ; `passphrase` est effacée par l'appelant. */
     fun open(passphrase: ByteArray): Backend
+
+    /** Vérifie la phrase de passe d'un coffre resté ouvert (sans rouvrir Tor). */
+    fun verify(backend: Backend, passphrase: ByteArray): Boolean
 }
 
 /** Cœur Rust réel (liaison UniFFI). */
@@ -60,6 +63,15 @@ class RustBackendFactory(dir: File, private val secrets: DeviceSecretStore) : Ba
         val secret = secrets.load()
         try {
             return RustBackend(PrivateMessenger.open(vault.path, tor.path, passphrase, secret))
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    override fun verify(backend: Backend, passphrase: ByteArray): Boolean {
+        val secret = secrets.load()
+        try {
+            return backend.verifyPassphrase(passphrase, secret)
         } finally {
             secret.fill(0)
         }

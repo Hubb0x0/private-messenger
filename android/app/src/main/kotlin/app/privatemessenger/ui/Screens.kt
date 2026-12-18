@@ -591,11 +591,46 @@ private fun SettingsScreen(model: AppModel) {
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = s.noise, onCheckedChange = { model.setNoise(it) }, modifier = Modifier.testTag("noise"))
             }
+            BackgroundSetting(model)
             Text(
                 "Les groupes et l'export de sauvegarde ne sont pas encore proposés dans l'application.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+    }
+}
+
+@Composable
+private fun BackgroundSetting(model: AppModel) {
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Rester connecté en arrière-plan", fontWeight = FontWeight.Bold)
+            Text(
+                "Notifications « Nouveau message » (sans contenu ni nom). Le coffre reste alors ouvert en " +
+                    "mémoire quand l'application se verrouille automatiquement : seule l'interface est " +
+                    "verrouillée. « Verrouiller » ferme tout. Consomme de la batterie.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = model.settings.background,
+            onCheckedChange = { on ->
+                if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+                model.setBackground(on)
+            },
+            modifier = Modifier.testTag("background"),
+        )
+    }
+    if (model.settings.background) {
+        OutlinedButton(onClick = {
+            // Écran du système : l'utilisateur choisit d'exempter l'application de l'optimisation de batterie.
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }) { Text("Réglages de batterie du système") }
     }
 }
 

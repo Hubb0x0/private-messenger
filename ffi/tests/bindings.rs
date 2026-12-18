@@ -145,6 +145,26 @@ fn conversation_history_and_restart_through_the_binding() {
         ),
         Err(MessengerError::WrongCredentials)
     ));
+
+    // Vérification de la phrase de passe sur un coffre resté ouvert (tâche 21).
+    assert!(
+        alice
+            .verify_passphrase(b"phrase".to_vec(), DEVICE.to_vec())
+            .unwrap()
+    );
+    assert!(
+        !alice
+            .verify_passphrase(b"autre".to_vec(), DEVICE.to_vec())
+            .unwrap()
+    );
+    assert!(
+        !alice
+            .verify_passphrase(b"phrase".to_vec(), [8; 32].to_vec())
+            .unwrap()
+    );
+    alice
+        .send_text(b.clone(), "toujours ouvert".into(), None)
+        .unwrap();
 }
 
 #[test]

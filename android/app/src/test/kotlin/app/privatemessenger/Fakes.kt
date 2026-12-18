@@ -146,6 +146,8 @@ class FakeBackend(private val s: FakeState) : Backend {
         return ok
     }
 
+    override fun verifyPassphrase(passphrase: ByteArray, deviceSecret: ByteArray): Boolean = unused()
+
     override fun preference(name: String): String? = open().prefs[name]
 
     override fun setPreference(name: String, value: String?) {
@@ -180,6 +182,12 @@ class FakeFactory : BackendFactory {
         received += passphrase
         stored = passphrase.copyOf()
         return FakeBackend(state).also { opened += it }
+    }
+
+    override fun verify(backend: Backend, passphrase: ByteArray): Boolean {
+        received += passphrase
+        check(!(backend as FakeBackend).closed) { "coffre fermé" }
+        return passphrase.contentEquals(stored)
     }
 
     override fun open(passphrase: ByteArray): Backend {
