@@ -242,3 +242,12 @@ Toutes passent `cargo deny check` et `cargo audit` (exceptions ci-dessous).
 | Crate | Version | Licence | Raison | Alternatives écartées |
 |---|---|---|---|---|
 | `sha2` (dans `pm-proto`) | 0.11.3 | MIT OR Apache-2.0 | Hachage de la preuve de travail ; déjà utilisé par `pm-core` et libsignal | `ring` (dépendance C/asm supplémentaire pour le relais), Equi-X (voir ci-dessus) |
+
+## 2026-12-18 — Tâche 10 : tests de bout en bout
+- **Crate `pm-e2e` dans `/tests`** (emplacement prévu par la structure du dépôt) : contient `TcpLink`, un
+  lien TCP **direct** vers le relais, utilisable uniquement par les tests. Il ne contourne pas la règle
+  « tout le trafic par Tor » : aucune application n'en dépend et la crate n'est pas publiée. La règle
+  semgrep `no-direct-network-outside-transport` continue de couvrir `/core` et `/ffi`.
+- Les serveurs relais testés sont le vrai code (`pm_relay::server::bind`) sur un port local, avec une
+  difficulté de preuve de travail réduite (12 bits) pour la rapidité en mode debug.
+- Aucune nouvelle dépendance externe (tokio et tempfile, déjà utilisés, en dépendances de développement).

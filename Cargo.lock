@@ -1275,6 +1275,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-e2e"
+version = "0.0.1"
+dependencies = [
+ "pm-core",
+ "pm-proto",
+ "pm-relay",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "pm-proto"
 version = "0.0.1"
 dependencies = [

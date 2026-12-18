@@ -193,7 +193,7 @@ Tous les contrôles au vert. Bilan et risques restants : `docs/AUDIT.md` (revue 
 - [x] Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
 - [x] Tâche 8 — Modèle de files par contact, invitations QR / lien à usage unique
 - [x] Tâche 9 — Anti-spam anonyme (preuve de travail ou jetons)
-- [ ] Tâche 10 — Test e2e : 2 clients + 1 relais en local
+- [x] Tâche 10 — Test e2e : 2 clients + 1 relais en local
 
 ## Tâche 7 — Serveur relais : création de file, dépôt, récupération, suppression, TTL
 Statut : terminée
@@ -312,3 +312,32 @@ Notes :
 - Démo : binaire réel (configuration d'exemple, 20 bits) interrogé par un client Python **indépendant**
   écrit d'après PROTOCOL.md : HELLO annonce 20 bits ; NEW sans preuve → refusé ; preuve calculée en
   Python (1,35 s) → IDS ; preuve altérée → refusé ; 0 octet de journal côté relais.
+
+## Tâche 10 — Test e2e : 2 clients + 1 relais en local
+Statut : terminée
+Plan :
+- Nouvelle crate de test `pm-e2e` dans `/tests` (structure prévue par CLAUDE.md §4) : `TcpLink`, une
+  implémentation de `RelayLink` sur TCP direct (lecture du `HELLO`, signature, preuve de travail, blocs de
+  16 Kio), **réservée aux tests locaux** — l'application passera exclusivement par Tor (tâche 11).
+- Tests : vrai serveur `pm_relay::server` (TCP, tâche de fond tokio), deux clients dont l'identité vient de
+  vrais coffres SQLCipher ; invitation par lien texte ; poignée de main ; messages dans les deux sens
+  (texte, réponse, modification, suppression, accusé) ; numéros de sécurité identiques et vérification par
+  QR ; suppression de contact ; deux relais distincts ; tout octet échangé avec le relais est un multiple
+  de 16 384 octets.
+- Revue de phase 2 dans `docs/AUDIT.md`, fusion de la phase 2 dans `main` après CI verte.
+Fichiers touchés : `Cargo.toml` (membre `tests`), `tests/`, docs.
+Risques sécurité : code réseau hors Tor (confiné à une crate de test non publiée, documenté) ; écart entre
+le relais en mémoire des tests unitaires et le vrai serveur (couvert par ce test).
+Tests prévus : voir plan.
+Résultat boucle : build ✅ (0 warning) tests ✅ (102 au total, dont 6 e2e) clippy ✅ fmt ✅ audit ✅ deny ✅
+semgrep ✅ fuzz n.a. (aucun nouveau parseur) revue ✅ démo ✅
+Notes :
+- Les 6 tests e2e passent du premier coup sur le vrai serveur TCP : le relais en mémoire utilisé par les
+  tests unitaires du cœur se comporte comme le serveur réel.
+- Revue (checklist §7) : connexion directe confinée à une crate de test non livrée ; seuls des blocs de
+  16 384 octets traversent le réseau (test dédié) ; pas de nouvelle donnée exposée.
+- Démo : `cargo test -p pm-e2e` (sortie ci-dessous, 2,3 s) :
+  `two_clients_one_relay_full_conversation`, `safety_numbers_match_and_qr_verification_works`,
+  `contacts_on_two_relays_and_many_messages`, `only_fixed_size_blocks_cross_the_network`,
+  `deleted_contact_can_no_longer_write`, `invitation_cannot_be_used_twice_over_the_network` : ok.
+- Revue de phase 2 ajoutée à `docs/AUDIT.md`.

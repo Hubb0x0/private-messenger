@@ -90,6 +90,14 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `RelayLink` : interface vers les relais, implémentée par le transport ; le cœur ne fait aucune E/S.
 - `Client::forget(contact)` : oubli de la session libsignal d'un contact.
 
+## Tests de bout en bout (`pm-e2e`, outil de test, jamais livré)
+
+- `TcpLink` : implémentation de `RelayLink` sur TCP **direct** (sans Tor), réservée aux tests locaux :
+  lecture du `HELLO`, signature, preuve de travail, blocs de 16 Kio, comptage des octets échangés.
+- Tests : conversation complète (texte, réponse, modification, suppression, accusé), numéros de sécurité
+  et vérification par QR, deux relais, blocs de taille fixe uniquement, suppression de contact, invitation
+  à usage unique — avec de vrais coffres SQLCipher et de vrais serveurs relais.
+
 ## Transport (`pm-transport`)
 
 - Aucune fonctionnalité pour l'instant (crate vide, documentée).
