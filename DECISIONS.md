@@ -939,6 +939,11 @@ créé localement mais son envoi est refusé par le proxy de l'environnement de 
 - `verification-metadata.xml` régénéré (`--write-verification-metadata sha256`, 575 → 451 composants,
   vérifié ensuite par un build strict) ; arbre de l'APK contrôlé contre OSV : aucune vulnérabilité
   livrée.
+  Première CI : 3 métadonnées de BOM (`bc-jdk18on-bom` 1.80.2, `junit-bom` 5.10.2,
+  `kotlinx-coroutines-bom` 1.8.0) résolues par Maven Central mais pas par le miroir local ; métadonnées
+  complétées par une régénération contre Maven Central avec un cache Gradle vierge (ajouts seulement,
+  457 composants ; empreintes identiques aux valeurs déjà recoupées et, pour la nouvelle, sur deux
+  miroirs).
 - **Garde-fous « aucun service Google »** : règle semgrep `no-google-services-android` (Play Services,
   Firebase, Play, facturation, `com.android.vending` ; avec fixtures) ; étape CI « Aucun service Google
   dans l'APK » sur l'arbre des dépendances de release ; test Robolectric
