@@ -385,6 +385,13 @@ Revue (checklist §7) : aucun type secret sérialisable ; aucun message réseau 
 (vérifié sur le trafic forgé et rejoué) ; clés usagées effacées ; aucun code dynamique ; aucun destinataire
 caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 
+# Phase 3 — Transport anonyme
+
+- [x] Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
+- [ ] Tâche 12 — Relais accessible en service onion
+- [ ] Tâche 13 — Padding uniforme + bruit de trafic optionnel
+- [ ] Tâche 14 — Test e2e complet via Tor
+
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 Statut : terminée (job CI `tor` vert, run 50233583772)
 Plan :
