@@ -370,3 +370,17 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   lance aucune tâche de fond.
 - **C9** : jamais de bruit vers un contact dont l'envoi est bloqué par un changement de clé (vérifié dans
   `hostile_relay.rs` ; mutation retirant le filtre → test en échec).
+
+## 2026-12-18 — Tâche 14 : bout en bout complet via Tor
+- **Deux relais de nature différente** : A déployé par `relay/compose.yml` (vérifié par
+  `scripts/check-onion-relay.sh`), B lancé directement derrière le démon `tor` du système. Les files
+  d'Alice sont sur A, celles de Bob sur B : chaque sens traverse un relais différent, et l'interchangeabilité
+  des relais (règle E16) est exercée sur le vrai réseau. Deux déploiements Docker identiques auraient
+  demandé un sous-réseau configurable, sans gain de couverture.
+- **Pas de nouvelle répétition d'envoi** : le test ne réessaie (descripteurs onion pas encore propagés)
+  que les opérations sans effet en cas d'échec (création d'invitation, acceptation, relève) ; un envoi n'est
+  jamais répété, pour ne pas masquer un doublon. La reprise d'un envoi interrompu reste une question de
+  l'application (revue de phase 2, point 4).
+- **Test conditionné par une fonctionnalité, pas ignoré** (règle 6) : même raisonnement qu'à la tâche 11 ;
+  `pm-transport` devient une dépendance de test de `pm-e2e` (crate interne, aucune nouvelle dépendance
+  externe).

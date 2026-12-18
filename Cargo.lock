@@ -3113,6 +3113,7 @@ dependencies = [
  "pm-core",
  "pm-proto",
  "pm-relay",
+ "pm-transport",
  "tempfile",
  "tokio",
 ]

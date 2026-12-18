@@ -143,6 +143,11 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Tests : conversation complète (texte, réponse, modification, suppression, accusé), numéros de sécurité
   et vérification par QR, deux relais, blocs de taille fixe uniquement, suppression de contact, invitation
   à usage unique — avec de vrais coffres SQLCipher et de vrais serveurs relais.
+- Fonctionnalité Cargo `tor-network-tests` : active `tests/tor_e2e.rs` (tâche 14), bout en bout complet
+  **via le vrai réseau Tor** : trois clients (coffres réels, un client Arti chacun), deux relais onion
+  différents (Docker et binaire seul), invitation par lien, invitation non réutilisable, vérification des
+  clés, conversation complète dans les deux sens, bruit de trafic, suppression de contact. Exécuté par le
+  job CI `tor`.
 
 ## Bruit de trafic (`pm_core::noise`, tâche 13)
 

@@ -390,7 +390,7 @@ caché. Détail : `docs/AUDIT.md`, « Tâche 10 bis ».
 - [x] Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 - [x] Tâche 12 — Relais accessible en service onion
 - [x] Tâche 13 — Padding uniforme + bruit de trafic optionnel
-- [ ] Tâche 14 — Test e2e complet via Tor
+- [x] Tâche 14 — Test e2e complet via Tor
 
 ## Tâche 11 — Intégration Arti : tout le trafic client passe par Tor
 Statut : terminée (job CI `tor` vert, run 50233583772)
@@ -474,3 +474,19 @@ Mutation : filtre C9 retiré → `replaced_contact_key_blocks_sending_until_expl
 Revue (checklist §7) : aucune crypto ajoutée (session libsignal existante) ; aucune nouvelle connexion ;
 aucune nouvelle métadonnée (le bruit en retire) ; aucun journal ; aucun code dynamique ; le bruit ne part
 qu'aux vrais contacts (aucun destinataire caché).
+
+## Tâche 14 — Test e2e complet via Tor
+Statut : terminée sous réserve du job CI `tor` (réseau Tor réel)
+Plan : `tests/tests/tor_e2e.rs` (fonctionnalité `tor-network-tests` de `pm-e2e`) ; job CI `tor` étendu
+d'un second relais (binaire seul + démon `tor`) ; Alice sur le relais A (Docker), Bob sur le relais B.
+Fichiers touchés : `tests/{Cargo.toml,tests/tor_e2e.rs}`, `.github/workflows/ci.yml`, docs.
+Risques sécurité : connexion hors Tor dans un chemin de test (impossible : `tor_link` refuse toute adresse
+non `.onion`) ; test qui masquerait un doublon par répétition d'envoi (aucune répétition d'envoi).
+Scénario : invitation par lien texte, acceptation, poignée de main sur deux relais, invitation non
+réutilisable (refus du relais, pas panne réseau), numéros de sécurité identiques et vérification par QR,
+texte / réponse / modification / accusé / suppression / texte long, rafale mêlée de bruit (seuls les vrais
+messages arrivent, dans l'ordre), suppression de contact (écriture refusée ensuite).
+Résultat boucle (local) : build ✅ (0 warning) tests ✅ (138, 0 ignoré) clippy ✅ (y compris
+`--features tor-network-tests`) fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo : job CI `tor`.
+Revue (checklist §7) : aucun code de production modifié ; aucun secret affiché (seules des durées) ;
+aucune connexion hors Tor.
