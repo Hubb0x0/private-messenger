@@ -694,3 +694,51 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   relais (argv[0] ignoré, aucun argument ne sert à une décision de sécurité). Le test du CLI appelle la
   bibliothèque (`pm_release::cli::run`) au lieu de lancer le binaire, pour ne pas élargir la règle D12
   (`Command::new`).
+
+## 2026-12-18 — Tâche 25 : magasin d'état OpenMLS sans panique, effacé
+
+- **Problème** (noté en tâche 19) : `MemoryStorage` d'`openmls_memory_storage` 0.6.0 appelle `unwrap()`
+  sur ses valeurs ; un état abîmé arrêtait l'application (`panic = abort`). Il ne s'efface pas non plus.
+- **Choix** : module `core/src/mls_storage.rs` adapté de ce crate (licence MIT, attribution dans le
+  fichier) : mêmes clés, même format JSON (instantanés existants toujours lisibles), toutes les
+  erreurs remontées (`StorageError`), valeurs dans `Zeroizing` (effacées au remplacement, à la
+  suppression et à la destruction). Ce n'est pas de la cryptographie : un dictionnaire.
+  Alternatives écartées : `catch_unwind` (inopérant avec `panic = abort`), garder `MemoryStorage`
+  derrière l'empreinte de l'instantané (risque accepté jusqu'ici, mais aucun effacement).
+- **Bogue amont corrigé** : `clear_proposal_queue` effaçait les propositions sous une clé sans libellé
+  ni version, donc jamais ; elles restaient en mémoire après la suppression d'un groupe. Corrigé et
+  testé (`deleting_a_group_leaves_no_queued_proposal`, détecté par mutation). À signaler à OpenMLS.
+- **Dépendances** (règle 7), déjà présentes dans `Cargo.lock` via OpenMLS, désormais directes dans
+  `pm-core` :
+  | Crate | Version | Licence | Raison | Alternatives |
+  |---|---|---|---|---|
+  | `serde` | 1.0.230 | MIT OR Apache-2.0 | trait `Serialize` des clés du magasin (passe des dépendances de test aux dépendances) | — |
+  | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | format des valeurs imposé par les types d'OpenMLS (compatibilité) | autre format : rendrait les instantanés existants illisibles |
+- **Limite** : les copies intermédiaires faites par OpenMLS et `serde_json` pendant un traitement ne
+  sont pas toutes effacées (THREAT_MODEL).
+
+## 2026-12-18 — TLS vers le garde Tor : `ring` conservé (décision du propriétaire)
+
+- Réexamen de la dérogation de la tâche 11 (voir AUDIT, revue de phase 5) : **`ring` est conservé**,
+  la ligne `#[allow(deprecated)]` reste inchangée.
+- **À réexaminer** dès que l'un de ces événements survient : Tor (Arti) adopte des circuits
+  post-quantiques (un échange TLS hybride vers le garde aurait alors un sens) ; ou rustls retire le
+  fournisseur `ring`.
+
+
+## 2026-12-18 — Tâche 25 : dépendances Android contre la base OSV
+
+- **Script** `scripts/osv-gradle.py` (Python, bibliothèque standard seule) : interroge api.osv.dev pour
+  toutes les dépendances de `verification-metadata.xml` (575). Seuls des noms et versions publics de
+  bibliothèques sont envoyés. Étape du job CI `android`.
+- **Périmètre bloquant : ce qui est embarqué dans l'APK** (arbre `releaseRuntimeClasspath`, 143
+  dépendances) ; une alerte non justifiée dans `android/osv-exceptions.txt` fait échouer la CI. Les
+  alertes des seuls outils de build (96 à ce jour : Netty, BouncyCastle, protobuf, commons-compress,
+  httpclient, jose4j, jdom2, Guava côté plugin Android, lint et Robolectric) sont listées sans bloquer :
+  elles concernent la machine de build, pas l'application, et ces outils ne se mettent à jour qu'avec
+  le plugin Android. Risque résiduel : une machine de build attaquée via ces outils ; atténué par les
+  builds reproductibles (tâche 23 : deux machines indépendantes doivent obtenir les mêmes empreintes).
+- **Trouvé et corrigé** : Guava 33.3.1-android, tirée par CameraX et embarquée, est touchée par
+  GHSA-xxph-c9ww-hj94 (allocation non bornée à la désérialisation Java). L'application n'utilise pas la
+  désérialisation Java, mais la version corrigée 33.7.2-android est imposée par une contrainte Gradle
+  (empreintes vérifiées sur deux miroirs). Aucune exception n'est nécessaire à ce jour.

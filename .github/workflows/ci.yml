@@ -118,6 +118,11 @@ jobs:
               "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" > /dev/null
       - name: APK, tests et lint
         run: scripts/android-build.sh
+      # Tâche 25 : dépendances Gradle contre la base OSV (bloquant pour celles embarquées dans l'APK).
+      - name: Vulnérabilités connues (OSV) des dépendances Android
+        run: |
+          (cd android && gradle -q --no-daemon :app:dependencies --configuration releaseRuntimeClasspath) > "$RUNNER_TEMP/apk-deps.txt"
+          python3 scripts/osv-gradle.py "$RUNNER_TEMP/apk-deps.txt"
 
   # Tâche 23 : builds reproductibles. Le même commit est construit deux fois, depuis deux dossiers
   # différents, et les empreintes du relais, de la bibliothèque Android et de l'APK doivent être égales.

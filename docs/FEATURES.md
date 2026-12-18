@@ -171,6 +171,11 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Parseurs publics, sans effet de bord, pour le fuzzing et les auditeurs : `FrameReader::feed` (blocs de
   boîte), `frames_of` (découpe), `check_member_card` (carte de membre). Cible `core/fuzz` :
   `group_frames`.
+- Magasin d'état MLS `pm_core::mls_storage::SafeStorage` (tâche 25) et fournisseur `MlsProvider` :
+  remplace le `MemoryStorage` d'OpenMLS ; erreur au lieu de panique sur toute valeur illisible ;
+  valeurs effacées à chaque remplacement, suppression et à la destruction ; supprimer un groupe efface
+  aussi ses propositions en attente. `SafeStorage::entries` / `from_entries` : copie et construction
+  du magasin pour les tests, le fuzzing (`mls_storage`) et les auditeurs, sans autre effet.
 
 ## Liaisons pour les applications (tâche 19, crate `pm-ffi`)
 

@@ -212,16 +212,15 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   rétablie que par un commit de l'administrateur (ajout/retrait) ; mises à jour périodiques à ajouter.
 - **Départ non notifié** : `leave_group` efface l'état et la boîte localement ; l'administrateur doit
   retirer le membre pour faire tourner les clés (les dépôts vers la boîte supprimée sont refusés).
-- **État MLS en mémoire** (`MemoryStorage` d'OpenMLS) non effacé par `zeroize` ; persistance chiffrée et
-  effacement à traiter avec la persistance de l'état du `Messenger` (Phase 5).
+- **État MLS en mémoire** : magasin `SafeStorage` (tâche 25) ; chaque valeur est effacée quand elle est
+  remplacée, supprimée ou à la destruction. Limite : les copies intermédiaires faites par OpenMLS et par
+  `serde_json` pendant le traitement ne sont pas toutes effacées.
 
 ## Persistance et liaisons (tâche 19) — limites
 
-- **Magasin MLS d'OpenMLS** (`MemoryStorage`) : il panique sur une valeur mal formée ; en version livrée
-  (`panic = abort`), un instantané corrompu ferait donc s'arrêter l'application au chargement. Seul
-  notre propre code écrit ces valeurs, le coffre est authentifié par SQLCipher (HMAC par page) et
-  l'instantané porte une empreinte SHA-256 vérifiée avant toute lecture : un adversaire sans la clé du
-  coffre ne peut pas l'atteindre. Remplacement par un magasin qui renvoie des erreurs : Phase 6.
+- **Magasin MLS** : depuis la tâche 25, `SafeStorage` renvoie une erreur sur toute valeur illisible au
+  lieu de paniquer (testé sur chaque valeur d'un état réel altérée ou tronquée, cible de fuzzing
+  `mls_storage`) ; un instantané abîmé est refusé sans arrêter l'application.
 - **Historique de groupe** non encore enregistré dans le coffre (événements seulement) : à faire avec
   l'interface des groupes, reportée (voir « Application Android (tâche 20) — limites »).
 - **Enregistrement complet à chaque opération** : coûteux pour un très grand nombre de contacts ou de

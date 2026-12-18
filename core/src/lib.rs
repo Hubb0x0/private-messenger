@@ -17,6 +17,7 @@ pub mod invitation;
 pub mod media;
 pub mod message;
 pub mod messenger;
+pub mod mls_storage;
 pub mod noise;
 mod prekeys;
 pub mod queue;

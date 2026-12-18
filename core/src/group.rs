@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use crate::mls_storage::{MlsProvider, SafeStorage};
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::{
     BasicCredential, Capabilities, Ciphersuite, CredentialWithKey, Extension, ExtensionType,
@@ -27,7 +28,6 @@ use openmls::prelude::{
     ProtocolVersion, Sender, StagedWelcome, UnknownExtension,
 };
 use openmls_basic_credential::SignatureKeyPair;
-use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::storage::StorageProvider as _;
 use pm_proto::{AuthKey, Command, Response, SendId};
@@ -399,7 +399,7 @@ fn read_list(r: &mut SnapReader<'_>, max: usize) -> Result<Vec<Vec<u8>>> {
 /// Écrit une clé de signature MLS : passe par un magasin OpenMLS temporaire (seule façon d'obtenir sa
 /// forme sérialisée), aussitôt détruit.
 fn write_signer(w: &mut Writer, signer: &SignatureKeyPair) -> Result<()> {
-    let tmp = openmls_rust_crypto::MemoryStorage::default();
+    let tmp = SafeStorage::default();
     signer.store(&tmp).map_err(|_| Error::Crypto)?;
     w.bytes(signer.public())?;
     write_storage(w, &tmp)
@@ -407,12 +407,12 @@ fn write_signer(w: &mut Writer, signer: &SignatureKeyPair) -> Result<()> {
 
 fn read_signer(r: &mut SnapReader<'_>) -> Result<SignatureKeyPair> {
     let public = r.bytes()?.to_vec();
-    let tmp = openmls_rust_crypto::MemoryStorage::default();
+    let tmp = SafeStorage::default();
     read_storage(r, &tmp)?;
     SignatureKeyPair::read(&tmp, &public, CIPHERSUITE.signature_algorithm()).ok_or(Error::Corrupted)
 }
 
-fn write_storage(w: &mut Writer, storage: &openmls_rust_crypto::MemoryStorage) -> Result<()> {
+fn write_storage(w: &mut Writer, storage: &SafeStorage) -> Result<()> {
     let values = storage.values.read().map_err(|_| Error::Crypto)?;
     w.len(values.len())?;
     for (k, v) in values.iter() {
@@ -422,15 +422,12 @@ fn write_storage(w: &mut Writer, storage: &openmls_rust_crypto::MemoryStorage) -
     Ok(())
 }
 
-fn read_storage(
-    r: &mut SnapReader<'_>,
-    storage: &openmls_rust_crypto::MemoryStorage,
-) -> Result<()> {
+fn read_storage(r: &mut SnapReader<'_>, storage: &SafeStorage) -> Result<()> {
     let mut values = storage.values.write().map_err(|_| Error::Crypto)?;
     for _ in 0..r.count()? {
         let k = r.bytes()?.to_vec();
         let v = r.bytes()?.to_vec();
-        if values.insert(k, v).is_some() {
+        if values.insert(k, zeroize::Zeroizing::new(v)).is_some() {
             return Err(Error::Corrupted);
         }
     }
@@ -488,7 +485,7 @@ struct PendingJoin {
 
 /// Groupes de l'utilisateur et état MLS.
 pub(crate) struct Groups {
-    provider: OpenMlsRustCrypto,
+    provider: MlsProvider,
     groups: HashMap<GroupId, GroupState>,
     pending: Vec<PendingJoin>,
     /// Clés de groupe reçues, une par contact (la plus récente).
@@ -498,7 +495,7 @@ pub(crate) struct Groups {
 impl Groups {
     pub(crate) fn new() -> Self {
         Self {
-            provider: OpenMlsRustCrypto::default(),
+            provider: MlsProvider::default(),
             groups: HashMap::new(),
             pending: Vec::new(),
             received: HashMap::new(),
@@ -1244,7 +1241,7 @@ fn protocol_message(bytes: &[u8]) -> Option<ProtocolMessage> {
         .ok()
 }
 
-fn try_welcome(provider: &OpenMlsRustCrypto, bytes: &[u8]) -> Option<MlsGroup> {
+fn try_welcome(provider: &MlsProvider, bytes: &[u8]) -> Option<MlsGroup> {
     let MlsMessageBodyIn::Welcome(welcome) =
         MlsMessageIn::tls_deserialize_exact(bytes).ok()?.extract()
     else {
@@ -1377,6 +1374,65 @@ mod tests {
 
     fn text(t: &str) -> AppMessage {
         AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Text(t.into())).unwrap()
+    }
+
+    /// Tâche 25 : le magasin MLS renvoie une erreur au lieu de paniquer, quelle que soit la valeur
+    /// abîmée (le `MemoryStorage` d'OpenMLS paniquait).
+    #[test]
+    fn a_corrupted_mls_storage_gives_errors_not_panics() {
+        let (_net, alice, _bob, _carol, g) = world();
+        let id = MlsGroupId::from_slice(&g.0);
+        let snapshot: Vec<(Vec<u8>, Vec<u8>)> = {
+            let values = alice.groups.provider.storage().values.read().unwrap();
+            values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_vec()))
+                .collect()
+        };
+        assert!(snapshot.len() > 5);
+        for (target, original) in &snapshot {
+            for bad in [
+                b"{".to_vec(),
+                b"[]".to_vec(),
+                b"null".to_vec(),
+                original[..original.len() / 2].to_vec(),
+            ] {
+                let storage = SafeStorage::default();
+                {
+                    let mut values = storage.values.write().unwrap();
+                    for (k, v) in &snapshot {
+                        let v = if k == target { bad.clone() } else { v.clone() };
+                        values.insert(k.clone(), zeroize::Zeroizing::new(v));
+                    }
+                }
+                // Erreur ou groupe chargé : jamais de panique.
+                let _ = MlsGroup::load(&storage, &id);
+            }
+        }
+    }
+
+    /// Tâche 25 : supprimer un groupe ne laisse aucune proposition en attente dans le magasin
+    /// (corrige `clear_proposal_queue` d'OpenMLS, qui oubliait le libellé de la clé).
+    #[test]
+    fn deleting_a_group_leaves_no_queued_proposal() {
+        let (mut net, mut alice, _bob, _carol, g) = world();
+        {
+            let groups = &mut alice.groups;
+            let st = groups.groups.get_mut(&g).unwrap();
+            st.mls
+                .propose_self_update(&groups.provider, &st.signer, LeafNodeParameters::default())
+                .unwrap();
+        }
+        let queued = |m: &Messenger| {
+            let values = m.groups.provider.storage().values.read().unwrap();
+            values
+                .keys()
+                .filter(|k| k.starts_with(b"QueuedProposal"))
+                .count()
+        };
+        assert_eq!(queued(&alice), 1);
+        alice.leave_group(&mut net, &g).unwrap();
+        assert_eq!(queued(&alice), 0);
     }
 
     #[test]

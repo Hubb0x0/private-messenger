@@ -49,6 +49,12 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
+    // Guava (tirée par CameraX) : version corrigée de GHSA-xxph-c9ww-hj94 (vérification OSV, tâche 25).
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("GHSA-xxph-c9ww-hj94 : allocation non bornée à la désérialisation (corrigé en 33.7.2)")
+        }
+    }
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")

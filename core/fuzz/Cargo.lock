@@ -1954,6 +1954,8 @@ dependencies = [
  "pm-proto",
  "rand 0.9.5",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2 0.11.3",
  "thiserror",
  "zeroize",
@@ -1965,6 +1967,8 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "libsignal-protocol",
+ "openmls",
+ "openmls_basic_credential",
  "pm-core",
  "pm-proto",
  "rand 0.9.5",

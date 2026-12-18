@@ -801,3 +801,43 @@ Revue (checklist §7) : aucune primitive maison (ed25519-dalek strict, sha2) ; e
 (16 Kio, 64 artefacts, 4 Mio de journal, noms et versions en liste blanche) ; aucun unwrap sur données
 externes ; graine effacée (`Zeroizing`, `ZeroizeOnDrop`) ; clé secrète jamais affichée ; aucun réseau ;
 outil jamais livré dans les applications (D13).
+
+## Tâche 25 — Campagne de fuzzing longue, revue complète, `docs/AUDIT.md` final
+Statut : en cours
+
+### 25 a — Magasin d'état OpenMLS (erreur au lieu de plantage, effacement à la destruction)
+Plan : remplacer `openmls_memory_storage::MemoryStorage` (qui panique sur une donnée corrompue ou un
+verrou empoisonné, et garde les clés de groupe en clair après destruction) par `SafeStorage`, adapté
+du même code (licence MIT, attribution dans l'en-tête) : `?` au lieu de `unwrap`, valeurs en
+`Zeroizing`, `Drop` qui vide la table.
+Fichiers touchés : `core/src/mls_storage.rs` (nouveau), `core/src/group.rs`, `core/src/lib.rs`,
+`core/Cargo.toml`, `core/fuzz/**`, `DECISIONS.md`, docs.
+Risques sécurité : divergence avec le magasin amont (un état mal relu casserait un groupe) ; clés de
+groupe laissées en mémoire ; panique sur un instantané corrompu (A3, §7).
+Tests : chaque valeur d'un vrai groupe remplacée par `{`, `[]`, `null` ou tronquée de moitié →
+`MlsGroup::load` renvoie une erreur ou un groupe, jamais une panique ; quitter un groupe ne laisse
+aucune proposition en file (bogue amont de `clear_proposal_queue`, mauvaise clé, corrigé) ; tests de
+groupes existants inchangés et verts.
+Tests de mutation : remettre la clé amont dans `clear_proposal_queue` ou paniquer dans `read` fait
+échouer un test.
+Résultat boucle : build ✅ (0 warning) tests ✅ (212, 0 ignoré) clippy ✅ fmt ✅ audit ✅ deny ✅
+(`serde`, `serde_json` déjà présents dans `Cargo.lock`, inscrits dans DECISIONS) semgrep ✅ fuzz ✅
+(`mls_storage`, 331 s, 171 886 exécutions, 0 plantage) revue ✅ démo ✅ (test de corruption ci-dessus).
+Revue (checklist §7) : aucune primitive maison (cryptographie OpenMLS inchangée) ; aucune donnée
+externe en `unwrap` ; valeurs effacées à la destruction et au remplacement ; aucune clé ni valeur
+dans les erreurs (`StorageError` sans contenu) ; aucun réseau.
+Note : décision « TLS vers le garde Tor : ring conservé » inscrite dans DECISIONS (à réexaminer quand
+Tor adoptera des circuits post-quantiques ou si rustls retire le fournisseur ring).
+
+### 25 b — Dépendances Android contre la base OSV
+Plan : interroger api.osv.dev (requête groupée Maven) pour chaque composant de
+`verification-metadata.xml` ; échec si une vulnérabilité touche une dépendance **livrée** (classpath
+`releaseRuntimeClasspath`) sans justification dans `android/osv-exceptions.txt` ; alertes des outils de
+build signalées sans échec.
+Fichiers touchés : `scripts/osv-gradle.py`, `android/app/build.gradle.kts`,
+`android/gradle/verification-metadata.xml`, `.github/workflows/ci.yml`, `DECISIONS.md`.
+Résultat : 575 dépendances, 143 livrées ; une vulnérabilité livrée trouvée (Guava 33.3.1-android,
+GHSA-xxph-c9ww-hj94, tirée par une dépendance transitive) corrigée par contrainte vers 33.7.2-android ;
+0 restante. 96 alertes sur les seuls outils de build (netty, bouncycastle, protobuf…), non livrées.
+Contre-épreuve : l'ancien arbre fait échouer le script. Build Android complet (tests, lint) ✅.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅.
