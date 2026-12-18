@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  # Lancement manuel : seul moyen de déclencher le job iOS (runner macOS facturé, dépôt privé).
+  workflow_dispatch:
 
 # Droits minimaux : la CI ne peut rien écrire dans le dépôt.
 permissions:
@@ -40,9 +42,9 @@ jobs:
       - run: cargo test -p pm-ffi --features in-process-relay --locked
 
   # Tâche 19 : liaisons générées par UniFFI. Kotlin : scénario complet exécuté sur la JVM (relais en
-  # mémoire, sans réseau). Swift : génération vérifiée (aucune compilation Swift possible sur Linux ici).
+  # mémoire, sans réseau). Swift : paquet PMKit compilé et testé sur Linux contre le cœur Rust.
   bindings:
-    name: Liaisons UniFFI (Kotlin exécuté, Swift généré)
+    name: Liaisons UniFFI (Kotlin et Swift exécutés)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,6 +68,11 @@ jobs:
           cargo run -q -p pm-ffi-bindgen -- generate --library target/debug/libpm_ffi.so \
               --language swift --no-format --out-dir target/swift-bindings
           test -s target/swift-bindings/pm_ffi.swift
+      # Tâche 22 : paquet Swift de l'app iOS (liaisons, modèle, tests) compilé et testé sur Linux.
+      - name: Chaîne Swift officielle (signature GPG vérifiée, empreinte figée)
+        run: scripts/swift-install.sh "$RUNNER_TEMP/swift"
+      - name: Tests du paquet Swift (PMKit) contre le cœur Rust
+        run: SWIFT="$RUNNER_TEMP/swift/usr/bin/swift" scripts/swift-test.sh
 
   # Tâche 20 : application Android. Bibliothèque Rust compilée pour arm64-v8a (NDK), liaisons Kotlin
   # générées, APK de release, tests Robolectric (interface, FLAG_SECURE, sauvegarde, permissions) et lint.
@@ -129,11 +136,12 @@ jobs:
         run: |
           semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
           semgrep --test --metrics=off --config .semgrep/android.yml .semgrep/android.kt
+          semgrep --test --metrics=off --config .semgrep/ios.yml .semgrep/ios.swift
           for f in rs kt swift; do
             semgrep --test --metrics=off --config .semgrep/dynamic-code.yml .semgrep/dynamic-code.$f
           done
       - name: Analyse (télémétrie désactivée)
-        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
+        run: semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config .semgrep/ios.yml --config p/rust --config p/kotlin --config p/swift --config p/dockerfile --config p/docker-compose .
 
   # Tâches 11, 12 et 14 : tests sur le vrai réseau Tor. Relais A déployé tel qu'en production
   # (relay/compose.yml : pm-relay sur un réseau interne, publié en service onion par un conteneur Tor),
@@ -196,3 +204,19 @@ jobs:
       - name: Arrêt
         if: always()
         run: docker compose -f relay/compose.yml down -v
+
+  # Tâche 22 : app iOS (xcframework, tests sur simulateur, compilation de l'app). Manuel uniquement :
+  # les minutes macOS d'un dépôt privé sont facturées 10x (DECISIONS.md, tâche 22).
+  ios:
+    name: App iOS (xcframework, simulateur) — manuel
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (version figée par rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: protoc et XcodeGen (bouteilles Homebrew vérifiées par SHA-256)
+        run: brew install protobuf xcodegen
+      - run: scripts/ios-build.sh

@@ -261,6 +261,41 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
 
+## Application iOS (tâche 22, `ios/`)
+
+SwiftUI, iOS 17+. Paquet Swift `ios/Package.swift` : `PmFFI` (liaisons UniFFI générées + pont
+`CoreError` qui rend public le type d'erreur), `PMKit` (modèle, stockage du secret, vues) ; application
+dans `ios/App` (projet Xcode généré par XcodeGen depuis `ios/project.yml`). Mêmes règles qu'Android :
+aucun SDK tiers, aucun journal, aucun réseau depuis Swift (règles semgrep `.semgrep/ios.yml`), aucun
+identifiant d'appareil.
+- **Comportement identique à Android** (`AppModel`, même logique et mêmes réglages stockés dans le
+  coffre) : création du compte, déverrouillage, contacts, invitations par lien et QR, conversation
+  (modification, suppression pour tous, pièces jointes de 1 Mio au plus, images décodées avec une
+  taille bornée), messages éphémères, sécurité du contact (numéro et QR, acceptation d'une nouvelle
+  clé), réglages (relais, délai de verrouillage, expiration des contacts et de l'identité, bruit de
+  trafic), verrouillage automatique (arrière-plan selon le délai, 5 minutes sans interaction).
+- **Secret d'appareil** (`SecureEnclaveDeviceSecret`) : 32 octets aléatoires chiffrés (ECIES P-256,
+  AES-GCM) par une clé de la Secure Enclave, utilisable seulement appareil déverrouillé et propre à
+  l'appareil (`WhenUnlockedThisDeviceOnly`) ; combiné par le cœur à la phrase de passe.
+- **Stockage** : coffre dans `Application Support`, exclu de la sauvegarde iCloud et iTunes
+  (`isExcludedFromBackup`), protection de fichier `complete` (illisible appareil verrouillé).
+- **Écran** : iOS ne permet pas d'interdire les captures. À la place : un cache opaque couvre
+  l'application dès qu'elle quitte le premier plan (aperçu du sélecteur d'apps) et pendant tout
+  enregistrement ou recopie de l'écran (`isCaptured`).
+- **Clavier** : claviers tiers refusés par l'application ; champs sans correction ni suggestions
+  (`autocorrectionDisabled`, `textContentType` vide) ; la phrase de passe est saisie dans des champs
+  sécurisés et effacée après usage.
+- **Presse-papiers** : lien d'invitation copié en local seulement (pas de presse-papiers universel),
+  expirant après 2 minutes.
+- **Correctif ancien** (F17) : avertissement si la version majeure d'iOS est antérieure à la version
+  courante connue.
+- **Notifications** : **aucune** pour l'instant. Les notifications « aveugles » de §5.8 passeraient par
+  APNs et dépendent de la même décision que UnifiedPush (DECISIONS, tâche 21) ; l'application relève
+  les messages seulement au premier plan.
+- Construction : `scripts/swift-test.sh` (Linux ou macOS : modèle et liaisons testés contre le vrai
+  cœur Rust) ; `scripts/ios-build.sh` (macOS + Xcode : xcframework, tests sur simulateur, application).
+  Les vues SwiftUI et le code propre à iOS ne sont compilés que par ce second script.
+
 ## Contrôles automatiques (CI)
 
 - Job `tor` (tâches 11 et 12) : déploiement Docker du relais en service onion, vérifié par
@@ -275,6 +310,10 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Job `android` (tâche 20) : bibliothèque Rust pour arm64-v8a (NDK), liaisons Kotlin, APK de release,
   tests Robolectric et lint ; dépendances Gradle vérifiées par empreinte
   (`android/gradle/verification-metadata.xml`).
+- Tâche 22 : paquet Swift iOS compilé et testé sur Linux contre le cœur Rust (job `bindings`, chaîne
+  Swift vérifiée par signature) ; job `ios` (macOS : xcframework, simulateur, application) lancé
+  manuellement seulement ; règles semgrep `.semgrep/ios.yml` (aucun journal, aucun réseau depuis Swift,
+  aucun identifiant d'appareil) et jeu `p/swift`.
 - Règles semgrep `.semgrep/android.yml` (tâche 20) : aucune journalisation (règle 5), aucune connexion
   réseau depuis Kotlin (Tor seulement, via le cœur), aucun identifiant d'appareil (règle F18), aucune
   préférence en clair (`SharedPreferences`, `DataStore`) ; plus le jeu `p/kotlin`.

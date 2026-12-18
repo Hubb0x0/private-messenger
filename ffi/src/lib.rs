@@ -446,7 +446,11 @@ impl PrivateMessenger {
 
     fn open_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
         let (p, d) = secrets(passphrase, device_secret)?;
-        Ok(Store::open(Path::new(dir), &p, &d)?)
+        // Coffre absent : `Vault`, comme documenté (pas `NotFound`, réservé aux contacts et messages).
+        Store::open(Path::new(dir), &p, &d).map_err(|e| match e {
+            pm_core::Error::NotFound => MessengerError::Vault,
+            e => e.into(),
+        })
     }
 }
 

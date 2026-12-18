@@ -1,0 +1,6 @@
+# Produits par scripts/ios-build.sh et scripts/swift-test.sh (jamais versionnés).
+/build/
+/.build/
+/Sources/PmFFI/pm_ffi.swift
+/Sources/pm_ffiFFI/include/pm_ffiFFI.h
+/*.xcodeproj

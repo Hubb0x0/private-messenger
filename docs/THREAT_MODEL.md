@@ -264,3 +264,18 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   « files non reliables » (§5.1). Décision demandée à l'utilisateur (règle 10) ; la même question se pose
   pour les notifications iOS (APNs, tâche 22).
 
+## Application iOS (tâche 22) — limites
+
+- **Captures d'écran** : iOS ne permet pas de les bloquer. Le cache couvre l'application pendant un
+  enregistrement d'écran et dans le sélecteur d'apps, mais une capture instantanée de l'écran affiché
+  reste possible (l'application n'en est même pas prévenue avant).
+- **Mémoire des chaînes** : Swift ne permet pas d'effacer de façon fiable une `String` ; la phrase de
+  passe est lue en `Data` et effacée, mais le texte saisi transite par le champ système.
+- **Secret d'appareil sur simulateur** : sans Secure Enclave, le secret est protégé par le trousseau
+  seulement (le simulateur n'est jamais une cible de diffusion).
+- **Pas de notifications** : rien n'est relevé quand l'application n'est pas au premier plan (iOS
+  suspend l'application). Les notifications « aveugles » par APNs donneraient à Apple les mêmes
+  métadonnées qu'un serveur UnifiedPush : question ouverte (DECISIONS, tâche 21).
+- **Non vérifié sur appareil** : les vues SwiftUI, la Secure Enclave, la caméra et le QR binaire
+  (ISO-8859-1) n'ont été ni compilés ni exécutés dans l'environnement de développement (Linux) ; le job
+  CI iOS (macOS) est manuel. À valider sur appareil avant toute diffusion.

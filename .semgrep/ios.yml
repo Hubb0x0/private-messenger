@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Tâche 22 : règles propres à l'app iOS (règles 5, 18 et transport §5.5). Tests : .semgrep/ios.swift.
+rules:
+  - id: no-logging-ios
+    message: >-
+      Aucun journal dans l'app iOS (règle 5) : print, NSLog, os_log et Logger sont interdits.
+    severity: ERROR
+    languages: [swift]
+    paths:
+      exclude:
+        - "**/Tests/**"
+    pattern-either:
+      - pattern: print(...)
+      - pattern: debugPrint(...)
+      - pattern: dump(...)
+      - pattern: NSLog(...)
+      - pattern: os_log(...)
+      - pattern: Logger(...)
+  - id: no-network-outside-tor-ios
+    message: >-
+      Aucune connexion réseau depuis Swift : tout le trafic passe par le cœur Rust et Tor (§5.5).
+    severity: ERROR
+    languages: [swift]
+    pattern-either:
+      - pattern: URLSession.shared
+      - pattern: URLSession(...)
+      - pattern: NWConnection(...)
+      - pattern: URLRequest(...)
+  - id: no-device-identifiers-ios
+    message: >-
+      Aucun identifiant d'appareil (règle F18) : identifierForVendor et l'IDFA sont interdits.
+    severity: ERROR
+    languages: [swift]
+    pattern-either:
+      - pattern: $X.identifierForVendor
+      - pattern: ASIdentifierManager.shared()

@@ -624,3 +624,32 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   appareil, qui ne transporte rien, sur un relais choisi par l'utilisateur. La même question décide
   des notifications iOS (APNs, tâche 22), où Apple serait le serveur de push.
 
+## 2026-12-18 — Tâche 22 : application iOS
+
+- **Structure** : paquet Swift (`ios/Package.swift`) qui sépare ce qui se teste partout (liaisons,
+  modèle `AppModel`, formats) des vues SwiftUI et du code propre à iOS (sous `#if os(iOS)`). Ainsi le
+  modèle est compilé et testé contre le vrai cœur Rust sur Linux (`scripts/swift-test.sh`), ce qui a
+  déjà trouvé un écart (ci-dessous). Le projet Xcode de l'application est généré par **XcodeGen**
+  depuis `ios/project.yml` (jamais versionné : un `.pbxproj` est illisible en revue).
+- **Outils (pas des dépendances de l'application, rien n'est livré)** :
+  | Outil | Version | Licence | Raison | Alternatives |
+  |---|---|---|---|---|
+  | Chaîne Swift officielle (Linux) | 6.4.4 | Apache-2.0 | tests du paquet sur Linux (CI) | macOS seul (coûteux) |
+  | XcodeGen | Homebrew (bouteille vérifiée par SHA-256) | MIT | projet Xcode lisible et reproductible | `.xcodeproj` versionné, Tuist |
+  | protobuf (protoc) | Homebrew | BSD-3-Clause | build de libsignal sur macOS | — |
+  Chaîne Swift : signature GPG vérifiée contre l'empreinte figée
+  `52BB7E3DE28A71BE22EC05FFEF80A866B47A981F` (`scripts/swift-install.sh`), pas seulement contre la clé
+  téléchargée. L'application elle-même n'a **aucune dépendance Swift** hors de la bibliothèque standard
+  et des frameworks Apple.
+- **Pont `CoreError`** : UniFFI génère `MessengerError` en `internal` ; `PmFFI` expose un type public
+  équivalent pour que `PMKit` décrive les erreurs (sans détail, comme sur Android).
+- **Correction du cœur** : ouvrir un coffre absent renvoyait `NotFound` (non documenté dans la liaison)
+  au lieu de `Vault`. Trouvé par un test Swift ; corrigé dans `ffi/src/lib.rs`, test Rust ajouté.
+- **Écran** : pas d'équivalent de `FLAG_SECURE` sur iOS. Cache opaque dès que la scène n'est plus
+  active et pendant `isCaptured` ; claviers tiers refusés (`shouldAllowExtensionPointIdentifier`).
+- **Horloge** du verrouillage automatique : `CLOCK_MONOTONIC` (avance pendant la veille, contrairement
+  à `systemUptime`, sinon un téléphone en veille ne compterait pas le délai).
+- **CI iOS manuelle** : le dépôt est privé, une minute macOS est facturée 10 fois une minute Linux et
+  le quota n'est pas consultable d'ici. Le job `ios` ne tourne que sur `workflow_dispatch` ; les tests
+  Swift sur Linux tournent à chaque push (job `bindings`).
+- **Notifications aveugles : non implémentées**, même question ouverte que UnifiedPush (tâche 21).

@@ -34,6 +34,17 @@ APK : `android/app/build/outputs/apk/release/app-release-unsigned.apk` (signatur
 reproductible : tâches 23–24). La bibliothèque native et les liaisons générées sont produites dans
 `android/app/build/rust/` et ne sont jamais versionnées.
 
+## Application iOS (tâche 22)
+
+```sh
+scripts/swift-install.sh /opt/swift   # Linux : chaîne Swift officielle, signature GPG vérifiée
+SWIFT=/opt/swift/usr/bin/swift scripts/swift-test.sh   # liaisons Swift + tests du paquet PMKit
+scripts/ios-build.sh                  # macOS + Xcode + XcodeGen : xcframework, tests sur simulateur,
+                                      # compilation de l'application (non signée)
+```
+
+Le xcframework (`ios/build/`), les liaisons générées et le projet Xcode ne sont jamais versionnés.
+
 ## Builds reproductibles
 Prévus en Phase 6 (tâche 23) : script `scripts/` de construction et de vérification d'empreinte.
 

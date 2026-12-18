@@ -620,7 +620,7 @@ feuilles (THREAT_MODEL).
 - [x] Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 - [x] Tâche 20 — App Android (Compose)
 - [x] Tâche 21 — Notifications Android (connexion persistante ; UnifiedPush en attente de décision)
-- [ ] Tâche 22 — App iOS + notifications aveugles
+- [x] Tâche 22 — App iOS (vues non compilées ici, CI macOS manuelle ; notifications aveugles en attente de décision)
 
 ## Tâche 19 — Bindings UniFFI (avec persistance de l'état)
 Statut : terminée
@@ -730,3 +730,24 @@ service non exporté, sans action déclenchable de l'extérieur (règle A4) ; au
 aucun journal ; phrase de passe effacée (Kotlin et Rust) ; aucun identifiant d'appareil. Compromis du
 mode connecté documenté (THREAT_MODEL) et désactivé par défaut.
 
+## Tâche 22 — App iOS (SwiftUI) + notifications aveugles
+Statut : terminée pour l'application (modèle testé ; vues non compilées ici) ; notifications aveugles
+en attente de la décision UnifiedPush/APNs (règle 10, voir DECISIONS tâche 21)
+Plan : paquet Swift `ios/` (PmFFI, PMKit, tests), modèle identique à Android, Secure Enclave, cache
+d'écran, clavier, exclusion de sauvegarde, scripts de build Linux et macOS, CI.
+Fichiers touchés : `ios/**`, `scripts/{swift-install,swift-test,ios-build}.sh`, `ffi/src/lib.rs`,
+`ffi/tests/bindings.rs`, `.semgrep/ios.{yml,swift}`, `.github/workflows/ci.yml`, docs.
+Risques sécurité : sauvegarde iCloud du coffre ; aperçu du sélecteur d'apps ; clavier tiers ;
+secret d'appareil exportable ; journal ou réseau depuis Swift ; erreurs bavardes.
+Tests : 9 tests Swift — phrase de passe vérifiée avant l'appel au cœur, invitation et conversation,
+clé changée qui bloque l'envoi jusqu'à acceptation, verrouillage qui ferme le coffre et masque tout,
+verrouillage automatique (arrière-plan et inactivité), réglages stockés dans le coffre, erreurs sans
+détail, vrai cœur Rust qui refuse un coffre absent sans détail, formats et avertissement de version ;
+test Rust du coffre absent → `Vault`.
+Résultat boucle : build ✅ (0 warning) tests ✅ (197 Rust + `pm-ffi`, 0 ignoré ; Swift 9/9 sur Linux)
+clippy ✅ fmt ✅ audit ✅ deny ✅ (aucune nouvelle dépendance Rust) semgrep ✅ (49 règles, 0 résultat ;
+règles iOS testées) fuzz n.a. (aucun parseur) revue ✅ démo ⚠️ (tests Swift sur Linux seulement :
+vues, Secure Enclave et caméra non compilées faute de macOS ; job CI `ios` manuel).
+Revue (checklist §7) : aucune crypto maison (CryptoKit/Security pour le secret d'appareil, ECIES du
+système) ; aucun réseau ni journal en Swift ; aucun identifiant d'appareil ; erreurs sans détail ;
+coffre exclu des sauvegardes ; limites documentées (THREAT_MODEL).
