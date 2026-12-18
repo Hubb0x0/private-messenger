@@ -653,7 +653,10 @@ Détail des écarts et corrections : `docs/AUDIT.md`. Décisions associées :
   le quota n'est pas consultable d'ici. Le job `ios` ne tourne que sur `workflow_dispatch` ; les tests
   Swift sur Linux tournent à chaque push (job `bindings`).
 - **Notifications aveugles : non implémentées**, même question ouverte que UnifiedPush (tâche 21).
-- **CI Android (correctif)** : le job `android` échouait à la vérification des dépendances Gradle,
-  car `setup-gradle` ajoute au classpath du build des artefacts de son cache (fournisseur propriétaire)
-  absents de `verification-metadata.xml`. Plutôt que d'élargir la liste de confiance, le job installe la
-  distribution officielle de Gradle vérifiée par empreinte SHA-256 figée, sans `setup-gradle`.
+- **CI Android (correctif)** : le job `android` échouait à la vérification des dépendances Gradle :
+  avec un cache vide, la CI résout deux POM parents du classpath des plugins
+  (`guava-parent:33.3.1-jre`, `kotlinx-coroutines-bom:1.8.0`) absents des empreintes générées
+  localement. Empreintes ajoutées après téléchargement depuis deux miroirs de Maven Central
+  (SHA-256 identiques, SHA-1 conformes au `.sha1` publié). Par ailleurs, le job n'utilise plus
+  `setup-gradle` (son cache repose sur un fournisseur propriétaire, inutile ici) mais la distribution
+  officielle de Gradle vérifiée par empreinte SHA-256 figée.
