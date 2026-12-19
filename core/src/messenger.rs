@@ -22,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pm_proto::{Command, CoverRate, PushTarget, QueueLifetime, RecvId, Response, SendId, WakeId};
+use zeroize::Zeroizing;
 
 use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
@@ -178,6 +179,10 @@ pub enum Event {
 /// Pièces jointes inachevées gardées par contact ; au-delà, la plus ancienne est abandonnée.
 pub const MAX_INCOMING_ATTACHMENTS: usize = 2;
 
+/// Messages repris après un changement de file et gardés par contact jusqu'au dépôt (autant que la
+/// sortie d'une file du facteur, `pm_courier::courier::MAX_PENDING_PER_QUEUE`).
+pub const MAX_UNSENT: usize = 512;
+
 /// Durée minimale réglable avant la destruction d'un contact inactif (jours).
 pub const MIN_INACTIVITY_DAYS: u32 = 14;
 /// Durée maximale réglable avant la destruction d'un contact inactif (jours).
@@ -295,6 +300,10 @@ struct Upkeep {
     renew_served: u64,
     /// Ancienne file de réception, encore relevée jusqu'à l'instant indiqué, puis détruite.
     retiring: Option<(RecvQueue, u64)>,
+    /// Messages déjà chiffrés (libsignal) repris au facteur après un changement de file du contact
+    /// (`Handshake::Move`) et pas encore déposés dans la nouvelle file : gardés dans le coffre jusqu'au
+    /// dépôt effectif, dans l'ordre (bug « messages en attente non rechiffrés », partie A, point 3).
+    unsent: Vec<Zeroizing<Vec<u8>>>,
 }
 
 impl Upkeep {
@@ -304,6 +313,7 @@ impl Upkeep {
             next_rotation: 0,
             renew_served: 0,
             retiring: None,
+            unsent: Vec::new(),
         }
     }
 
@@ -319,6 +329,10 @@ impl Upkeep {
                 w.u64(*until);
             }
         }
+        w.len(self.unsent.len())?;
+        for wire in &self.unsent {
+            w.bytes(wire)?;
+        }
         Ok(())
     }
 
@@ -331,6 +345,21 @@ impl Upkeep {
                 0 => None,
                 1 => Some((RecvQueue::read(r)?, r.u64()?)),
                 _ => return Err(Error::Corrupted),
+            },
+            unsent: {
+                let n = r.count()?;
+                if n > MAX_UNSENT {
+                    return Err(Error::Corrupted);
+                }
+                let mut unsent = Vec::new();
+                for _ in 0..n {
+                    let wire = r.bytes()?;
+                    if wire.is_empty() || wire.len() > crate::queue::MAX_BLOB_PAYLOAD {
+                        return Err(Error::Corrupted);
+                    }
+                    unsent.push(Zeroizing::new(wire.to_vec()));
+                }
+                unsent
             },
         })
     }
@@ -761,6 +790,7 @@ impl Messenger {
     /// A4) : destruction des anciennes files en fin de grâce, rotation automatique, signe de vie
     /// quotidien. Au mieux : une erreur arrête l'entretien jusqu'à l'appel suivant.
     pub fn maintain(&mut self, link: &mut dyn RelayLink, now: u64) {
+        self.flush_all_unsent(link);
         let ids: Vec<ContactId> = self
             .contacts
             .iter()
@@ -1278,6 +1308,8 @@ impl Messenger {
         contact: &ContactId,
         plain: &[u8],
     ) -> Result<()> {
+        // Les messages repris après un changement de file passent avant (ordre conservé au mieux).
+        self.flush_unsent(link, contact);
         let wire = self.client.encrypt(contact, plain)?;
         link.checkpoint(self)?;
         let send = self
@@ -1394,6 +1426,7 @@ impl Messenger {
             self.poll_retiring(link, &id, now, &mut events)?;
         }
         self.poll_groups(link, &mut events)?;
+        self.flush_all_unsent(link);
         // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
         events.extend(self.expire_inactive(link, now));
         events.extend(self.maintain_wake(link, now));
@@ -1763,29 +1796,69 @@ impl Messenger {
         r
     }
 
-    /// Rescelle pour la nouvelle file du contact les blobs pas encore déposés dans l'ancienne (repris au
-    /// lien), et les dépose. Au mieux : un blob illisible ou un échec réseau est abandonné.
+    /// Reprend au lien les blobs pas encore déposés dans l'ancienne file du contact, les ouvre et garde
+    /// les messages chiffrés (libsignal) dans l'état, enregistré aussitôt (point de reprise), avant de
+    /// tenter de les déposer dans la nouvelle file. Rien n'est perdu si le réseau est coupé ou si
+    /// l'application est arrêtée : [`Self::flush_unsent`] réessaie à chaque relève, entretien et envoi.
     fn reseal_pending(&mut self, link: &mut dyn RelayLink, id: &ContactId, old: &SendQueue) {
         let Ok(blobs) = link.take_pending(&old.send_id) else {
             return;
         };
-        for blob in blobs {
-            let Ok(wire) = open_blob(&old.key, &old.send_id, &blob) else {
-                continue;
-            };
-            let Some(new) = self.contacts.get(id).and_then(|c| c.send.as_ref()) else {
+        if blobs.is_empty() {
+            return;
+        }
+        if let Some(c) = self.contacts.get_mut(id) {
+            for blob in blobs {
+                // Un blob que l'ancienne clé n'ouvre pas n'était pas de nous : ignoré.
+                let Ok(wire) = open_blob(&old.key, &old.send_id, &blob) else {
+                    continue;
+                };
+                if c.upkeep.unsent.len() < MAX_UNSENT {
+                    c.upkeep.unsent.push(wire);
+                }
+            }
+        }
+        // Au mieux : un échec d'enregistrement laisse les messages en mémoire, déposés plus bas.
+        let _ = link.checkpoint(self);
+        self.flush_unsent(link, id);
+    }
+
+    /// Dépose dans la file actuelle du contact les messages repris après un changement de file, dans
+    /// l'ordre ; s'arrête au premier échec (réseau coupé, sortie pleine) sans rien perdre.
+    fn flush_unsent(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        loop {
+            let Some(c) = self.contacts.get(id) else {
                 return;
             };
-            let Ok(sealed) = seal_blob(&new.key, &new.send_id, &wire) else {
-                continue;
+            let (Some(wire), Some(send)) = (c.upkeep.unsent.first(), c.send.as_ref()) else {
+                return;
             };
-            let send = Command::Send {
-                send_id: new.send_id,
-                blob: sealed,
+            let Ok(blob) = seal_blob(&send.key, &send.send_id, wire) else {
+                return;
             };
-            if expect_ok(link.request(&new.relay, send, Some(new.auth.key()))).is_err() {
+            let command = Command::Send {
+                send_id: send.send_id,
+                blob,
+            };
+            if expect_ok(link.request(&send.relay, command, Some(send.auth.key()))).is_err() {
                 return;
             }
+            if let Some(c) = self.contacts.get_mut(id) {
+                c.upkeep.unsent.remove(0);
+            }
+        }
+    }
+
+    /// [`Self::flush_unsent`] pour tous les contacts qui ont des messages repris en attente.
+    fn flush_all_unsent(&mut self, link: &mut dyn RelayLink) {
+        let ids: Vec<ContactId> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| !c.upkeep.unsent.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.flush_unsent(link, &id);
         }
     }
 
@@ -2001,6 +2074,49 @@ pub(crate) fn expect_ok(r: Result<Response>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::message::{MessageId, VERSION};
+
+    fn upkeep_bytes(fill: impl FnOnce(&mut Writer)) -> zeroize::Zeroizing<Vec<u8>> {
+        let mut w = Writer::new();
+        for v in [1u64, 2, 3] {
+            w.u64(v);
+        }
+        w.u8(0);
+        fill(&mut w);
+        w.finish().unwrap()
+    }
+
+    /// RT-19 : les messages repris sont relus à l'identique, et leur lecture est bornée (nombre,
+    /// taille) : un coffre corrompu est refusé, jamais une allocation démesurée.
+    #[test]
+    fn unsent_messages_round_trip_and_their_reading_is_bounded() {
+        let mut u = Upkeep::new(1);
+        u.unsent = vec![Zeroizing::new(vec![1u8; 10]), Zeroizing::new(vec![2u8; 3])];
+        let mut w = Writer::new();
+        u.write(&mut w).unwrap();
+        let bytes = w.finish().unwrap();
+        let back = Upkeep::read(&mut Reader::new(&bytes).unwrap()).unwrap();
+        assert_eq!(back.unsent, u.unsent);
+
+        let too_many = upkeep_bytes(|w| {
+            w.len(MAX_UNSENT + 1).unwrap();
+            for _ in 0..=MAX_UNSENT {
+                w.bytes(&[1]).unwrap();
+            }
+        });
+        let empty = upkeep_bytes(|w| {
+            w.len(1).unwrap();
+            w.bytes(&[]).unwrap();
+        });
+        let oversized = upkeep_bytes(|w| {
+            w.len(1).unwrap();
+            w.bytes(&vec![0u8; crate::queue::MAX_BLOB_PAYLOAD + 1])
+                .unwrap();
+        });
+        for bad in [too_many, empty, oversized] {
+            let r = Upkeep::read(&mut Reader::new(&bad).unwrap());
+            assert!(matches!(r, Err(Error::Corrupted)));
+        }
+    }
 
     /// Lien qui enregistre toute commande : un message reçu ne doit en déclencher aucune.
     #[derive(Default)]

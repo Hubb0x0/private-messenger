@@ -35,6 +35,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
 | RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **ouvert** (atténuations chiffrées, présentées au propriétaire) | `outage_correlation::rt17_*` |
 | RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **ouvert** (correction proposée avec l'étude A2, `docs/studies/A2_COUT_DONNEES.md`) | test écrit avec la correction |
+| RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -377,6 +378,24 @@ heures.
 **Correction proposée** (étude A2, en attente de décision) : un seul échange par créneau de relève,
 accusé porté par la relève suivante, réponse de relève toujours de 16 Kio. Le test d'attaque sera écrit
 avec la correction (il doit échouer sur le facteur actuel).
+
+### RT-19 — Messages repris perdus après un changement de file (moyenne, corrigé)
+
+**Signalement du propriétaire.** « Les messages en attente ne sont pas toujours rechiffrés après un
+changement de file. »
+**Cause.** À l'annonce `Handshake::Move`, le cœur reprend au facteur (`TakePending`, qui les **retire** de
+sa sortie) les blobs scellés pour l'ancienne file, les rescelle et les dépose. Au premier échec de dépôt
+(réseau coupé, relais injoignable), la boucle s'arrêtait : le blob en cours et tous les suivants
+n'existaient plus nulle part. De plus, un échec du canal après un premier lot repris jetait ce lot.
+**Test** (`pending_blobs_survive_a_move_handled_while_offline`) : Alice a deux messages en attente, Bob
+change de file, Alice traite l'annonce pendant une coupure, l'état est enregistré puis rechargé, le réseau
+revient. Avant correction : Bob ne reçoit rien. Après : « un », « deux », dans l'ordre, une seule fois.
+**Correction.** Les messages repris sont gardés, chiffrés par libsignal, dans l'état du coffre
+(`unsent`, 512 au plus par contact, lecture bornée et fuzzée), enregistrés aussitôt (point de reprise),
+et retirés seulement après un dépôt réussi ; nouvel essai à chaque relève, entretien et envoi. Un lot
+déjà repris est rendu même si le canal échoue ensuite.
+**Limite.** Ces dépôts partent à l'instant du déverrouillage, hors créneau (la nouvelle file n'est pas
+encore dans la table du facteur) ; événement rare.
 
 ### RT-16 — Pushs simultanés non bornés (moyenne, corrigé)
 

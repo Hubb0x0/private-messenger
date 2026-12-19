@@ -1095,3 +1095,19 @@ Tests : `rt17_simultaneous_outages_group_a_devices_queues` (constat et effet des
 Résultat boucle : build ✅ tests ✅ clippy ✅ fmt ✅ (aucun code de production modifié : audit, deny,
 semgrep, fuzz n.a.) revue ✅ démo ✅ (tableau imprimé par le test).
 Revue §7 : test seulement ; aucune primitive, aucun secret, aucune connexion.
+
+## A3 — Messages en attente non rechiffrés après un changement de file (RT-19)
+Statut : terminée.
+Plan : test qui montre la perte (annonce traitée pendant une coupure, coffre rechargé), puis correction :
+messages repris gardés dans le coffre jusqu'au dépôt effectif.
+Fichiers : `core/src/messenger.rs` (`Upkeep::unsent`, `reseal_pending`, `flush_unsent`), `core/src/courier.rs`
+(`take_pending` rend un lot déjà repris), `core/tests/courier.rs`, docs (PROTOCOL §4.2, FEATURES, REDTEAM,
+AUDIT).
+Risques sécurité : nouveau champ lu depuis le coffre (→ borné : 512 messages, taille ≤ charge utile d'un
+blob, cible de fuzzing `snapshot`) ; contenu gardé = chiffré libsignal, dans le coffre chiffré, `Zeroizing`.
+Tests : `pending_blobs_survive_a_move_handled_while_offline` (échouait : Bob ne recevait rien).
+Résultat boucle : build ✅ tests ✅ clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz `snapshot` ✅ (24,3 M essais en 332 s,
+aucun plantage ; bornes du nouveau champ aussi vérifiées par `unsent_messages_round_trip_and_their_reading_is_bounded`)
+revue ✅ démo ✅ (test). Format du coffre : version 5.
+Revue §7 : aucune primitive ; entrée bornée ; aucun `unwrap` ; aucun log ; aucune nouvelle connexion ;
+limite documentée (dépôt hors créneau au déverrouillage, événement rare).

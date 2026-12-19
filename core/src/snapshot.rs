@@ -20,8 +20,8 @@ const MAGIC: &[u8; 4] = b"PMST";
 const DIGEST_LEN: usize = 32;
 const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
 /// Version du format d'instantané (2 : réveils groupés ; 3 : clés d'envoi des boîtes de groupe par
-/// époque, red team RT-12).
-pub(crate) const VERSION: u8 = 4;
+/// époque, red team RT-12 ; 4 : facteur ; 5 : messages repris après un changement de file, RT-19).
+pub(crate) const VERSION: u8 = 5;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 

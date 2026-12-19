@@ -179,10 +179,14 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
     fn take_pending(&mut self, send_id: &SendId) -> Result<Vec<Blob>> {
         let mut all = Vec::new();
         loop {
-            match self.call(&Request::TakePending { send_id: *send_id })? {
-                Reply::Blobs(b) if b.is_empty() => return Ok(all),
-                Reply::Blobs(b) => all.extend(b),
-                _ => return Err(Error::Network),
+            // Un lot déjà repris n'est plus dans le facteur : si le canal échoue ensuite, il est rendu
+            // quand même plutôt que perdu (le reste demeure dans la sortie du facteur).
+            match self.call(&Request::TakePending { send_id: *send_id }) {
+                Ok(Reply::Blobs(b)) if b.is_empty() => return Ok(all),
+                Ok(Reply::Blobs(b)) => all.extend(b),
+                _ if !all.is_empty() => return Ok(all),
+                Ok(_) => return Err(Error::Network),
+                Err(e) => return Err(e),
             }
         }
     }

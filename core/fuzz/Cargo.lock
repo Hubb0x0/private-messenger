@@ -1966,6 +1966,7 @@ dependencies = [
  "openmls_rust_crypto",
  "openmls_traits",
  "p256",
+ "pm-courier",
  "pm-proto",
  "rand 0.9.5",
  "rusqlite",
@@ -1987,6 +1988,15 @@ dependencies = [
  "pm-core",
  "pm-proto",
  "rand 0.9.5",
+]
+
+[[package]]
+name = "pm-courier"
+version = "0.0.1"
+dependencies = [
+ "pm-proto",
+ "rand 0.9.5",
+ "zeroize",
 ]
 
 [[package]]

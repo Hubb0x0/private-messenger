@@ -16,10 +16,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pm_core::courier::{Channel, ChannelClosed, ChannelLink, Mode, RETIRE_GRACE_SECS};
+use pm_core::keys::KdfParams;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress};
-use pm_core::secrets::Identity;
+use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::ContactId;
+use pm_core::store::Store;
 use pm_courier::courier::{Network, Prepared, Unreachable};
 use pm_courier::{Courier, Table};
 use pm_proto::secrets::AuthKey;
@@ -36,6 +38,8 @@ struct Net {
     relay: Shared,
     tickets: HashMap<u64, (Command, SessionNonce)>,
     next: u64,
+    /// Réseau coupé (tunnel, mode avion) : le relais est injoignable.
+    down: bool,
 }
 
 impl Network for Net {
@@ -45,6 +49,9 @@ impl Network for Net {
         c: Command,
         k: Option<&AuthKey>,
     ) -> Result<Response, Unreachable> {
+        if self.down {
+            return Err(Unreachable);
+        }
         let mut st = self.relay.borrow_mut();
         let nonce = st.session_nonce();
         let mut s = match k {
@@ -57,6 +64,9 @@ impl Network for Net {
         Ok(st.handle(&s, &nonce, HOUR))
     }
     fn prepare(&mut self, _: &RelayAddress, c: &Command) -> Result<Prepared, Unreachable> {
+        if self.down {
+            return Err(Unreachable);
+        }
         let mut st = self.relay.borrow_mut();
         let nonce = st.session_nonce();
         self.next += 1;
@@ -98,6 +108,9 @@ struct Phone {
     m: Messenger,
     link: ChannelLink<Pipe>,
     pipe: Pipe,
+    /// Coffre du téléphone (enregistrement et réouverture de l'état).
+    store: Store,
+    _vault: tempfile::TempDir,
 }
 
 impl Phone {
@@ -108,13 +121,24 @@ impl Phone {
                 relay: relay.clone(),
                 tickets: HashMap::new(),
                 next: 0,
+                down: false,
             })),
             clock: Rc::new(RefCell::new(0)),
         };
+        let vault = tempfile::tempdir().unwrap();
+        let store = Store::create(
+            vault.path(),
+            &Passphrase::new(b"une phrase de passe tres longue et unique").unwrap(),
+            &DeviceSecret::from_bytes(&mut [7u8; 32]),
+            KdfParams::new(256, 1, 1).unwrap(),
+        )
+        .unwrap();
         Self {
-            m: Messenger::new(&Identity::generate().unwrap()).unwrap(),
+            m: Messenger::new(&store.identity().unwrap()).unwrap(),
             link: ChannelLink::new(pipe.clone()),
             pipe,
+            store,
+            _vault: vault,
         }
     }
 
@@ -295,6 +319,44 @@ fn pending_blobs_follow_a_moved_queue() {
     assert_eq!(texts(&alice.poll(later)), vec!["reçu".to_owned()]);
 }
 
+/// Bug signalé (partie A, point 3) : « les messages en attente ne sont pas toujours rechiffrés après un
+/// changement de file ». Alice traite l'annonce de Bob pendant une coupure réseau : les messages repris
+/// au facteur ne peuvent pas partir tout de suite. Ils ne doivent pas être perdus : gardés (scellés dans
+/// le coffre), ils partent dès que le réseau revient, une seule fois chacun, dans l'ordre.
+#[test]
+fn pending_blobs_survive_a_move_handled_while_offline() {
+    let st = shared();
+    let (mut alice, b, mut bob, _a) = pair(&st, Mode::Discreet);
+    assert_eq!(bob.m.renew_all_queues(&mut bob.link, T0).unwrap(), 1);
+    bob.sync(Mode::Discreet);
+    carry(&bob, &alice);
+    alice.send(&b, "un");
+    alice.send(&b, "deux");
+    assert_eq!(alice.pending(), 2);
+    let later = T0 + RETIRE_GRACE_SECS + 1;
+    bob.unlock(later); // l'ancienne file de Bob est détruite
+    // Coupure chez Alice au moment où elle déverrouille et traite l'annonce.
+    alice.pipe.net.borrow_mut().down = true;
+    alice.poll(later);
+    // Le vrai coffre est enregistré puis rouvert (l'application a pu être tuée entre-temps).
+    alice.m.save(&alice.store).unwrap();
+    alice.m = Messenger::load(&alice.store).unwrap();
+    // Le réseau revient : déverrouillage suivant, table à jour, créneaux.
+    alice.pipe.net.borrow_mut().down = false;
+    alice.unlock(later + 60);
+    alice.sync(Mode::Discreet);
+    carry(&alice, &bob);
+    assert_eq!(
+        texts(&bob.poll(later + 60)),
+        vec!["un".to_owned(), "deux".to_owned()],
+        "les messages repris pendant la coupure sont perdus"
+    );
+    // Rien n'est envoyé deux fois.
+    alice.unlock(later + 120);
+    carry(&alice, &bob);
+    assert_eq!(texts(&bob.poll(later + 120)), Vec::<String>::new());
+}
+
 /// Ajout 3 : après « renouveler toutes mes files » des deux côtés et le délai de grâce, la table saisie
 /// avant ne sert plus à rien : relève et dépôt avec les anciennes graines sont refusés par le relais.
 #[test]
@@ -318,6 +380,7 @@ fn after_renewal_a_seized_courier_table_is_useless() {
         relay: st.clone(),
         tickets: HashMap::new(),
         next: 0,
+        down: false,
     };
     for e in &seized.recv {
         let r = net.request(

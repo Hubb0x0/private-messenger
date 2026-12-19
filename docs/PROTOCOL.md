@@ -252,7 +252,12 @@ t'écris ». À réception (conversation établie uniquement, **au plus une fois
 `file déplacée` ; au-delà, la demande est ignorée. Les anciennes files sont encore relevées pendant 3 jours
 (`RETIRE_GRACE_SECS`, messages en vol), puis détruites (`DEL`). Les blobs encore en attente dans le facteur
 de l'expéditeur, scellés pour l'ancienne file, sont repris (`TakePending`), ouverts avec l'ancienne clé de
-file et rescellés pour la nouvelle (au mieux). Rotation automatique : même opération pour un contact, à
+file ; les messages chiffrés (libsignal) obtenus sont **gardés dans le coffre** (`unsent`, 512 au plus par
+contact), l'état est enregistré, puis ils sont rescellés pour la nouvelle file et déposés dans l'ordre ;
+un échec (réseau coupé, sortie pleine) les laisse dans le coffre, et chaque relève, entretien ou envoi
+réessaie, avant tout nouveau message du même contact. Limite : ces dépôts partent à l'instant du
+déverrouillage (dépôt direct par le facteur, la nouvelle file n'étant pas encore dans sa table), hors
+du rythme des créneaux ; événement rare (changement de file avec messages en attente). Rotation automatique : même opération pour un contact, à
 intervalle exponentiel de moyenne 30 jours (réglable 7 à 365 jours ou désactivée), tirée localement.
 L'entretien (rotation, destruction après la grâce, signe de vie quotidien `Noise` par contact établi)
 n'est fait que par `Messenger::maintain`, appelé par l'application au déverrouillage : **jamais** par une

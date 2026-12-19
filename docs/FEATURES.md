@@ -208,6 +208,10 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   PROTOCOL §4.2) ; `Event::QueueRestored { contact }` si l'annonce est déposée (l'application affiche
   que les messages envoyés pendant la panne sont perdus), sinon la file neuve est détruite et
   `QueueLost` est émis. Possible seulement si la file du contact a survécu (relais différents par sens).
+- Messages en attente après un changement de file du contact (`Handshake::Move`) : repris au facteur,
+  gardés dans le coffre jusqu'au dépôt effectif dans la nouvelle file, dans l'ordre ; rien n'est perdu
+  si le réseau est coupé ou l'application arrêtée (nouvel essai à chaque relève, entretien ou envoi ;
+  test `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline`).
 - `Messenger::set_queue_lifetime(QueueLifetime::{Relay, Week, Month})` / `queue_lifetime()` : classe
   d'inactivité des nouvelles files (expiration de l'identité sur les relais).
 
