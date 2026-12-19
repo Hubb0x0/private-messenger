@@ -25,6 +25,10 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-06 | Épuisement des quotas globaux du relais (blobs, files) à coût faible | haute | **ouvert : décision demandée** | `relay_attacks::rt06_*` |
 | RT-07 | `cargo deny` autorisait toute l'organisation `signalapp` comme source git | basse | corrigé | `deny.toml` (contre-test manuel) |
 | RT-08 | Android : tapjacking (superposition) et invitation laissée dans le presse-papiers | moyenne | corrigé | `AppTest.touches_through_an_overlay_are_ignored`, `AppTest.a_copied_invitation_is_wiped_from_the_clipboard` |
+| RT-09 | Fausse alerte « clé changée » injectée par un message PreKey forgé (bundle déjà consommé) | moyenne | corrigé | `session_attacks::rt09_*`, `hostile_relay::replayed_invitation_with_another_key_is_dropped_without_false_alert` |
+| RT-10 | Groupe : commit refusé par une boîte pleine abandonné → membre exclu pour toujours | moyenne | corrigé | `group_attacks::rt10_*` |
+| RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
+| RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **ouvert** (changement de protocole) | analyse du code (voir section) |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -123,3 +127,60 @@ presse-papiers, lisible par le clavier ou l'application au premier plan.
 **Correction.** `MainActivity.dispatchTouchEvent` ignore tout toucher marqué `FLAG_WINDOW_IS_OBSCURED`
 ou `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` ; le presse-papiers est vidé 60 s après la copie si son contenu
 est toujours l'invitation.
+
+### RT-09 — Fausse alerte « clé changée » (moyenne, corrigé)
+
+**Scénario.** L'opérateur du relais qui a intercepté le lien d'invitation (déjà utilisé par Bob)
+fabrique, avec le bundle public de l'invitation, un message `PreKey` portant sa propre identité, et le
+dépose dans la file de Bob (il connaît la clé de file de l'invitation). libsignal contrôle la confiance de
+l'identité **avant** tout calcul : Bob recevait l'alerte `IdentityChanged`, l'envoi vers Alice était
+bloqué (règle C9) et l'application l'invitait à « accepter » une identité qui n'est pas celle d'Alice
+(numéro de sécurité faussé s'il acceptait). Aucune session ne pouvait pourtant s'ouvrir : les pré-clés
+visées étaient effacées.
+**Résultat avant correction.** Alerte levée, envoi bloqué, sans aucune preuve cryptographique.
+**Correction.** Une identité proposée n'est retenue que si le message vise une pré-clé signée et une
+pré-clé Kyber encore détenues (seul cas où une vraie nouvelle session est possible) ; sinon le message
+est rejeté comme indéchiffrable. La règle C9 reste entière sur un vrai changement (test de contrôle
+`rt09_a_genuine_identity_change_on_a_live_bundle_is_still_reported`, tests de `verify.rs`). L'ancien
+test du relais hostile qui attendait l'alerte a été corrigé (justification dans DECISIONS, règle 6).
+
+### RT-10 — Commit de groupe perdu sur une boîte pleine (moyenne, corrigé)
+
+**Scénario.** La boîte de groupe d'un membre est pleine (afflux d'un ancien membre, voir RT-12, ou longue
+absence). L'administrateur retire un membre : le dépôt du commit reçoit `Quota`, que `fan_out`
+traitait comme une boîte supprimée et **abandonnait**. Le membre restait à l'ancienne époque, sans
+moyen de rattraper : exclu de fait, sans le savoir.
+**Correction.** `Quota` est un état temporaire : le dépôt est gardé dans la file d'attente du groupe
+(bornée) et renvoyé à chaque relève, comme un dépôt hors ligne. Seul un refus définitif (boîte supprimée)
+abandonne le dépôt.
+
+### RT-11 — Réutilisation d'une clé de message après un plantage (moyenne, corrigé)
+
+**Scénario.** L'état (ratchet avancé) n'était enregistré qu'à la fin de chaque opération. Arrêt brutal
+(batterie, système qui tue l'application, plantage) entre le dépôt accepté par le relais et
+l'enregistrement : au redémarrage, l'ancien état est rechargé et le message suivant est chiffré avec la
+**même clé de message et le même IV** que le message déjà parti. Le relais (ou un observateur qui
+enregistre tout) détient deux chiffrés sous la même clé ; le destinataire rejette le second comme un
+doublon (message perdu).
+**Résultat avant correction.** Bob ne reçoit que le premier des deux messages.
+**Correction.** Nouveau point de sauvegarde `RelayLink::checkpoint`, appelé après chaque avancée de clé
+et avant que le chiffré ne quitte l'appareil (1-à-1, messages et commits de groupe) ; la liaison
+l'implémente en enregistrant l'état dans le coffre. Effet de bord accepté : un envoi interrompu par un
+plantage n'apparaît pas dans l'historique local de l'expéditeur (il est bien reçu par le destinataire).
+Côté réception, un plantage entre l'acquittement et l'enregistrement peut faire perdre un message reçu
+(disponibilité seulement, aucune réutilisation de clé) : laissé en l'état et documenté.
+
+### RT-12 — Membre retiré qui écrit encore dans les boîtes (moyenne, ouvert)
+
+**Constat (relecteur indépendant, confirmé par lecture du code).** La boîte de groupe de chaque membre est
+une file dont la clé d'envoi (graine) et la clé de file sont publiées dans sa feuille MLS
+(`create_inbox`, `MemberCard`). Un membre retiré les connaît toujours : il ne peut plus **lire** ni
+**forger** de message accepté (nouvelle époque MLS), mais il peut déposer des blobs dans les boîtes des
+autres : remplir une boîte (dépôts signés sans preuve de travail, voir RT-06 ; atténué par RT-10, plus de
+perte de commit), remplir le tampon des messages « en avance » (32 messages d'époque future non
+authentifiables) ou évincer des réassemblages en cours (8 au plus). Effet : déni de service ciblé sur le
+groupe, aucune atteinte à la confidentialité ni à l'authenticité.
+**Pourquoi ouvert.** La correction propre est la rotation des boîtes après chaque retrait (chaque membre
+crée une nouvelle boîte et publie sa nouvelle carte dans la nouvelle époque, par une mise à jour de
+feuille MLS) : c'est un changement de protocole de groupe, à décider avec le propriétaire. Pas de test
+d'exploitation : l'API publique n'expose pas les cartes des membres.

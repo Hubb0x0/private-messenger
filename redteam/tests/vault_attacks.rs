@@ -128,3 +128,43 @@ fn rt03_expired_messages_are_purged_even_when_relays_are_unreachable() {
         "message échu resté dans le coffre"
     );
 }
+
+/// RT-11 — Arrêt brutal juste après un envoi. L'état (ratchet avancé) n'était enregistré qu'après
+/// l'opération : un plantage entre le dépôt accepté par le relais et l'enregistrement faisait repartir
+/// de l'ancien état au redémarrage, et le message suivant réutilisait **la même clé de message** pour un
+/// autre contenu (deux chiffrés sous la même clé et le même IV, observables par le relais) ; le
+/// destinataire le rejetait comme un doublon et le perdait.
+#[test]
+fn rt11_a_crash_after_sending_never_reuses_a_message_key() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, _) = connect(&a, &b);
+
+    relay.crash_after_next_send();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = a.send_text(bob.clone(), "premier".into(), None);
+    }));
+    assert!(crashed.is_err(), "arrêt brutal simulé");
+    drop(a);
+
+    let a = reopen(da.path(), &relay);
+    a.send_text(bob, "second".into(), None).unwrap();
+    let texts: Vec<String> = b
+        .poll()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            MessengerEvent::Message {
+                message:
+                    pm_ffi::MessageView {
+                        content: pm_ffi::Content::Text { text },
+                        ..
+                    },
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["premier", "second"]);
+}

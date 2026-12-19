@@ -704,22 +704,41 @@ fn create_inbox(
 }
 
 /// Dépose un bloc dans la boîte d'un membre.
-fn deposit(link: &mut dyn RelayLink, card: &MemberCard, frame: &[u8]) -> Result<()> {
+/// Issue d'un dépôt dans la boîte d'un membre.
+enum Deposit {
+    /// Accepté par le relais.
+    Done,
+    /// Refusé définitivement (boîte supprimée : membre parti) : abandonné.
+    Gone,
+    /// À refaire plus tard : relais injoignable, ou boîte pleine. Une boîte pleine ne doit pas faire
+    /// perdre un commit : le membre resterait à l'ancienne époque pour toujours (red team RT-10).
+    Later { offline: bool },
+}
+
+fn deposit(link: &mut dyn RelayLink, card: &MemberCard, frame: &[u8]) -> Result<Deposit> {
     let blob = seal_blob(&card.queue_key, &card.send_id, frame)?;
     let mut seed = *card.sender_seed;
     let key = AuthKey::from_seed(&mut seed);
-    expect_ok(link.request(
-        &card.relay,
-        Command::Send {
-            send_id: card.send_id,
-            blob,
+    Ok(
+        match link.request(
+            &card.relay,
+            Command::Send {
+                send_id: card.send_id,
+                blob,
+            },
+            Some(&key),
+        ) {
+            Ok(Response::Ok) => Deposit::Done,
+            Ok(Response::Err(pm_proto::ErrorCode::Quota)) => Deposit::Later { offline: false },
+            Err(Error::Network) => Deposit::Later { offline: true },
+            Ok(_) | Err(_) => Deposit::Gone,
         },
-        Some(&key),
-    ))
+    )
 }
 
 /// Envoie un message MLS à des membres. Un dépôt refusé (boîte supprimée : membre parti) est ignoré ;
-/// un dépôt impossible faute de réseau est mis en attente et [`Error::Network`] est renvoyé.
+/// un dépôt sur une boîte pleine est mis en attente ; un dépôt impossible faute de réseau est mis en
+/// attente et [`Error::Network`] est renvoyé.
 fn fan_out(
     link: &mut dyn RelayLink,
     outbox: &mut Vec<Outgoing>,
@@ -730,9 +749,8 @@ fn fan_out(
     let mut offline = false;
     for card in cards {
         for frame in &frames {
-            // Dépôt refusé (file pleine ou supprimée) : ignoré ; réseau injoignable : remis à plus tard.
-            if let Err(Error::Network) = deposit(link, card, frame) {
-                offline = true;
+            if let Ok(Deposit::Later { offline: now }) = deposit(link, card, frame) {
+                offline |= now;
                 if outbox.len() >= MAX_OUTBOX {
                     outbox.remove(0);
                 }
@@ -951,6 +969,9 @@ impl Messenger {
             .tls_serialize_detached()
             .map_err(|_| Error::Crypto)?;
         let commit = commit.tls_serialize_detached().map_err(|_| Error::Crypto)?;
+        // Nouvelle époque rendue durable avant tout dépôt (red team RT-11).
+        link.checkpoint(self)?;
+        let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
         // L'invitation d'abord : le nouveau membre la reçoit avant tout message de la nouvelle époque.
         let a = fan_out(link, &mut state.outbox, &[newcomer], &welcome);
         let b = fan_out(link, &mut state.outbox, &existing, &commit);
@@ -988,6 +1009,8 @@ impl Messenger {
             .merge_pending_commit(&groups.provider)
             .map_err(|_| Error::Crypto)?;
         let commit = commit.tls_serialize_detached().map_err(|_| Error::Crypto)?;
+        link.checkpoint(self)?;
+        let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
         fan_out(link, &mut state.outbox, &recipients, &commit)
     }
 
@@ -1011,6 +1034,8 @@ impl Messenger {
             .create_message(&groups.provider, &state.signer, &plain)
             .map_err(|_| Error::Crypto)?;
         let bytes = out.tls_serialize_detached().map_err(|_| Error::Crypto)?;
+        link.checkpoint(self)?;
+        let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
         fan_out(link, &mut state.outbox, &recipients, &bytes)
     }
 
@@ -1073,7 +1098,9 @@ impl Messenger {
         for state in self.groups.groups.values_mut() {
             let pending = std::mem::take(&mut state.outbox);
             for item in pending {
-                if let Err(Error::Network) = deposit(link, &item.card, &item.frame) {
+                if let Ok(Deposit::Later { .. }) | Err(Error::Network) =
+                    deposit(link, &item.card, &item.frame)
+                {
                     state.outbox.push(item);
                 }
             }

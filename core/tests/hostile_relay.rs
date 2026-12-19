@@ -335,10 +335,13 @@ fn forged_and_replayed_traffic_triggers_nothing() {
     );
 }
 
-/// Cas 3 : Le relais a intercepté le lien d'invitation et substitue la clé de Mallory à celle de Bob :
-/// alerte, envoi bloqué (rien ne part) jusqu'à validation explicite.
+/// Cas 3 : Le relais a intercepté le lien d'invitation (déjà utilisé par Bob) et livre à Alice un
+/// message de Mallory avec la clé d'identité de Mallory. Ce message vise des pré-clés déjà effacées : il
+/// ne peut pas ouvrir de session et ne prouve rien. Il est écarté sans fausse alerte de changement de
+/// clé et sans bloquer la conversation (red team RT-09 ; la règle C9 sur un vrai changement est
+/// couverte par `verify.rs`).
 #[test]
-fn replaced_contact_key_blocks_sending_until_explicit_approval() {
+fn replayed_invitation_with_another_key_is_dropped_without_false_alert() {
     let mut s = scene();
     converse(&mut s);
 
@@ -359,37 +362,37 @@ fn replaced_contact_key_blocks_sending_until_explicit_approval() {
     s.net.inject(&forged.0, forged.1);
 
     let events = s.alice.poll(&mut s.net, NOW).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::IdentityChanged { .. })),
+        "{events:?}"
+    );
+    assert!(!s.alice.client_mut().identity_changed(&s.b).unwrap());
+    assert!(
+        s.alice
+            .client_mut()
+            .pending_identity_change(&s.b)
+            .unwrap()
+            .is_none()
+    );
+
+    // La conversation continue dans les deux sens.
+    let m = text("toujours toi ?");
+    let sends = s.net.sends();
+    s.alice.send(&mut s.net, &s.b, &m).unwrap();
+    assert_eq!(s.net.sends(), sends + 1);
     assert_eq!(
-        events,
-        vec![Event::IdentityChanged {
-            contact: s.b.clone()
+        s.bob.poll(&mut s.net, NOW).unwrap(),
+        vec![Event::Message {
+            contact: s.a.clone(),
+            message: m
         }]
     );
-    assert!(s.alice.client_mut().identity_changed(&s.b).unwrap());
-
-    // Envoi bloqué : erreur, et aucune commande SEND n'atteint le relais.
-    let sends = s.net.sends();
-    for _ in 0..3 {
-        assert!(matches!(
-            s.alice.send(&mut s.net, &s.b, &text("ne doit pas partir")),
-            Err(Error::IdentityChanged)
-        ));
-    }
-    // Le bruit de trafic n'est pas envoyé non plus à ce contact (seul contact d'Alice : rien ne part).
-    assert!(!s.alice.send_noise(&mut s.net).unwrap());
-    assert_eq!(s.net.sends(), sends);
-
-    // Bob, lui, n'est pas affecté et peut toujours écrire ; Alice reçoit (réception non bloquée).
     s.bob
         .send(&mut s.net, &s.a, &text("c'est bien moi"))
         .unwrap();
     assert_eq!(s.alice.poll(&mut s.net, NOW).unwrap().len(), 1);
-    assert_eq!(s.net.sends(), sends + 1);
-
-    // Si l'utilisateur valide malgré tout, la clé de Mallory ne suffit pas : les pré-clés de
-    // l'invitation ont été effacées, sa session ne peut pas s'établir.
-    s.alice.client_mut().accept_identity_change(&s.b).unwrap();
-    assert!(s.alice.send(&mut s.net, &s.b, &text("x")).is_err());
 }
 
 /// Cas 4 : Le relais a tout enregistré ; il vole ensuite l'état **courant** complet de l'appareil de Bob

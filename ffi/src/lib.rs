@@ -489,6 +489,34 @@ impl PrivateMessenger {
     }
 }
 
+/// Lien qui enregistre l'état dans le coffre avant chaque envoi chiffré : un arrêt brutal après le
+/// dépôt ne peut pas faire réutiliser une clé de message au redémarrage (red team RT-11).
+struct Durable<'a> {
+    link: &'a mut (dyn RelayLink + Send),
+    store: &'a Store,
+}
+
+impl<'a> Durable<'a> {
+    fn new(link: &'a mut (dyn RelayLink + Send), store: &'a Store) -> Self {
+        Self { link, store }
+    }
+}
+
+impl RelayLink for Durable<'_> {
+    fn request(
+        &mut self,
+        relay: &RelayAddress,
+        command: pm_proto::Command,
+        key: Option<&pm_proto::AuthKey>,
+    ) -> pm_core::Result<pm_proto::Response> {
+        self.link.request(relay, command, key)
+    }
+
+    fn checkpoint(&mut self, state: &Messenger) -> pm_core::Result<()> {
+        state.save(self.store)
+    }
+}
+
 impl Inner {
     /// Traduit les événements d'une relève, tient l'historique à jour et purge les messages expirés.
     fn record_all(&mut self, events: Vec<Event>, at: u64) -> Result<Vec<MessengerEvent>> {
@@ -504,7 +532,11 @@ impl Inner {
 
     /// Envoie un message à un contact et l'ajoute à l'historique.
     fn send_and_record(&mut self, contact: &ContactId, message: &AppMessage) -> Result<()> {
-        self.messenger.send(self.link.as_mut(), contact, message)?;
+        self.messenger.send(
+            &mut Durable::new(self.link.as_mut(), &self.store),
+            contact,
+            message,
+        )?;
         let at = now();
         self.store.save_message(&StoredMessage {
             contact: contact.clone(),
@@ -693,9 +725,11 @@ impl PrivateMessenger {
     pub fn invite(&self, relay_address: String) -> Result<String> {
         let relay = relay(&relay_address)?;
         self.run(|i| {
-            let inv = i
-                .messenger
-                .create_invitation(i.link.as_mut(), &relay, now())?;
+            let inv = i.messenger.create_invitation(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &relay,
+                now(),
+            )?;
             Ok(inv.to_link())
         })
     }
@@ -710,7 +744,7 @@ impl PrivateMessenger {
         let relay = relay(&my_relay)?;
         self.run(|i| {
             let c = i.messenger.accept_invitation(
-                i.link.as_mut(),
+                &mut Durable::new(i.link.as_mut(), &i.store),
                 &invitation,
                 &relay,
                 &name,
@@ -724,7 +758,9 @@ impl PrivateMessenger {
     pub fn poll(&self) -> Result<Vec<MessengerEvent>> {
         self.run(|i| {
             let at = now();
-            let events = i.messenger.poll(i.link.as_mut(), at)?;
+            let events = i
+                .messenger
+                .poll(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
             i.record_all(events, at)
         })
     }
@@ -734,7 +770,9 @@ impl PrivateMessenger {
     pub fn handle_wake(&self) -> Result<Vec<MessengerEvent>> {
         self.run(|i| {
             let at = now();
-            let events = i.messenger.handle_wake(i.link.as_mut(), at)?;
+            let events = i
+                .messenger
+                .handle_wake(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
             i.record_all(events, at)
         })
     }
@@ -763,7 +801,14 @@ impl PrivateMessenger {
         };
         self.run(|i| {
             i.messenger
-                .enable_wake(i.link.as_mut(), &wake, target, cover, &[default], now())
+                .enable_wake(
+                    &mut Durable::new(i.link.as_mut(), &i.store),
+                    &wake,
+                    target,
+                    cover,
+                    &[default],
+                    now(),
+                )
                 .map_err(|e| match e {
                     pm_core::Error::InvalidParams => MessengerError::InvalidInput,
                     e => e.into(),
@@ -774,7 +819,8 @@ impl PrivateMessenger {
     /// Désactive les réveils groupés (inscription supprimée, contacts prévenus).
     pub fn disable_wake(&self) -> Result<()> {
         self.run(|i| {
-            i.messenger.disable_wake(i.link.as_mut());
+            i.messenger
+                .disable_wake(&mut Durable::new(i.link.as_mut(), &i.store));
             Ok(())
         })
     }
@@ -817,7 +863,8 @@ impl PrivateMessenger {
                 },
                 None,
             )?;
-            i.messenger.send(i.link.as_mut(), &c, &m)?;
+            i.messenger
+                .send(&mut Durable::new(i.link.as_mut(), &i.store), &c, &m)?;
             i.store.edit_message(&c, &t, true, &text)?;
             Ok(())
         })
@@ -829,7 +876,8 @@ impl PrivateMessenger {
         let t = message_id(&target)?;
         self.run(|i| {
             let m = i.messenger.compose(&c, Body::Delete { target: t }, None)?;
-            i.messenger.send(i.link.as_mut(), &c, &m)?;
+            i.messenger
+                .send(&mut Durable::new(i.link.as_mut(), &i.store), &c, &m)?;
             i.store.delete_message(&c, &t, true)?;
             Ok(())
         })
@@ -853,14 +901,21 @@ impl PrivateMessenger {
                 data: &data,
                 reply_to: None,
             };
-            let id = i.messenger.send_attachment(i.link.as_mut(), &c, &out)?;
+            let id = i.messenger.send_attachment(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &c,
+                &out,
+            )?;
             Ok(hex(id.as_bytes()))
         })
     }
 
     /// Envoie un message factice (bruit de trafic) à un contact choisi au hasard. Faux si aucun contact.
     pub fn send_noise(&self) -> Result<bool> {
-        self.run(|i| Ok(i.messenger.send_noise(i.link.as_mut())?))
+        self.run(|i| {
+            Ok(i.messenger
+                .send_noise(&mut Durable::new(i.link.as_mut(), &i.store))?)
+        })
     }
 
     /// Contacts.
@@ -911,7 +966,9 @@ impl PrivateMessenger {
         self.run(|i| {
             // L'historique est détruit même si le relais est injoignable (la destruction de la file
             // échoue alors, mais le contact est déjà oublié localement) : red team RT-03.
-            let deleted = i.messenger.delete_contact(i.link.as_mut(), &c);
+            let deleted = i
+                .messenger
+                .delete_contact(&mut Durable::new(i.link.as_mut(), &i.store), &c);
             i.store.delete_conversation(&c)?;
             deleted.map_err(Into::into)
         })
@@ -956,7 +1013,11 @@ impl PrivateMessenger {
     pub fn set_ephemeral(&self, contact: String, seconds: u32) -> Result<()> {
         let c = contact_id(&contact)?;
         self.run(|i| {
-            let m = i.messenger.set_ephemeral(i.link.as_mut(), &c, seconds)?;
+            let m = i.messenger.set_ephemeral(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &c,
+                seconds,
+            )?;
             let at = now();
             i.store.save_message(&StoredMessage {
                 contact: c.clone(),
@@ -1009,8 +1070,12 @@ impl PrivateMessenger {
         let c = contact_id(&contact)?;
         let r = relay(&relay_address)?;
         self.run(|i| {
-            Ok(i.messenger
-                .share_key_package(i.link.as_mut(), &c, &r, &display_name)?)
+            Ok(i.messenger.share_key_package(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &c,
+                &r,
+                &display_name,
+            )?)
         })
     }
 
@@ -1018,9 +1083,11 @@ impl PrivateMessenger {
     pub fn create_group(&self, relay_address: String, display_name: String) -> Result<String> {
         let r = relay(&relay_address)?;
         self.run(|i| {
-            let g = i
-                .messenger
-                .create_group(i.link.as_mut(), &r, &display_name)?;
+            let g = i.messenger.create_group(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &r,
+                &display_name,
+            )?;
             Ok(hex(g.as_bytes()))
         })
     }
@@ -1029,13 +1096,22 @@ impl PrivateMessenger {
     pub fn add_member(&self, group: String, contact: String) -> Result<()> {
         let g = group_id(&group)?;
         let c = contact_id(&contact)?;
-        self.run(|i| Ok(i.messenger.add_member(i.link.as_mut(), &g, &c)?))
+        self.run(|i| {
+            Ok(i.messenger
+                .add_member(&mut Durable::new(i.link.as_mut(), &i.store), &g, &c)?)
+        })
     }
 
     /// Retire un membre (rotation des clés).
     pub fn remove_member(&self, group: String, index: u32) -> Result<()> {
         let g = group_id(&group)?;
-        self.run(|i| Ok(i.messenger.remove_member(i.link.as_mut(), &g, index)?))
+        self.run(|i| {
+            Ok(i.messenger.remove_member(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &g,
+                index,
+            )?)
+        })
     }
 
     /// Envoie un texte au groupe. Renvoie son identifiant.
@@ -1043,7 +1119,8 @@ impl PrivateMessenger {
         let g = group_id(&group)?;
         self.run(|i| {
             let m = AppMessage::new(MessageId::random()?, None, 0, Body::Text(text))?;
-            i.messenger.send_group(i.link.as_mut(), &g, &m)?;
+            i.messenger
+                .send_group(&mut Durable::new(i.link.as_mut(), &i.store), &g, &m)?;
             Ok(hex(m.id().as_bytes()))
         })
     }
@@ -1051,7 +1128,10 @@ impl PrivateMessenger {
     /// Quitte un groupe (état local et boîte détruits).
     pub fn leave_group(&self, group: String) -> Result<()> {
         let g = group_id(&group)?;
-        self.run(|i| Ok(i.messenger.leave_group(i.link.as_mut(), &g)?))
+        self.run(|i| {
+            Ok(i.messenger
+                .leave_group(&mut Durable::new(i.link.as_mut(), &i.store), &g)?)
+        })
     }
 
     /// Préférence de l'application (relais choisi, délai de verrouillage…), chiffrée dans le coffre.

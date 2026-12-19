@@ -69,7 +69,9 @@ Chaque installation génère localement, au premier lancement :
   avec une alerte visible. **Tant que le changement est en attente, aucun message ne part vers ce contact**
   (`IdentityChanged`, règle C9). Seule une acceptation explicite de l'utilisateur remplace la clé ; l'envoi
   reprend une fois la session ouverte avec la nouvelle clé ; l'alerte reste affichée jusqu'à une nouvelle
-  vérification.
+  vérification. Un message PreKey n'est pris en compte comme changement de clé que s'il vise une pré-clé
+  signée et une pré-clé Kyber **encore détenues** : libsignal contrôle la confiance de l'identité avant
+  tout calcul, et un message forgé à partir d'un bundle déjà consommé ne prouve rien (red team RT-09).
 - **Effacement des clés usagées** (règles B6, B7) : chaque bundle sert à une seule invitation. Dès que le
   premier message PreKey est accepté (après vérification AEAD par libsignal), la pré-clé unique, la pré-clé
   Kyber puis la pré-clé signée du bundle sont effacées (enregistrements conservés sérialisés dans des
@@ -386,8 +388,11 @@ défi   = SHA-256("pm-pow-v1" ‖ nonce_de_session ‖ cmd ‖ corps_de_la_comma
 valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bits nuls
 ```
 
-- Liée à la session (le nonce change à chaque connexion : pas de précalcul ni de rejeu) et à la commande
-  exacte (une preuve = une commande). Difficulté annoncée dans `HELLO` ; défaut 20 bits (≈ 50 ms sur un
+- Liée à la session (le nonce change à chaque connexion : pas de précalcul ni de rejeu d'une connexion à
+  l'autre) et à la commande exacte (une preuve = une commande). **À usage unique dans la connexion** : le
+  serveur retient les défis déjà consommés (au plus 1 024 par connexion, au-delà « refusé » ; il faut
+  rouvrir une connexion) — sans cela, renvoyer le même bloc créait une file par renvoi (red team RT-01).
+  Relais de réveil : difficulté plafonnée à 22 bits côté client (`MAX_WAKE_POW_BITS`). Difficulté annoncée dans `HELLO` ; défaut 20 bits (≈ 50 ms sur un
   processeur de bureau, quelques centaines de ms sur téléphone ; vérification ≈ 1 µs), plafond 28.
 - Le relais vérifie la preuve **avant** toute recherche de file ; un échec donne la réponse « refusé »
   commune (aucun oracle d'existence).
@@ -441,7 +446,9 @@ qui est son relais par défaut.
 Cible : `type(1) ‖ longueur(u16) ‖ octets`, décodage strict :
 - type 1, **UnifiedPush** : `p256dh`(65, point P-256 non compressé, `0x04 ‖ x ‖ y`, validé sur la courbe
   par le relais) ‖ `auth`(16) ‖ URL `https://` du point de terminaison (ASCII imprimable sans espace,
-  ≤ 1000 octets) ;
+  ≤ 1000 octets ; hôte = nom de domaine complet d'au moins deux étiquettes, dernière étiquette non
+  numérique et différente de `localhost`, sans `@` ni IP littérale, port facultatif numérique). Le relais
+  de réveil ne se connecte qu'aux adresses publiques obtenues par sa propre résolution du nom ;
 - tout autre type est refusé (les types 2 et 3, APNs, ont été retirés avec l'abandon d'iOS ; ils ne
   doivent pas être réutilisés).
 

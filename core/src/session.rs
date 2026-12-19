@@ -393,8 +393,18 @@ impl Client {
                 SignalMessage::try_from(body).map_err(|_| Error::Malformed)?,
             ),
         };
+        // Nouvelle identité proposée par un message `PreKey`, retenue seulement s'il vise des pré-clés que
+        // nous détenons encore : libsignal contrôle la confiance de l'identité avant tout calcul, et un
+        // message forgé à partir d'un bundle déjà consommé ne doit pas lever d'alerte de changement ni
+        // bloquer l'envoi (red team RT-09). Une vraie nouvelle session passe forcément par un bundle
+        // encore valide (nouvelle invitation).
         let offered_identity = match &msg {
-            CiphertextMessage::PreKeySignalMessage(m) => Some(*m.identity_key()),
+            CiphertextMessage::PreKeySignalMessage(m)
+                if self.signed.contains(m.signed_pre_key_id())
+                    && m.kyber_pre_key_id().is_some_and(|k| self.kyber.contains(k)) =>
+            {
+                Some(*m.identity_key())
+            }
             _ => None,
         };
         let remote = contact.address()?;
@@ -426,6 +436,7 @@ impl Client {
                 self.record_identity_change(contact, key);
                 Err(Error::IdentityChanged)
             }
+            (Err(Error::IdentityChanged), None) => Err(Error::Decryption),
             (Err(e), _) => Err(e),
         }
     }

@@ -130,6 +130,10 @@ impl SignedStore {
         self.0.remove(&id);
     }
 
+    pub(crate) fn contains(&self, id: SignedPreKeyId) -> bool {
+        self.0.contains_key(&id)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -138,6 +142,10 @@ impl SignedStore {
 impl KyberStore {
     pub(crate) fn remove(&mut self, id: KyberPreKeyId) {
         self.records.remove(&id);
+    }
+
+    pub(crate) fn contains(&self, id: KyberPreKeyId) -> bool {
+        self.records.contains_key(&id)
     }
 
     pub(crate) fn len(&self) -> usize {

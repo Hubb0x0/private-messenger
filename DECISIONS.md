@@ -990,3 +990,17 @@ dépôts réellement utilisés.
 **Constat RT-06 (quotas globaux) laissé ouvert** : la correction est un choix de protocole et de
 politique (règle 10), présenté au propriétaire. Le test `rt06_open_finding_*` affirme aujourd'hui que
 l'attaque réussit et sera inversé avec la correction choisie.
+
+**Test corrigé (règle 6) : `core/tests/hostile_relay.rs`, cas 3** — RT-09. Le test attendait qu'un
+message `PreKey` forgé par Mallory à partir du lien d'invitation intercepté (bundle **déjà consommé**
+par Bob) lève l'alerte `IdentityChanged` et bloque l'envoi d'Alice. Ce n'était pas une protection
+mais la faille elle-même : libsignal vérifie la confiance de l'identité avant tout calcul, donc
+l'alerte ne prouvait rien ; Mallory ne pouvait de toute façon pas établir de session (pré-clés
+effacées) ; et l'alerte bloquait la conversation (déni de service) en poussant l'utilisatrice à
+« accepter » une identité qui n'est pas celle de Bob, ce qui aurait faussé son numéro de sécurité.
+Correction : une identité proposée n'est retenue que si le message vise des pré-clés encore détenues
+(seul cas où une vraie nouvelle session est possible). Le cas 3 vérifie désormais que le blob forgé est
+écarté sans alerte ni blocage et que la conversation continue. La règle C9 (alerte et blocage sur un
+vrai changement) reste couverte par `core/tests/verify.rs`
+(`identity_change_via_incoming_message_is_refused`, `sending_is_blocked_until_identity_change_is_accepted`,
+bundle encore valide) et par `redteam/tests/session_attacks.rs::rt09_a_genuine_identity_change_*`.

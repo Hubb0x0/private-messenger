@@ -89,6 +89,16 @@ pub trait RelayLink {
         command: Command,
         key: Option<&AuthKey>,
     ) -> Result<Response>;
+
+    /// Appelé avec l'état de la messagerie juste après qu'une opération a fait avancer une clé (ratchet,
+    /// époque de groupe) et **avant** que le chiffré qui en dépend ne quitte l'appareil. Une
+    /// implémentation qui persiste l'état doit l'enregistrer ici : sinon, un arrêt brutal après l'envoi
+    /// ferait repartir de l'ancien état et réutiliser la même clé de message pour un autre contenu
+    /// (red team RT-11). Une erreur annule l'envoi. Par défaut : rien (état en mémoire seulement).
+    fn checkpoint(&mut self, state: &Messenger) -> Result<()> {
+        let _ = state;
+        Ok(())
+    }
 }
 
 /// Événement produit par [`Messenger::poll`].
@@ -1043,6 +1053,7 @@ impl Messenger {
         plain: &[u8],
     ) -> Result<()> {
         let wire = self.client.encrypt(contact, plain)?;
+        link.checkpoint(self)?;
         let send = self
             .contacts
             .get(contact)

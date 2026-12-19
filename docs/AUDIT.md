@@ -36,7 +36,7 @@ ci-dessous et de la section « Abandon d'iOS ».
 | B6 clés usagées effacées | `prekeys.rs` (enregistrements `Zeroizing`, suppression à la consommation) ; clés de message : libsignal | `consumed_prekeys_are_erased`, `message_keys_are_erased_after_decryption`, `invitation_prekeys_are_erased_when_used_or_expired` |
 | B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
 | B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | `stealing_current_state_does_not_reveal_past_messages` |
-| C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente ; événement `IdentityChanged` | `sending_is_blocked_until_identity_change_is_accepted` ; `replaced_contact_key_blocks_sending_until_explicit_approval` |
+| C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente ; événement `IdentityChanged` | `sending_is_blocked_until_identity_change_is_accepted` ; `identity_change_via_incoming_message_is_refused` ; `rt09_a_genuine_identity_change_on_a_live_bundle_is_still_reported` |
 | C10 groupes MLS uniquement | `pm_core::group` (OpenMLS), aucune clé de groupe distribuée | tests de groupe de la tâche 18 |
 | C11 empreinte dans l'invitation | invitation v2 ; décodage et `accept_invitation` vérifient | `invitation_with_foreign_identity_fingerprint_is_refused` ; fuzzing `invitation` |
 | D12 aucun code dynamique | aucun chargement dynamique dans le code | règle semgrep `.semgrep/dynamic-code.yml` en CI (avec fixtures) |
@@ -86,12 +86,11 @@ du trafic (octets bruts des blocs et blobs), puis :
 | Blobs forgés (aléatoires, nuls, altérés) — seule forme possible d'une « demande de clé » | aucun événement, seules commandes émises : `RECV` / `ACK` |
 | Rejeu intégral du trafic enregistré (poignée de main comprise) | aucun événement, aucune action ; la conversation continue normalement |
 | Réponses incohérentes (`HELLO`, `IDS`, `ERR` à un `RECV`) | relève interrompue, aucune commande |
-| Substitution de la clé d'un contact (lien d'invitation intercepté, usage unique contourné par le relais) | événement `IdentityChanged`, envoi bloqué (aucun `SEND` n'atteint le relais) ; la réception du vrai contact continue ; même après validation forcée, la clé substituée ne peut pas ouvrir de session (pré-clés effacées) |
+| Substitution de la clé d'un contact (lien d'invitation intercepté, usage unique contourné par le relais) | message écarté sans fausse alerte ni blocage (il vise des pré-clés effacées, il ne peut ouvrir aucune session ; red team RT-09) ; la conversation continue dans les deux sens. Un vrai changement d'identité (bundle encore valide) lève toujours l'alerte et bloque l'envoi (C9) |
 | Vol de l'état courant complet de l'appareil + rejeu de tout le trafic enregistré | aucun message passé relu (confidentialité persistante) ; aucune pré-clé restante |
 
 Vérification que les tests détectent une régression (mutations temporaires, non commitées) : suppression du
-blocage C9 → `replaced_contact_key_blocks_sending_until_explicit_approval` et
-`sending_is_blocked_until_identity_change_is_accepted` échouent ; suppression de l'effacement de la pré-clé
+blocage C9 → `sending_is_blocked_until_identity_change_is_accepted` échoue ; suppression de l'effacement de la pré-clé
 signée → `invitation_prekeys_are_erased_when_used_or_expired` échoue.
 
 Ajout issu de la tâche : événement local `IdentityChanged` (avant, un changement de clé reçu n'était visible

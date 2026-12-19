@@ -21,6 +21,8 @@ pub struct InProcessRelay {
     wake: Arc<Mutex<WakeState>>,
     /// Faux : toute requête échoue comme un relais injoignable (tests de panne réseau).
     reachable: Arc<AtomicBool>,
+    /// Vrai : le prochain dépôt accepté est suivi d'un arrêt brutal simulé (tests de reprise).
+    crash_after_send: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for InProcessRelay {
@@ -48,6 +50,7 @@ impl InProcessRelay {
             messages: Arc::new(Mutex::new(state)),
             wake: Arc::new(Mutex::new(wake)),
             reachable: Arc::new(AtomicBool::new(true)),
+            crash_after_send: Arc::new(AtomicBool::new(false)),
         }))
     }
 
@@ -55,6 +58,14 @@ impl InProcessRelay {
     /// réseau (tests : opérations hors ligne, red team RT-03).
     pub fn set_reachable(&self, reachable: bool) {
         self.reachable.store(reachable, Ordering::SeqCst);
+    }
+
+    /// Simule un arrêt brutal de l'application juste après le prochain dépôt (`SEND`) accepté par le
+    /// relais : l'opération en cours est interrompue (déroulement de pile, rattrapable par le test)
+    /// avant que la liaison n'enregistre l'état final. Tests de reprise après plantage (red team
+    /// RT-11) ; fonctionnalité de test `in-process-relay` uniquement.
+    pub fn crash_after_next_send(&self) {
+        self.crash_after_send.store(true, Ordering::SeqCst);
     }
 
     /// Nombre de pushs vides que le relais de réveil enverrait dans l'heure (tests : vérifie qu'un
@@ -74,7 +85,12 @@ struct Link {
     messages: Arc<Mutex<RelayState>>,
     wake: Arc<Mutex<WakeState>>,
     reachable: Arc<AtomicBool>,
+    crash_after_send: Arc<AtomicBool>,
 }
+
+/// Arrêt brutal simulé (voir [`InProcessRelay::crash_after_next_send`]).
+#[derive(Debug)]
+pub struct SimulatedCrash;
 
 fn sign(
     command: Command,
@@ -116,10 +132,20 @@ impl RelayLink for Link {
             let signed = sign(command, key, &nonce, state.pow_bits())?;
             return Ok(state.handle(&signed, &nonce, now()));
         }
-        let mut state = self.messages.lock().map_err(|_| pm_core::Error::Network)?;
-        let nonce = state.session_nonce();
-        let signed = sign(command, key, &nonce, state.pow_bits())?;
-        Ok(state.handle(&signed, &nonce, now() / 3600))
+        let is_send = matches!(command, Command::Send { .. });
+        let response = {
+            let mut state = self.messages.lock().map_err(|_| pm_core::Error::Network)?;
+            let nonce = state.session_nonce();
+            let signed = sign(command, key, &nonce, state.pow_bits())?;
+            state.handle(&signed, &nonce, now() / 3600)
+        };
+        if is_send
+            && response == Response::Ok
+            && self.crash_after_send.swap(false, Ordering::SeqCst)
+        {
+            std::panic::resume_unwind(Box::new(SimulatedCrash));
+        }
+        Ok(response)
     }
 }
 
@@ -128,6 +154,7 @@ fn link(relay: &InProcessRelay) -> Box<Link> {
         messages: Arc::clone(&relay.messages),
         wake: Arc::clone(&relay.wake),
         reachable: Arc::clone(&relay.reachable),
+        crash_after_send: Arc::clone(&relay.crash_after_send),
     })
 }
 

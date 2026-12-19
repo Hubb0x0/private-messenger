@@ -15,7 +15,9 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   d'inactivité 7 ou 30 jours à la création (`NEW`, tâche 17) ; vérification toutes les 10 minutes.
 - Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées.
 - Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, annoncée dans `HELLO`) exigée pour la
-  création de file et le dépôt non signé de premier contact ; aucune identification des clients.
+  création de file et le dépôt non signé de premier contact ; aucune identification des clients. Chaque
+  preuve ne sert qu'une fois par connexion, 1 024 preuves au plus par connexion (`PowLedger`, red team
+  RT-01).
 - Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
 - Image Docker : `relay/Dockerfile` (distroless, utilisateur non root).
 - Déploiement en service onion (`relay/compose.yml`, tâche 12) : conteneur `pm-relay` sans port publié,
@@ -41,6 +43,11 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   regroupement, réveils factices selon la classe choisie par l'appareil, plafond horaire par inscription ; inscription oubliée sur 404/410 du service de push,
   effacée après `registration_ttl_days` sans prolongation.
 - Connexions sortantes : HTTPS direct vers les seuls points de terminaison inscrits (rustls, racines du système, `https` uniquement).
+  Hôte obligatoirement un nom de domaine complet (ni IP littérale sous aucune forme, ni `localhost`, ni
+  nom sans point, ni identifiants dans l'URL) ; le relais résout lui-même le nom (`PublicResolver`) et ne
+  se connecte qu'à des adresses publiques (`is_public` : ni boucle locale, ni réseau privé, lien local,
+  CGNAT, métadonnées du nuage…) — red team RT-05. Preuve de travail à usage unique par connexion ;
+  `pow_bits` ≤ 22 (`MAX_WAKE_POW_BITS`, au-delà les clients refuseraient : configuration refusée).
 - Aucune journalisation, aucune adresse IP lue ni stockée, état uniquement en mémoire.
 - Image Docker : `wake/Dockerfile` (distroless, utilisateur non root, `wake/docker.toml`) ; à publier en
   service onion comme `pm-relay`, et chez un autre opérateur que les relais de messages.
@@ -119,7 +126,9 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 - **Alerte de changement de clé** : toute nouvelle clé d'identité d'un contact connu (bundle ou message) est
   refusée et mise en attente ; `identity_changed(contact)` signale l'alerte, `pending_identity_change`
   donne le numéro de sécurité de la nouvelle clé, `accept_identity_change` la remplace explicitement
-  (contact repassé « non vérifié »).
+  (contact repassé « non vérifié »). Un message `PreKey` qui vise des pré-clés que nous ne détenons plus
+  (bundle déjà consommé ou abandonné) ne peut ouvrir aucune session : il est rejeté comme indéchiffrable,
+  **sans** alerte ni blocage (red team RT-09).
 
 ### Format des messages (`pm_core::message`)
 - `AppMessage::new(id, reply_to, expiration, corps)` : message validé (texte, modification, suppression
@@ -199,7 +208,8 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   (`Error::NotAdmin`), 32 membres au plus (`Error::GroupFull`).
 - `send_group(link, groupe, message)` (texte, modification, suppression) ; `leave_group(link, groupe)`.
 - `groups()`, `group_members(groupe)` → `MemberInfo { index, name, admin, me }`, `group_epoch(groupe)`,
-  `group_outbox_len(groupe)` (dépôts en attente de réseau).
+  `group_outbox_len(groupe)` (dépôts en attente : réseau injoignable ou boîte du membre pleine ; un
+  dépôt refusé pour boîte pleine est renvoyé à la relève suivante, jamais abandonné : red team RT-10).
 - Événements : `GroupJoined`, `GroupMessage { group, sender, message }`, `GroupMembersChanged`,
   `GroupRemoved` ; la relève des groupes se fait dans `Messenger::poll`.
 - Parseurs publics, sans effet de bord, pour le fuzzing et les auditeurs : `FrameReader::feed` (blocs de
@@ -236,12 +246,17 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   pour vérifier la phrase de passe quand le coffre est resté ouvert ; vrai ou faux.
 - Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
   `leave_group`, `groups`, `group_members`.
+- Avant tout dépôt chiffré (message 1-à-1, message ou commit de groupe), l'état est enregistré dans le
+  coffre (`RelayLink::checkpoint`) : un arrêt brutal après l'envoi ne fait jamais réutiliser une clé de
+  message au redémarrage (red team RT-11).
 - Après chaque opération qui modifie l'état, celui-ci est enregistré dans le coffre ; l'historique 1-à-1
   y est tenu (envois, réceptions, modifications, suppressions pour tous, réglages éphémères, purge des
   messages échus). Erreurs `MessengerError` sans détail (ni chemin, ni adresse, ni donnée reçue).
 - Fonctionnalité Cargo **`in-process-relay`** (désactivée par défaut, jamais dans une application) :
   `InProcessRelay` et `create_in_process` / `open_in_process`, relais en mémoire pour tester les liaisons
-  sans réseau.
+  sans réseau ; `set_reachable(false)` simule un relais injoignable (red team RT-03) ;
+  `crash_after_next_send()` simule un arrêt brutal juste après le prochain dépôt accepté (déroulement de
+  pile rattrapable par le test, red team RT-11).
 - Outil de développement `pm-ffi-bindgen` (binaire `uniffi-bindgen`) : génère les sources Kotlin depuis la bibliothèque compilée. `scripts/kotlin-bindings-test.sh` : génère les liaisons Kotlin et
   exécute `ffi/kotlin-test` (scénario complet sur la JVM).
 
@@ -262,12 +277,15 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - **Clavier incognito** : tous les champs sont des `EditText` avec `IME_FLAG_NO_PERSONALIZED_LEARNING`,
   sans suggestions, exclus de la saisie automatique et de l'état sauvegardé de l'activité ; la phrase de
   passe est lue en octets sans passer par une `String`, puis effacée.
+- **Anti-tapjacking** : tout toucher reçu pendant qu'une fenêtre d'une autre application recouvre,
+  même partiellement, l'application est ignoré (`MainActivity.dispatchTouchEvent`, red team RT-08).
 - **Sauvegardes** : `allowBackup=false`, règles d'extraction excluant tout (cloud et transfert
   d'appareil), trafic en clair interdit. Permissions : `INTERNET` et `CAMERA` seulement (la permission
   réseau ajoutée par une dépendance de CameraX est retirée).
 - **Contacts** : liste (en attente, vérifié / non vérifié, alerte « clé changée », durée éphémère),
   invitations en attente, état de Tor, bouton « Relever ». « Inviter » : lien à usage unique et QR code
-  (copie du lien marquée sensible dans le presse-papiers). « Accepter » : lien collé ou QR scanné
+  (copie du lien marquée sensible dans le presse-papiers, **effacée au bout de 60 s** si elle est toujours
+  là : red team RT-08). « Accepter » : lien collé ou QR scanné
   (CameraX, décodage local zxing, aucune image conservée).
 - **Conversation** : historique, envoi, modification et suppression pour tous (appui long sur ses
   propres messages), pièces jointes (sélecteur de fichiers du système, 1 Mio au plus ; images affichées
@@ -361,6 +379,12 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Test `tests/tests/readme.rs` (règle F19) : le README dit contre quoi l'application protège et contre quoi
   non, sans jamais se dire « inviolable ».
 
+## Campagne red team (`pm-redteam`, outil de test, jamais livré)
+
+- Crate `redteam/` : code d'attaque **uniquement sous forme de tests**, contre nos composants en local
+  (relais TCP, relais de réveil, cœur, liaison avec relais en mémoire). Chaque test démontrait une faille
+  avant sa correction et reste comme test de non-régression ; voir `docs/REDTEAM.md`.
+
 ## Tests de bout en bout (`pm-e2e`, outil de test, jamais livré)
 
 - `TcpLink` : implémentation de `RelayLink` sur TCP **direct** (sans Tor), réservée aux tests locaux :
@@ -429,3 +453,6 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Fonctionnalité Cargo `tor-network-tests` (tests uniquement) : active le test d'intégration
   `tests/tor_network.rs` : diagnostic par étapes (amorçage d'Arti, puis flux vers le service onion), puis
   conversation complète entre deux clients via un relais publié en service onion (`PM_TEST_ONION`). Exécuté par le job CI `tor` ; n'ajoute aucun code au crate.
+- Réveil d'un contact : difficulté annoncée au-delà de `MAX_WAKE_POW_BITS` (22) refusée sans calcul,
+  délai total `WAKE_TIMEOUT` (15 s) : un relais de réveil hostile choisi par un contact ne peut pas geler
+  l'application (red team RT-04).
