@@ -3965,6 +3965,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-redteam"
+version = "0.0.1"
+dependencies = [
+ "pm-core",
+ "pm-ffi",
+ "pm-proto",
+ "pm-relay",
+ "pm-transport",
+ "pm-wake",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "pm-relay"
 version = "0.0.1"
 dependencies = [
@@ -4021,6 +4035,7 @@ dependencies = [
  "serde",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "tower-service",
 ]
 
 [[package]]

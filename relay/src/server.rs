@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pm_proto::pow::PowLedger;
 use pm_proto::{BLOCK_LEN, ErrorCode, Response, SignedCommand};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -96,12 +97,15 @@ async fn handle_connection(
     };
     write_block(&mut stream, &Response::Hello { nonce, pow_bits }, idle).await?;
     let mut buf = vec![0u8; BLOCK_LEN];
+    // Preuves de travail déjà consommées dans cette session (rejeu refusé, red team RT-01).
+    let mut ledger = PowLedger::new();
     loop {
         tokio::time::timeout(idle, stream.read_exact(&mut buf))
             .await
             .map_err(|_| ())?
             .map_err(|_| ())?;
         let response = match SignedCommand::decode(&buf) {
+            Ok(cmd) if !ledger.admit(&nonce, &cmd) => Response::Err(ErrorCode::Refused),
             Ok(cmd) => state
                 .lock()
                 .map_err(|_| ())?

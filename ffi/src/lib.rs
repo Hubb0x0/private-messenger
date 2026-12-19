@@ -446,6 +446,9 @@ impl PrivateMessenger {
         vault_dir: String,
     ) -> Result<Arc<Self>> {
         let messenger = Messenger::load(&store)?;
+        // Purge à l'ouverture : un message échu pendant que l'application était fermée ne reste pas
+        // dans le coffre jusqu'à la prochaine relève réussie (red team RT-03).
+        store.purge_expired(now())?;
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
                 store,
@@ -461,11 +464,13 @@ impl PrivateMessenger {
     }
 
     /// Exécute une opération puis enregistre l'état, qu'elle ait réussi ou non (une opération qui
-    /// échoue peut avoir avancé l'état : file créée, ratchet, file d'attente hors ligne).
+    /// échoue peut avoir avancé l'état : file créée, ratchet, file d'attente hors ligne), et purge les
+    /// messages échus même si l'opération a échoué (relais injoignable : red team RT-03).
     fn run<T>(&self, op: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
         let mut inner = self.lock()?;
         let out = op(&mut inner);
         inner.messenger.save(&inner.store)?;
+        inner.store.purge_expired(now())?;
         out
     }
 
@@ -904,9 +909,11 @@ impl PrivateMessenger {
     pub fn delete_contact(&self, contact: String) -> Result<()> {
         let c = contact_id(&contact)?;
         self.run(|i| {
-            i.messenger.delete_contact(i.link.as_mut(), &c)?;
+            // L'historique est détruit même si le relais est injoignable (la destruction de la file
+            // échoue alors, mais le contact est déjà oublié localement) : red team RT-03.
+            let deleted = i.messenger.delete_contact(i.link.as_mut(), &c);
             i.store.delete_conversation(&c)?;
-            Ok(())
+            deleted.map_err(Into::into)
         })
     }
 

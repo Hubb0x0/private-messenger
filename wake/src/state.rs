@@ -59,7 +59,8 @@ impl WakeLimits {
             && self.max_delay_secs <= MAX_DELAY_SECS
             && (1..=60).contains(&self.max_pushes_per_hour)
             && (1..=MAX_REGISTRATION_TTL_HOURS).contains(&self.registration_ttl_hours)
-            && self.pow_bits <= pm_proto::pow::MAX_POW_BITS;
+            // Plafond propre aux réveils : au-delà, les clients refusent (red team RT-04).
+            && self.pow_bits <= pm_proto::pow::MAX_WAKE_POW_BITS;
         if ok { Ok(()) } else { Err(InvalidLimits) }
     }
 }

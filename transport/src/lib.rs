@@ -34,6 +34,12 @@ pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Une connexion inutilisée depuis plus longtemps n'est pas réutilisée (le relais ferme les connexions
 /// inactives après 120 s par défaut).
 pub const REUSE_WINDOW: Duration = Duration::from_secs(90);
+/// Délai maximal d'un réveil (`WAKE`, meilleur effort) : le relais de réveil est choisi par le contact,
+/// qui ne doit pas pouvoir bloquer nos envois pendant [`OPERATION_TIMEOUT`] (red team RT-04).
+pub const WAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Difficulté maximale de preuve de travail acceptée pour un réveil (défaut des relais : 20) : au-delà,
+/// le réveil est abandonné sans calcul (red team RT-04).
+pub use pm_proto::pow::MAX_WAKE_POW_BITS;
 /// Nombre maximal de connexions ouvertes simultanément par un [`Link`].
 pub const MAX_SESSIONS: usize = 256;
 
@@ -170,7 +176,8 @@ impl<C: Connector> RelayLink for Link<C> {
         let slot = (relay.clone(), isolation.clone());
         let cached = self.sessions.remove(&slot);
         let connector = &self.connector;
-        let result = self.runtime.block_on(async {
+        let is_wake = matches!(command, Command::Wake { .. });
+        let exchange = async {
             if let Some(mut c) = cached {
                 match c.session.request(command.clone(), key).await {
                     Ok(r) => return Ok((r, c.session)),
@@ -193,6 +200,15 @@ impl<C: Connector> RelayLink for Link<C> {
                 .await
                 .map_err(|_| Error::Network)?;
             Ok((r, session))
+        };
+        let result = self.runtime.block_on(async {
+            if is_wake {
+                tokio::time::timeout(WAKE_TIMEOUT, exchange)
+                    .await
+                    .map_err(|_| Error::Network)?
+            } else {
+                exchange.await
+            }
         });
         let (response, session) = result?;
         if reusable {

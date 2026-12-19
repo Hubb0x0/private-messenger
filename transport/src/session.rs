@@ -3,7 +3,7 @@
 use pm_proto::{AuthKey, BLOCK_LEN, Command, Response, SessionNonce, SignedCommand};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::OPERATION_TIMEOUT;
+use crate::{MAX_WAKE_POW_BITS, OPERATION_TIMEOUT};
 
 /// Échec d'une requête.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
             Some(k) => SignedCommand::sign(command, k, &self.nonce),
             None => SignedCommand::unsigned(command),
         };
+        // Réveil vers un relais choisi par un contact : difficulté plafonnée (red team RT-04).
+        if matches!(signed.command(), Command::Wake { .. }) && self.pow_bits > MAX_WAKE_POW_BITS {
+            return Err(Failure::Broken);
+        }
         if signed.needs_pow() {
             signed = signed
                 .solve_pow(&self.nonce, self.pow_bits)

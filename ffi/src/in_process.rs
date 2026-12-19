@@ -2,6 +2,7 @@
 //! `in-process-relay`, désactivée par défaut et jamais activée dans une application (aucune connexion
 //! réseau : le relais vit dans le processus de test). Voir docs/FEATURES.md.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pm_core::messenger::{RelayAddress, RelayLink};
@@ -18,6 +19,8 @@ use zeroize::Zeroizing;
 pub struct InProcessRelay {
     messages: Arc<Mutex<RelayState>>,
     wake: Arc<Mutex<WakeState>>,
+    /// Faux : toute requête échoue comme un relais injoignable (tests de panne réseau).
+    reachable: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for InProcessRelay {
@@ -44,7 +47,14 @@ impl InProcessRelay {
         Ok(Arc::new(Self {
             messages: Arc::new(Mutex::new(state)),
             wake: Arc::new(Mutex::new(wake)),
+            reachable: Arc::new(AtomicBool::new(true)),
         }))
+    }
+
+    /// Rend le relais joignable ou injoignable : injoignable, chaque requête échoue avec une erreur
+    /// réseau (tests : opérations hors ligne, red team RT-03).
+    pub fn set_reachable(&self, reachable: bool) {
+        self.reachable.store(reachable, Ordering::SeqCst);
     }
 
     /// Nombre de pushs vides que le relais de réveil enverrait dans l'heure (tests : vérifie qu'un
@@ -63,6 +73,7 @@ impl InProcessRelay {
 struct Link {
     messages: Arc<Mutex<RelayState>>,
     wake: Arc<Mutex<WakeState>>,
+    reachable: Arc<AtomicBool>,
 }
 
 fn sign(
@@ -89,6 +100,9 @@ impl RelayLink for Link {
         command: Command,
         key: Option<&AuthKey>,
     ) -> pm_core::Result<Response> {
+        if !self.reachable.load(Ordering::SeqCst) {
+            return Err(pm_core::Error::Network);
+        }
         let is_wake = matches!(
             command,
             Command::WakeRegister { .. }
@@ -113,6 +127,7 @@ fn link(relay: &InProcessRelay) -> Box<Link> {
     Box::new(Link {
         messages: Arc::clone(&relay.messages),
         wake: Arc::clone(&relay.wake),
+        reachable: Arc::clone(&relay.reachable),
     })
 }
 

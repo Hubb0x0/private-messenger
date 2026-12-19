@@ -12,7 +12,11 @@
 //! son adresse n'est pas une donnée d'utilisateur. Ce que le service de push apprend est décrit dans
 //! THREAT_MODEL (« Réveils »).
 
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -20,6 +24,8 @@ use http::{Method, Request, StatusCode};
 use http_body_util::Full;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::Connect;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::dns::Name;
 use hyper_util::rt::TokioExecutor;
 use pm_proto::PushTarget;
 
@@ -118,10 +124,79 @@ where
     }
 }
 
-type HttpsClient = Client<
-    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
-    Full<Bytes>,
->;
+/// Vrai si l'adresse est publiquement routable : ni bouclage, ni plage privée, partagée (CGNAT), de lien
+/// local, de documentation, de test, de multidiffusion ou non spécifiée, en IPv4 comme en IPv6 (adresses
+/// IPv4 encapsulées comprises). Le relais de réveil ne contacte que de telles adresses (red team RT-05 :
+/// sinon un client anonyme lui ferait viser le réseau interne de l'hébergeur).
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            let first = seg.first().copied().unwrap_or(0);
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || (first == 0x2001 && seg.get(1) == Some(&0x0db8))
+                || (first == 0x0064 && seg.get(1) == Some(&0xff9b))
+                || seg.iter().take(6).all(|&s| s == 0))
+        }
+    }
+}
+
+/// Résout un nom d'hôte et ne garde que les adresses publiques ; erreur s'il n'en reste aucune.
+pub async fn resolve_public(host: &str) -> Result<Vec<SocketAddr>, PushError> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0))
+        .await
+        .map_err(|_| PushError)?
+        .filter(|a| is_public(a.ip()))
+        .collect();
+    if addrs.is_empty() {
+        Err(PushError)
+    } else {
+        Ok(addrs)
+    }
+}
+
+/// Résolveur du client HTTPS : seules les adresses publiques sont proposées à la connexion, de sorte que
+/// l'adresse vérifiée est celle utilisée (pas de « rebinding » DNS entre vérification et connexion).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PublicResolver;
+
+impl tower_service::Service<Name> for PublicResolver {
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = PushError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, PushError>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), PushError>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: Name) -> Self::Future {
+        Box::pin(async move { resolve_public(name.as_str()).await.map(Vec::into_iter) })
+    }
+}
+
+type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector<PublicResolver>>, Full<Bytes>>;
 
 /// Émetteur de pushs de production : HTTPS uniquement (HTTP/1.1).
 #[derive(Clone)]
@@ -136,12 +211,16 @@ impl Pusher {
         // dérogation limitée à cette ligne.
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // Connexions uniquement vers des adresses publiques (résolveur filtrant ; un hôte IP littéral est
+        // déjà refusé par `PushTarget` et le serait aussi ici, faute de résolution).
+        let mut http = HttpConnector::new_with_resolver(PublicResolver);
+        http.enforce_http(false);
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_native_roots(provider)
             .map_err(|_| PushError)?
             .https_only()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
         Ok(Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
         })

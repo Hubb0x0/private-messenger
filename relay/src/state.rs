@@ -257,13 +257,20 @@ impl RelayState {
         hour: u64,
     ) -> Response {
         let recv_id = self.by_send.get(&send_id).copied();
+        let dummy_pub = self.dummy_pub;
         let Some(q) = recv_id.and_then(|r| self.queues.get_mut(&r)) else {
-            let _ = cmd.verify(&self.dummy_pub, nonce);
+            let _ = cmd.verify(&dummy_pub, nonce);
             return REFUSED;
         };
+        // Exactement une vérification de signature dans chaque cas (file inexistante, sans clé
+        // d'expéditeur, avec clé) : le temps de réponse ne dit pas si une invitation est encore
+        // inutilisée (red team RT-02).
         let allowed = match q.sender_pub {
             Some(pk) => cmd.verify(&pk, nonce),
-            None => cmd.is_unsigned() && !q.unsigned_used,
+            None => {
+                let _ = cmd.verify(&dummy_pub, nonce);
+                cmd.is_unsigned() && !q.unsigned_used
+            }
         };
         if !allowed {
             return REFUSED;

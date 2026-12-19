@@ -264,13 +264,17 @@ fn queue_lifetime_roundtrips_and_unknown_classes_are_rejected() {
 
 #[test]
 fn push_targets_are_validated() {
-    for ok in ["https://a", "https://ntfy.example.org/upABC?up=1"] {
+    for ok in [
+        "https://a.example",
+        "https://ntfy.example.org/upABC?up=1",
+        "https://push.example:8443/up",
+    ] {
         assert!(
             PushTarget::unified_push(ok, P256DH, [2; 16]).is_ok(),
             "{ok}"
         );
     }
-    let long = format!("https://a/{}", "x".repeat(1000));
+    let long = format!("https://a.example/{}", "x".repeat(1000));
     for bad in [
         "http://push.example/x",
         "https://",
@@ -279,6 +283,9 @@ fn push_targets_are_validated() {
         "https://é",
         "ftp://a",
         "",
+        // Nom sans point (résolu par les domaines de recherche locaux) : refusé depuis RT-05.
+        "https://a",
+        "https://user@push.example/x",
         long.as_str(),
     ] {
         assert!(

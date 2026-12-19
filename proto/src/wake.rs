@@ -49,6 +49,39 @@ impl std::fmt::Debug for PushTarget {
     }
 }
 
+/// Vrai si l'hôte de l'URL (après `https://`) est un nom de domaine ordinaire : ni adresse IP littérale
+/// (y compris les formes numériques que les résolveurs lisent comme IPv4, `127.1`, `2130706433`,
+/// `0x7f000001`), ni `localhost`, ni nom sans point (résolu par les domaines de recherche locaux), ni
+/// identifiants dans l'URL. Le relais de réveil vérifie en plus chaque adresse résolue (red team RT-05).
+fn public_host(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || authority.starts_with('[') {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some(_) => return false,
+        None => authority,
+    }
+    .to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let Some((_, last)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let numeric = |label: &str| {
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    !host.is_empty()
+        && !numeric(last)
+        && last != "localhost"
+        && host
+            .split('.')
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 impl PushTarget {
     /// Point de terminaison UnifiedPush validé (la validité de la clé comme point de la courbe est
     /// vérifiée par le relais de réveil à l'inscription).
@@ -59,9 +92,9 @@ impl PushTarget {
     ) -> Result<Self> {
         let ok = p256dh.first() == Some(&0x04)
             && endpoint.len() <= MAX_ENDPOINT_LEN
-            && endpoint
-                .strip_prefix("https://")
-                .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+            && endpoint.strip_prefix("https://").is_some_and(|rest| {
+                !rest.is_empty() && !rest.starts_with('/') && public_host(rest)
+            })
             && endpoint.bytes().all(|b| (0x21..=0x7e).contains(&b));
         if ok {
             Ok(Self::UnifiedPush {
