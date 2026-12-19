@@ -656,6 +656,8 @@ class AppModel(
                 is MessengerEvent.InactivityWarning ->
                     notice = "Un contact inactif sera bientôt supprimé (voir la conversation)."
                 is MessengerEvent.ContactExpired -> notice = "Un contact inactif a été supprimé."
+                is MessengerEvent.QueueLost ->
+                    notice = "Un relais a perdu une file de réception : ce contact ne peut plus vous écrire. Échangez une nouvelle invitation."
                 else -> Unit
             }
         }

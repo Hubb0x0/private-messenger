@@ -29,6 +29,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-10 | Groupe : commit refusé par une boîte pleine abandonné → membre exclu pour toujours | moyenne | corrigé | `group_attacks::rt10_*` |
 | RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
 | RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **ouvert** (changement de protocole) | analyse du code (voir section) |
+| RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement) ; rétablissement automatique ouvert | `restart_attacks::rt13_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -184,3 +185,17 @@ groupe, aucune atteinte à la confidentialité ni à l'authenticité.
 crée une nouvelle boîte et publie sa nouvelle carte dans la nouvelle époque, par une mise à jour de
 feuille MLS) : c'est un changement de protocole de groupe, à décider avec le propriétaire. Pas de test
 d'exploitation : l'API publique n'expose pas les cartes des membres.
+
+### RT-13 — Relais redémarré : conversations mortes en silence (moyenne, corrigé pour le signalement)
+
+**Scénario (relecteur indépendant).** Le relais est sans état durable : un redémarrage (mise à jour,
+panne, ou opérateur malveillant qui le fait exprès) efface toutes les files. Le client recevait
+« refusé » à la relève de sa propre file et le traitait comme une file vide ; l'envoi vers le contact
+échouait, mais rien n'indiquait que **le contact ne pouvait plus nous écrire**. AUDIT.md affirmait à
+tort que seuls les blobs en attente étaient perdus.
+**Résultat avant correction.** Relève vide, aucun événement, indéfiniment.
+**Correction.** `Event::QueueLost { contact }` (une fois par contact et par lancement), relayé par la
+liaison et affiché par l'application (« échangez une nouvelle invitation ») ; AUDIT.md corrigé.
+**Reste ouvert.** Rétablissement automatique (nouvelle file annoncée au contact par sa propre file
+encore valide sur un autre relais) : changement de protocole, à décider. Les boîtes de groupe ne sont pas
+couvertes par le signalement.

@@ -19,7 +19,7 @@
 //! écrire dans ces files. Ce module ne fait aucune entrée/sortie réseau : il passe par [`RelayLink`],
 //! implémenté par la couche transport (Tor, tâche 11).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pm_proto::{Command, CoverRate, PushTarget, QueueLifetime, RecvId, Response, SendId, WakeId};
 
@@ -139,6 +139,13 @@ pub enum Event {
     /// l'historique de la conversation (`Store::delete_conversation`).
     ContactExpired {
         /// Contact (désormais inconnu).
+        contact: ContactId,
+    },
+    /// Notre file de réception pour ce contact n'existe plus sur le relais (relais redémarré, file
+    /// expirée ou supprimée) : le contact ne peut plus nous écrire. Il faut échanger une nouvelle
+    /// invitation. Émis une fois par contact et par lancement (red team RT-13).
+    QueueLost {
+        /// Contact.
         contact: ContactId,
     },
     /// Un contact a partagé une clé de groupe : il peut être ajouté à un groupe
@@ -466,6 +473,8 @@ pub struct Messenger {
     pub(crate) groups: Groups,
     /// Inscription aux réveils groupés (`None` : désactivés, le défaut).
     wake: Option<WakeRegistration>,
+    /// Contacts dont la perte de file a déjà été signalée (en mémoire seulement).
+    lost: HashSet<ContactId>,
 }
 
 impl std::fmt::Debug for Messenger {
@@ -484,6 +493,7 @@ impl Messenger {
             queue_lifetime: QueueLifetime::Relay,
             groups: Groups::new(),
             wake: None,
+            lost: HashSet::new(),
         })
     }
 
@@ -579,6 +589,7 @@ impl Messenger {
             queue_lifetime,
             groups,
             wake,
+            lost: HashSet::new(),
         })
     }
 
@@ -1120,8 +1131,19 @@ impl Messenger {
                     Some(c.recv.auth.key()),
                 )?;
                 let Response::Msg { blob_id, blob } = response else {
+                    // « Refusé » à une relève signée de notre propre file : elle n'existe plus.
+                    if response == Response::Err(pm_proto::ErrorCode::Refused) {
+                        if self.lost.insert(id.clone()) {
+                            events.push(Event::QueueLost {
+                                contact: id.clone(),
+                            });
+                        }
+                    } else {
+                        self.lost.remove(&id);
+                    }
                     break;
                 };
+                self.lost.remove(&id);
                 let wire = open_blob(&c.recv.key, &c.recv.send_id, &blob);
                 let ack = Command::Ack {
                     recv_id: c.recv.recv_id,

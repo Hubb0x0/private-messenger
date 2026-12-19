@@ -159,8 +159,10 @@ sans plantage.
    test jamais livrée). L'application ne doit être connectée qu'au transport Tor (Phase 3).
 2. **Persistance** : *corrigé en tâche 19* — tout l'état est enregistré dans le coffre chiffré
    (instantané avec empreinte, relu strictement). Avant : sessions libsignal, contacts, clés de file et
-   état de confiance étaient en mémoire ; un redémarrage du client perdait les conversations. Le relais aussi est en mémoire (choix assumé :
-   un redémarrage perd les blobs en attente). Prochaine priorité côté cœur.
+   état de confiance étaient en mémoire ; un redémarrage du client perdait les conversations. Le relais aussi est en mémoire (choix assumé) :
+   un redémarrage perd **toutes les files**, pas seulement les blobs en attente (correction de la red team,
+   constat RT-13) : chaque conversation hébergée sur ce relais est rompue et doit être rétablie par une
+   nouvelle invitation. Le client le signale désormais (`Event::QueueLost`) au lieu de croire la file vide.
 3. **Effacement des clés à la suppression d'un contact** : *corrigé en tâche 17* — magasins propres
    (`pm_core::contact_keys`) : sessions sérialisées dans des tampons `Zeroizing` (écrasées à chaque pas du
    ratchet et à la suppression), clé d'identité du contact réellement supprimée (test unitaire). Reste :

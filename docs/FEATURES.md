@@ -195,6 +195,10 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   `Event::ContactExpired { contact }` (contact détruit) ; `Messenger::postpone_expiry(contact, maintenant)`
   pour le garder ; `Messenger::expire_inactive(link, maintenant)` (appelée par `poll`, utilisable hors
   ligne).
+- `Event::QueueLost { contact }` : la relève de notre file reçoit « refusé » (relais redémarré — il est
+  sans état durable —, file expirée ou supprimée) ; le contact ne peut plus nous écrire, il faut une
+  nouvelle invitation. Une fois par contact et par lancement ; l'application affiche une alerte
+  (red team RT-13). Les boîtes de groupe ne sont pas encore couvertes.
 - `Messenger::set_queue_lifetime(QueueLifetime::{Relay, Week, Month})` / `queue_lifetime()` : classe
   d'inactivité des nouvelles files (expiration de l'identité sur les relais).
 
@@ -234,7 +238,7 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Messages : `send_text(contact, texte, réponse_à)`, `edit_text`, `delete_for_everyone`,
   `send_attachment`, `send_noise`, `poll()` → événements (`Message`, `MessageEdited`, `MessageDeleted`,
   `ContactRequested`, `ContactConnected`, `IdentityChanged`, `InactivityWarning`, `ContactExpired`,
-  `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
+  `QueueLost`, `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
   `history(contact)` (messages échus exclus).
 - Vérification : `safety_number` (chiffres et QR), `verify_scanned`, `accept_identity_change`.
 - Réglages : `set_ephemeral`, `set_inactivity_limit` / `inactivity_limit`, `postpone_expiry`,

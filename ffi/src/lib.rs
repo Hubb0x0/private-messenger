@@ -309,6 +309,12 @@ pub enum MessengerEvent {
         /// Contact.
         contact: String,
     },
+    /// Notre file de réception pour ce contact n'existe plus sur le relais (relais redémarré, file
+    /// expirée) : il ne peut plus nous écrire ; échanger une nouvelle invitation.
+    QueueLost {
+        /// Contact.
+        contact: String,
+    },
     /// Un contact a partagé sa clé de groupe.
     GroupKeyReceived {
         /// Contact.
@@ -636,6 +642,9 @@ impl Inner {
                     contact: hex(contact.as_bytes()),
                 }
             }
+            Event::QueueLost { contact } => MessengerEvent::QueueLost {
+                contact: hex(contact.as_bytes()),
+            },
             Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {
                 contact: hex(contact.as_bytes()),
             },
