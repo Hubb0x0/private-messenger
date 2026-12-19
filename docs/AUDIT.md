@@ -399,12 +399,12 @@ de dépendances de l'APK, test Robolectric `the_app_runs_without_any_google_serv
 
 ## Campagne red team interne (2026-12-19)
 
-Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 17 constats.
+Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 18 constats.
 
 | Gravité | Corrigés | Ouverts |
 |---|---|---|
 | critique | — | — |
-| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : files d'un appareil regroupées, conversations reliées si un relais héberge les deux sens ; atténuations présentées) |
+| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : files d'un appareil regroupées, conversations reliées si un relais héberge les deux sens ; atténuations présentées) ; RT-18 (forme des relèves visible par un observateur réseau ; correction proposée, étude A2) |
 | moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-16 | — (RT-13 : pas de rétablissement si les deux sens sont sur le même relais) |
 | basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
 

@@ -48,7 +48,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   pour les conversations à deux en Discret et Équilibré par le rythme du facteur (dépôts à instants
   aléatoires par file, vrai message à la place d'un factice ; red team RT-15 corrigé, simulation au
   niveau du hasard après une semaine), **pas** en mode Rapide ni pour les groupes (envoi immédiat :
-  reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; coupures réseau (tunnel, mode avion, batterie, redémarrage) : elles arrêtent toutes les files d'un appareil au même instant, ce qui permet à un relais qui en héberge plusieurs de les regrouper et, s'il héberge les deux sens, de relier la conversation en une semaine, quel que soit le mode (RT-17, ouvert ; relais distincts par sens et nombreux : conversation non reliée par un relais seul, regroupement par appareil toujours possible) ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; coupures réseau (tunnel, mode avion, batterie, redémarrage) : elles arrêtent toutes les files d'un appareil au même instant, ce qui permet à un relais qui en héberge plusieurs de les regrouper et, s'il héberge les deux sens, de relier la conversation en une semaine, quel que soit le mode (RT-17, ouvert ; relais distincts par sens et nombreux : conversation non reliée par un relais seul, regroupement par appareil toujours possible) ; forme des relèves (une relève non vide fait trois échanges) : un observateur réseau des deux appareils relie deux contacts (RT-18, ouvert, correction proposée avec l'étude A2) ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 
@@ -304,9 +304,9 @@ la mémoire du facteur avec témoins positifs, aucune socket dans le principal),
 | Application tierce sur le téléphone (sans privilège) | Rien : le service du facteur n'est pas exporté et vérifie l'UID appelant ; ses fichiers sont privés à l'application. | — |
 
 ### Limites
-- **Données et batterie** : environ 28 Mio par jour et par conversation en Discret, 135 Mio en
-  Équilibré, 90 Mio en Rapide (relèves) ; chaque commande et chaque réponse est un bloc de 16 Kio, plus
-  le surcoût de Tor. Batterie : verrou de réveil partiel permanent, coût **estimé** jusqu'aux mesures sur
+- **Données et batterie** : environ 53 Mio par jour et par conversation en Discret, 230 Mio en
+  Équilibré, 97 Mio en Rapide (dépôts, relèves, accusés, `HELLO` ; étude A2, réduction proposée) ;
+  chaque commande et chaque réponse est un bloc de 16 Kio, plus le surcoût de Tor. Batterie : verrou de réveil partiel permanent, coût **estimé** jusqu'aux mesures sur
   téléphone (docs/DEVICE_TESTING.md).
 - **Groupes** : envoi immédiat (décision provisoire du propriétaire) : le relais voit à quels moments un
   membre écrit dans le groupe ; l'application et la documentation l'indiquent.

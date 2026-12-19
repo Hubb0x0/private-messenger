@@ -1332,3 +1332,9 @@ doublée), acquittement fusionné dans la relève suivante (changement de protoc
 Aucune dépendance ajoutée (`pm-courier` est une crate de l'espace de travail, ajoutée aux dépendances de
 test de `pm-redteam`).
 
+
+## Correction des coûts en données documentés (étude A2, 2026-12-19)
+Les chiffres « Discret ≈ 28 Mio, Équilibré ≈ 135 Mio, Rapide ≈ 90 Mio par conversation et par jour »
+(entrée RT-15 ci-dessus) oubliaient les `ACK`, la relève finale vide et les `HELLO` des nouvelles
+sessions. Chiffres réels : 53, 230 et 97 Mio (`docs/studies/A2_COUT_DONNEES.md`). Les entrées
+précédentes ne sont pas réécrites (journal) ; la documentation courante est corrigée.
