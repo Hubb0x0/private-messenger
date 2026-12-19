@@ -1262,6 +1262,7 @@ la règle ; tout autre fichier Rust reste couvert.
 | `pm-courier` → `zeroize` | 1.9 (verrou) | MIT OR Apache-2.0 | Effacement des graines et de l'état enregistré | — |
 | `pm-e2e` → `pm-courier`, `pm-relay`, `tokio` (dépendances normales) | espace de travail / 1.48 | AGPL-3.0-only / MIT | Binaires de test `pm-courier-child` et `pm-test-relay` (processus séparés) | relais dans le processus de test (rendrait le test « aucune socket » impossible) |
 | `pm-e2e` (dév.) → `libsignal-protocol`, `rand` | tag v0.109.3 / 0.9 | AGPL-3.0-only / MIT OR Apache-2.0 | Le test mémoire doit connaître la clé privée d'identité cherchée | exposer la clé depuis le cœur (interdit, A1) |
+| `pm-e2e` (dév.) → `arti-client` | 0.49.0 (verrou, mêmes options que `pm-transport`) | MIT OR Apache-2.0 | `tests/tor_network.rs`, déplacé avec les tests réseau dans `pm-e2e`, pilote Arti directement | garder le test dans `pm-transport` (il dépend désormais du cœur, que `pm-transport` ne doit plus connaître) |
 
 ## 2026-12-19 — RT-06 : difficulté adaptative, quota horaire, partage équitable (décision du propriétaire)
 
