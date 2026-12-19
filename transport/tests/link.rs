@@ -1,4 +1,6 @@
-//! Tests de `Link` : connecteur TCP de test (sans Tor) vers de vrais serveurs relais locaux.
+//! Tests de `Link` sans le cœur : connecteur TCP de test (sans Tor) vers de vrais serveurs relais locaux.
+//! Couvre l'envoi direct (`request`) et l'envoi en deux temps du facteur (`prepare` puis `submit`, la
+//! signature et la preuve de travail étant faites ailleurs).
 // Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
 #![allow(
     clippy::unwrap_used,
@@ -9,21 +11,17 @@
 
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use libsignal_protocol::IdentityKeyPair;
-use pm_core::Error;
-use pm_core::message::{AppMessage, Body, MessageId};
-use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
-use pm_proto::{AuthKey, Command, QueueLifetime, Response};
+use pm_proto::{AuthKey, Command, QueueLifetime, RelayAddress, Response, SignedCommand};
 use pm_relay::config::Config;
 use pm_transport::{Connector, IsolationKey, Link};
 use tokio::net::TcpStream;
 
-/// Connecteur de test : TCP local direct, enregistre chaque connexion ouverte.
+/// Connecteur de test : TCP local direct, compte les connexions ouvertes.
 #[derive(Clone, Default)]
 struct LocalTcp {
-    opened: Arc<Mutex<Vec<(String, IsolationKey)>>>,
+    opened: Arc<Mutex<usize>>,
 }
 
 impl Connector for LocalTcp {
@@ -33,15 +31,8 @@ impl Connector for LocalTcp {
         relay.as_str().starts_with("127.0.0.1:")
     }
 
-    async fn connect(
-        &self,
-        relay: &RelayAddress,
-        isolation: &IsolationKey,
-    ) -> io::Result<TcpStream> {
-        self.opened
-            .lock()
-            .unwrap()
-            .push((relay.as_str().to_owned(), isolation.clone()));
+    async fn connect(&self, relay: &RelayAddress, _: &IsolationKey) -> io::Result<TcpStream> {
+        *self.opened.lock().unwrap() += 1;
         TcpStream::connect(relay.as_str()).await
     }
 }
@@ -59,300 +50,115 @@ fn start_relay(idle_secs: u64) -> RelayAddress {
     RelayAddress::new(&addr.to_string()).unwrap()
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-fn link(c: &LocalTcp) -> Link<LocalTcp> {
-    Link::new(c.clone()).unwrap()
-}
-
-#[test]
-fn messenger_works_over_link_with_one_connection_per_queue() {
-    let relay = start_relay(60);
-    let (ca, cb) = (LocalTcp::default(), LocalTcp::default());
-    let (mut la, mut lb) = (link(&ca), link(&cb));
-    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
-    let mut bob = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
-
-    let inv = alice.create_invitation(&mut la, &relay, now()).unwrap();
-    let a = bob
-        .accept_invitation(&mut lb, &inv, &relay, "Alice", now())
-        .unwrap();
-    let Event::ContactRequested { contact: b } = alice.poll(&mut la, now()).unwrap()[0].clone()
-    else {
-        panic!()
-    };
-    bob.poll(&mut lb, now()).unwrap();
-    alice.poll(&mut la, now()).unwrap();
-    for i in 0..5 {
-        let m = AppMessage::new(
-            MessageId::random().unwrap(),
-            None,
-            0,
-            Body::Text(format!("{i}")),
-        )
-        .unwrap();
-        alice.send(&mut la, &b, &m).unwrap();
-        bob.send(&mut lb, &a, &m).unwrap();
-    }
-    assert_eq!(bob.poll(&mut lb, now()).unwrap().len(), 5);
-    assert_eq!(alice.poll(&mut la, now()).unwrap().len(), 5);
-
-    // Alice : NEW (jetable), sa file de réception, la file de réponse de Bob où elle écrit.
-    // Bob : NEW (jetable), sa file de réception, la file d'invitation d'Alice où il écrit.
-    for c in [&ca, &cb] {
-        let opened = c.opened.lock().unwrap().clone();
-        assert_eq!(
-            opened.len(),
-            3,
-            "une connexion par file + une jetable pour NEW"
-        );
-        let mut keys: Vec<_> = opened.iter().map(|(_, k)| k.clone()).collect();
-        keys.dedup();
-        assert_eq!(keys.len(), 3, "clés d'isolation toutes distinctes");
+fn new_queue(key: &AuthKey) -> Command {
+    Command::New {
+        recipient_pub: key.public(),
+        lifetime: QueueLifetime::Relay,
     }
 }
 
 #[test]
 fn non_accepted_relay_is_refused_without_connecting() {
     let c = LocalTcp::default();
-    let mut l = link(&c);
+    let mut l = Link::new(c.clone()).unwrap();
     let onion = RelayAddress::new("exemple.onion:5223").unwrap();
     let key = AuthKey::from_seed(&mut [1; 32]);
-    let r = l.request(
-        &onion,
-        Command::New {
-            recipient_pub: key.public(),
-            lifetime: QueueLifetime::Relay,
-        },
-        Some(&key),
-    );
-    assert!(matches!(r, Err(Error::Network)));
-    assert!(c.opened.lock().unwrap().is_empty());
+    assert!(l.request(&onion, new_queue(&key), Some(&key)).is_err());
+    assert!(l.prepare(&onion, &new_queue(&key)).is_err());
+    assert_eq!(*c.opened.lock().unwrap(), 0);
 }
 
 #[test]
 fn reconnects_after_relay_closed_idle_connection() {
     let relay = start_relay(1);
-    let c = LocalTcp::default();
-    let mut l = link(&c);
+    let mut l = Link::new(LocalTcp::default()).unwrap();
     let key = AuthKey::from_seed(&mut [2; 32]);
-    let Response::Ids { recv_id, .. } = l
-        .request(
-            &relay,
-            Command::New {
-                recipient_pub: key.public(),
-                lifetime: QueueLifetime::Relay,
-            },
-            Some(&key),
-        )
-        .unwrap()
+    let Response::Ids { recv_id, .. } = l.request(&relay, new_queue(&key), Some(&key)).unwrap()
     else {
         panic!()
     };
+    let recv = || Command::Recv { recv_id };
     assert_eq!(
-        l.request(&relay, Command::Recv { recv_id }, Some(&key))
-            .unwrap(),
+        l.request(&relay, recv(), Some(&key)).unwrap(),
         Response::Empty
     );
     std::thread::sleep(Duration::from_millis(2500)); // le relais ferme la connexion inactive
     assert_eq!(
-        l.request(&relay, Command::Recv { recv_id }, Some(&key))
-            .unwrap(),
+        l.request(&relay, recv(), Some(&key)).unwrap(),
         Response::Empty
     );
 }
 
 #[test]
 fn unreachable_relay_gives_generic_network_error() {
-    let c = LocalTcp::default();
-    let mut l = link(&c);
+    let mut l = Link::new(LocalTcp::default()).unwrap();
     let dead = RelayAddress::new("127.0.0.1:1").unwrap();
     let key = AuthKey::from_seed(&mut [3; 32]);
-    assert!(matches!(
-        l.request(
-            &dead,
-            Command::New {
-                recipient_pub: key.public(),
-                lifetime: QueueLifetime::Relay,
-            },
-            Some(&key)
-        ),
-        Err(Error::Network)
-    ));
+    let e = l.request(&dead, new_queue(&key), Some(&key)).unwrap_err();
+    assert_eq!(e.to_string(), "relais injoignable");
 }
 
-/// Connecteur qui retient les écritures jusqu'au `flush`, comme le flux de données d'Arti (qui n'émet une
-/// cellule partielle qu'au `flush`). Tampon plus grand qu'un bloc : sans `flush`, rien ne part.
-#[derive(Clone, Default)]
-struct Buffering;
-
-impl Connector for Buffering {
-    type Stream = tokio::io::BufWriter<TcpStream>;
-
-    fn accepts(&self, relay: &RelayAddress) -> bool {
-        relay.as_str().starts_with("127.0.0.1:")
-    }
-
-    async fn connect(
-        &self,
-        relay: &RelayAddress,
-        _isolation: &IsolationKey,
-    ) -> io::Result<Self::Stream> {
-        let tcp = TcpStream::connect(relay.as_str()).await?;
-        Ok(tokio::io::BufWriter::with_capacity(4 * 16384, tcp))
-    }
-}
-
+/// Envoi en deux temps : la commande est signée (et sa preuve de travail calculée) hors du lien, avec le
+/// nonce et la difficulté de la session préparée, puis soumise sur cette même session.
 #[test]
-fn every_block_is_flushed_on_buffered_streams() {
+fn prepared_command_signed_elsewhere_is_accepted() {
     let relay = start_relay(60);
-    let mut l = Link::new(Buffering).unwrap();
-    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
-    let started = std::time::Instant::now();
-    alice.create_invitation(&mut l, &relay, now()).unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "bloc envoyé sans attendre un délai"
-    );
-}
-
-/// Flux TCP qui compte les octets réellement écrits et lus (ce que voit un observateur du flux).
-struct Counting {
-    inner: TcpStream,
-    written: Arc<Mutex<Vec<usize>>>,
-    read: Arc<Mutex<Vec<usize>>>,
-    slot: usize,
-}
-
-impl tokio::io::AsyncRead for Counting {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let r = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
-        let n = buf.filled().len() - before;
-        let slot = self.slot;
-        self.read.lock().unwrap()[slot] += n;
-        r
-    }
-}
-
-impl tokio::io::AsyncWrite for Counting {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        data: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        let r = std::pin::Pin::new(&mut self.inner).poll_write(cx, data);
-        if let std::task::Poll::Ready(Ok(n)) = &r {
-            let slot = self.slot;
-            self.written.lock().unwrap()[slot] += *n;
-        }
-        r
-    }
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-#[derive(Clone, Default)]
-struct CountingTcp {
-    written: Arc<Mutex<Vec<usize>>>,
-    read: Arc<Mutex<Vec<usize>>>,
-}
-
-impl Connector for CountingTcp {
-    type Stream = Counting;
-
-    fn accepts(&self, relay: &RelayAddress) -> bool {
-        relay.as_str().starts_with("127.0.0.1:")
-    }
-
-    async fn connect(
-        &self,
-        relay: &RelayAddress,
-        _isolation: &IsolationKey,
-    ) -> io::Result<Counting> {
-        let inner = TcpStream::connect(relay.as_str()).await?;
-        let slot = {
-            let mut w = self.written.lock().unwrap();
-            self.read.lock().unwrap().push(0);
-            w.push(0);
-            w.len() - 1
-        };
-        Ok(Counting {
-            inner,
-            written: self.written.clone(),
-            read: self.read.clone(),
-            slot,
-        })
-    }
-}
-
-/// Tâche 13 : sur chaque connexion, tout ce qui circule dans les deux sens est une suite de blocs de
-/// taille identique (`BLOCK_LEN`), quels que soient la commande, la longueur du texte ou le bruit.
-#[test]
-fn every_request_and_response_is_exactly_whole_blocks() {
-    let relay = start_relay(60);
-    let (ca, cb) = (CountingTcp::default(), CountingTcp::default());
-    let (mut la, mut lb) = (
-        Link::new(ca.clone()).unwrap(),
-        Link::new(cb.clone()).unwrap(),
-    );
-    let mut alice = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
-    let mut bob = Messenger::new(&IdentityKeyPair::generate(&mut rand::rng()).into()).unwrap();
-
-    let inv = alice.create_invitation(&mut la, &relay, now()).unwrap();
-    let a = bob
-        .accept_invitation(&mut lb, &inv, &relay, "Alice", now())
+    let mut l = Link::new(LocalTcp::default()).unwrap();
+    let key = AuthKey::from_seed(&mut [4; 32]);
+    let command = new_queue(&key);
+    let p = l.prepare(&relay, &command).unwrap();
+    assert_eq!(p.pow_bits, 8);
+    let signed = SignedCommand::sign(command, &key, &p.nonce)
+        .solve_pow(&p.nonce, p.pow_bits)
         .unwrap();
-    let Event::ContactRequested { contact: b } = alice.poll(&mut la, now()).unwrap()[0].clone()
+    let Response::Ids { recv_id, .. } = l.submit(p.ticket, &signed).unwrap() else {
+        panic!()
+    };
+    // Session reprise ensuite par `request` pour la même file.
+    let recv = Command::Recv { recv_id };
+    let p = l.prepare(&relay, &recv).unwrap();
+    let signed = SignedCommand::sign(recv, &key, &p.nonce);
+    assert_eq!(l.submit(p.ticket, &signed).unwrap(), Response::Empty);
+}
+
+/// Un ticket ne sert qu'une fois, et seulement pour la commande préparée (le facteur ne peut pas faire
+/// passer une autre commande sur une session préparée).
+#[test]
+fn ticket_is_single_use_and_bound_to_its_command() {
+    let relay = start_relay(60);
+    let mut l = Link::new(LocalTcp::default()).unwrap();
+    let key = AuthKey::from_seed(&mut [5; 32]);
+    let other = AuthKey::from_seed(&mut [6; 32]);
+    let p = l.prepare(&relay, &new_queue(&key)).unwrap();
+    let wrong = SignedCommand::sign(new_queue(&other), &other, &p.nonce)
+        .solve_pow(&p.nonce, p.pow_bits)
+        .unwrap();
+    assert!(l.submit(p.ticket, &wrong).is_err());
+    let right = SignedCommand::sign(new_queue(&key), &key, &p.nonce)
+        .solve_pow(&p.nonce, p.pow_bits)
+        .unwrap();
+    assert!(l.submit(p.ticket, &right).is_err(), "ticket consommé");
+    assert!(l.submit(12345, &right).is_err(), "ticket inconnu");
+}
+
+/// Une session préparée est réservée : une requête directe vers la même file pendant la signature ouvre
+/// sa propre connexion et ne consomme pas le nonce de la session préparée.
+#[test]
+fn prepared_session_is_reserved_until_submitted() {
+    let relay = start_relay(60);
+    let c = LocalTcp::default();
+    let mut l = Link::new(c.clone()).unwrap();
+    let key = AuthKey::from_seed(&mut [7; 32]);
+    let Response::Ids { recv_id, .. } = l.request(&relay, new_queue(&key), Some(&key)).unwrap()
     else {
         panic!()
     };
-    bob.poll(&mut lb, now()).unwrap();
-    alice.poll(&mut la, now()).unwrap();
-    for t in ["a", &"x".repeat(4000)] {
-        let m = AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Text(t.into()));
-        alice.send(&mut la, &b, &m.unwrap()).unwrap();
-    }
-    assert!(alice.send_noise(&mut la).unwrap());
-    assert!(bob.send_noise(&mut lb).unwrap());
+    let recv = Command::Recv { recv_id };
+    let p = l.prepare(&relay, &recv).unwrap();
     assert_eq!(
-        bob.poll(&mut lb, now()).unwrap().len(),
-        2,
-        "le bruit est jeté"
+        l.request(&relay, recv.clone(), Some(&key)).unwrap(),
+        Response::Empty
     );
-    alice.poll(&mut la, now()).unwrap();
-    bob.delete_contact(&mut lb, &a).unwrap();
-
-    for c in [&ca, &cb] {
-        let (w, r) = (c.written.lock().unwrap(), c.read.lock().unwrap());
-        for (written, read) in w.iter().zip(r.iter()) {
-            assert!(*written > 0);
-            assert_eq!(written % pm_proto::BLOCK_LEN, 0, "écrit : {written}");
-            assert_eq!(read % pm_proto::BLOCK_LEN, 0, "lu : {read}");
-            // HELLO du relais + une réponse par requête.
-            assert_eq!(
-                read / pm_proto::BLOCK_LEN,
-                written / pm_proto::BLOCK_LEN + 1
-            );
-        }
-    }
+    let signed = SignedCommand::sign(recv, &key, &p.nonce);
+    assert_eq!(l.submit(p.ticket, &signed).unwrap(), Response::Empty);
 }

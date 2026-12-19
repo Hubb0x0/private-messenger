@@ -51,3 +51,19 @@ rules:
       include:
         - "/core/"
         - "/ffi/"
+
+  - id: transport-only-in-courier
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le réseau (pm_transport) n'est utilisé que par le facteur (ffi/src/courier.rs, processus
+      `:facteur`) : le processus principal, qui ouvre le coffre, n'a aucun accès réseau (décision D du
+      propriétaire, voir DECISIONS.md).
+    pattern-regex: '\bpm_transport\b'
+    paths:
+      include:
+        - "/core/src/"
+        - "/ffi/src/"
+        - "/courier/src/"
+      exclude:
+        - "/ffi/src/courier.rs"

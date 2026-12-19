@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger.facteur
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import app.privatemessenger.BuildConfig
+import app.privatemessenger.R
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.concurrent.withLock
+import uniffi.pm_ffi.CourierMode
+import uniffi.pm_ffi.CourierService
+
+/** Moteur réel : le facteur Rust (`pm_courier`) et son unique client Tor. */
+class RustCourierEngine(private val inner: CourierService) : CourierEngine {
+    override fun handle(request: ByteArray, nowMs: Long): ByteArray = inner.handle(request, nowMs.toULong())
+
+    override fun tick(nowMs: Long): Tick {
+        val t = inner.tick(nowMs.toULong())
+        return Tick(t.nextInMs?.toLong(), t.received.toInt(), t.fired)
+    }
+
+    override fun nextInMs(nowMs: Long): Long? = inner.nextInMs(nowMs.toULong())?.toLong()
+
+    override fun collectNow(): Int = inner.collectNow().toInt()
+
+    override fun takeState(): ByteArray? = inner.takeState()
+
+    override fun fast(): Boolean = inner.mode() == CourierMode.FAST
+
+    override fun expectedPerHour(): Long = inner.expectedSlotsPerHour().toLong()
+}
+
+/**
+ * Fichier chiffré du facteur (AES-256-GCM, clé du keystore matériel, StrongBox si possible). La clé est
+ * utilisable téléphone verrouillé (le facteur travaille écran éteint) mais ne sort jamais du matériel ;
+ * le fichier ne contient que ce que le facteur détient déjà (graines d'authentification, blobs chiffrés,
+ * jeton UnifiedPush), **aucun horodatage**, et sa date de modification est remise à zéro après chaque
+ * écriture (écritures à chaque créneau, réel ou factice : elles ne trahissent pas les vrais dépôts).
+ */
+class SealedFile(private val file: File, private val alias: String) {
+    fun read(): ByteArray? {
+        if (!file.isFile) return null
+        val bytes = file.readBytes()
+        if (bytes.size < 1 + IV_LEN + TAG_LEN || bytes[0] != VERSION) return null
+        val key = keyStore().getKey(alias, null) as? SecretKey ?: return null
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_LEN * 8, bytes, 1, IV_LEN))
+            cipher.doFinal(bytes, 1 + IV_LEN, bytes.size - 1 - IV_LEN)
+        }.getOrNull()
+    }
+
+    fun write(plain: ByteArray) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val sealed = byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(plain)
+        file.parentFile?.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        tmp.writeBytes(sealed)
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            return
+        }
+        file.setLastModified(0)
+    }
+
+    fun delete() {
+        file.delete()
+    }
+
+    private fun keyStore() = KeyStore.getInstance(PROVIDER).apply { load(null) }
+
+    private fun key(): SecretKey =
+        keyStore().getKey(alias, null) as? SecretKey
+            ?: try {
+                generate(strongBox = true)
+            } catch (e: StrongBoxUnavailableException) {
+                generate(strongBox = false)
+            }
+
+    private fun generate(strongBox: Boolean): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .setIsStrongBoxBacked(strongBox)
+            .build()
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private companion object {
+        const val PROVIDER = "AndroidKeyStore"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val VERSION: Byte = 1
+        const val IV_LEN = 12
+        const val TAG_LEN = 16
+    }
+}
+
+/**
+ * Service du facteur (processus `:facteur`, non exporté, type « messagerie à distance » : aucune limite
+ * de durée sur Android 15 à 17, voir DECISIONS). Tient l'unique client Tor de l'application, exécute les
+ * créneaux de dépôt et de relève dans son propre fil (verrou de réveil partiel : en Doze, les alarmes sont
+ * différées mais une application exemptée garde le réseau) et répond au processus principal. N'écrit
+ * aucun journal.
+ */
+class FacteurService : Service() {
+    private lateinit var engine: CourierEngine
+    private lateinit var state: SealedFile
+    private lateinit var tokenFile: SealedFile
+    private lateinit var wakeLock: PowerManager.WakeLock
+    // Réveil de la boucle (requête du processus principal, arrêt) : verrou et condition explicites.
+    private val signalLock = ReentrantLock()
+    private val signal = signalLock.newCondition()
+    private val writeLock = Any()
+    private var wakeToken: String? = null
+    private val stats = SlotStats(now())
+
+    @Volatile private var running = true
+
+    @Volatile private var bound = 0
+
+    private val binder by lazy {
+        FacteurBinder(
+            Process.myUid(),
+            object : FacteurBinder.Handler {
+                override fun call(request: ByteArray): ByteArray {
+                    val answer = engine.handle(request, now())
+                    persist()
+                    signalLock.withLock { signal.signalAll() }
+                    return answer
+                }
+
+                override fun wake(token: String) {
+                    val expected = wakeToken ?: return
+                    if (!sameToken(token, expected)) return
+                    val received = engine.collectNow()
+                    persist()
+                    if (shouldNotify(engine.fast(), received, bound > 0)) notifyPossibleMessage()
+                }
+
+                override fun setWakeToken(token: String?) {
+                    wakeToken = token
+                    if (token == null) tokenFile.delete() else tokenFile.write(token.toByteArray())
+                }
+
+                override fun stats(): FacteurStats = stats.snapshot(now(), engine.expectedPerHour())
+            },
+            debug = BuildConfig.DEBUG,
+        )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val dir = File(noBackupFilesDir, "facteur")
+        state = SealedFile(File(dir, "state"), STATE_ALIAS)
+        tokenFile = SealedFile(File(dir, "wake"), STATE_ALIAS)
+        wakeToken = tokenFile.read()?.let { String(it) }
+        val saved = state.read()
+        engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong()))
+        saved?.fill(0)
+        createChannels()
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pm:facteur")
+            .apply { setReferenceCounted(false) }
+        Thread(::loop, "facteur").apply { isDaemon = true }.start()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = Notification.Builder(this, CHANNEL_COURIER)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("Facteur actif")
+            .setContentText("Dépôts et relèves chiffrés par Tor")
+            .setOngoing(true)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(ID_COURIER, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            } else {
+                startForeground(ID_COURIER, notification)
+            }
+        } catch (e: IllegalStateException) {
+            // Démarrage refusé par le système (arrière-plan sans exemption de batterie) : rien à faire.
+            stopSelf()
+        }
+        // Tué par le système : relancé avec son état (il n'a besoin d'aucune phrase de passe).
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        bound++
+        return binder
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        bound = 0
+        return true
+    }
+
+    override fun onRebind(intent: Intent?) {
+        bound++
+    }
+
+    override fun onDestroy() {
+        running = false
+        signalLock.withLock { signal.signalAll() }
+        if (wakeLock.isHeld) wakeLock.release()
+        super.onDestroy()
+    }
+
+    private fun loop() {
+        while (running) {
+            wakeLock.acquire(WAKE_LOCK_MS)
+            val wait = engine.nextInMs(now()) ?: IDLE_MS
+            if (wait > 0) {
+                signalLock.withLock { signal.await(minOf(wait, IDLE_MS), TimeUnit.MILLISECONDS) }
+                continue
+            }
+            val t = engine.tick(now())
+            if (t.fired) stats.fired(now())
+            persist()
+            if (shouldNotify(engine.fast(), t.received, bound > 0)) notifyPossibleMessage()
+        }
+    }
+
+    private fun persist() {
+        synchronized(writeLock) {
+            val bytes = engine.takeState() ?: return
+            try {
+                state.write(bytes)
+            } finally {
+                bytes.fill(0)
+            }
+        }
+    }
+
+    private fun createChannels() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_COURIER, "Facteur (dépôts et relèves)", NotificationManager.IMPORTANCE_MIN)
+                .apply { setShowBadge(false) },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                setShowBadge(false)
+            },
+        )
+    }
+
+    /** Mode Rapide uniquement : texte fixe, sans contact, contenu ni nombre. */
+    private fun notifyPossibleMessage() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        val builder = Notification.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(POSSIBLE_MESSAGE_TEXT)
+            .setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+        if (launch != null) {
+            builder.setContentIntent(
+                android.app.PendingIntent.getActivity(this, 0, launch, android.app.PendingIntent.FLAG_IMMUTABLE),
+            )
+        }
+        getSystemService(NotificationManager::class.java).notify(ID_MESSAGES, builder.build())
+    }
+
+    private fun now(): Long = SystemClock.elapsedRealtime()
+
+    companion object {
+        /** Seul texte de notification du facteur (mode Rapide, application verrouillée). */
+        const val POSSIBLE_MESSAGE_TEXT = "Nouveau message possible"
+        internal const val CHANNEL_COURIER = "facteur"
+        internal const val CHANNEL_MESSAGES = "messages"
+        internal const val ID_MESSAGES = 1
+        internal const val ID_COURIER = 3
+        private const val STATE_ALIAS = "pm_facteur_state"
+        private const val IDLE_MS = 60_000L
+        private const val WAKE_LOCK_MS = 10 * 60_000L
+    }
+}

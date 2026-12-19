@@ -11,7 +11,7 @@ import uniffi.pm_ffi.PrivateMessengerInterface
  */
 interface Backend : PrivateMessengerInterface, AutoCloseable
 
-/** Création et ouverture du compte local (coffre SQLCipher + Tor). */
+/** Création et ouverture du compte local (coffre SQLCipher ; le réseau est dans le facteur). */
 interface BackendFactory {
     /** Un compte existe déjà sur cet appareil. */
     fun exists(): Boolean
@@ -21,24 +21,27 @@ interface BackendFactory {
 
     /** Ouvre le compte ; `passphrase` est effacée par l'appelant. */
     fun open(passphrase: ByteArray): Backend
-
-    /** Vérifie la phrase de passe d'un coffre resté ouvert (sans rouvrir Tor). */
-    fun verify(backend: Backend, passphrase: ByteArray): Boolean
 }
 
-/** Cœur Rust réel (liaison UniFFI). */
-class RustBackend(private val inner: PrivateMessenger) :
+/** Cœur Rust réel (liaison UniFFI) ; à la fermeture, la liaison au facteur est rompue. */
+class RustBackend(private val inner: PrivateMessenger, private val courier: CourierControl) :
     Backend, PrivateMessengerInterface by inner {
-    override fun close() = inner.close()
+    override fun close() {
+        inner.close()
+        courier.release()
+    }
 }
 
 /**
  * Coffre dans `noBackupFilesDir` (jamais inclus dans une sauvegarde ni un transfert d'appareil) ;
- * secret d'appareil protégé par le keystore matériel.
+ * secret d'appareil protégé par le keystore matériel. Le cœur ne parle au réseau que par le facteur.
  */
-class RustBackendFactory(dir: File, private val secrets: DeviceSecretStore) : BackendFactory {
+class RustBackendFactory(
+    dir: File,
+    private val secrets: DeviceSecretStore,
+    private val courier: CourierControl,
+) : BackendFactory {
     private val vault = File(dir, "vault")
-    private val tor = File(dir, "tor")
 
     override fun exists(): Boolean = secrets.exists()
 
@@ -46,11 +49,11 @@ class RustBackendFactory(dir: File, private val secrets: DeviceSecretStore) : Ba
         // Un essai précédent interrompu ne doit pas bloquer la création.
         vault.deleteRecursively()
         vault.mkdirs()
-        tor.mkdirs()
         val secret = secrets.create()
         try {
-            return RustBackend(PrivateMessenger.create(vault.path, tor.path, passphrase, secret))
+            return RustBackend(PrivateMessenger.create(vault.path, passphrase, secret, courier.channel()), courier)
         } catch (e: Exception) {
+            courier.release()
             secrets.delete()
             vault.deleteRecursively()
             throw e
@@ -62,16 +65,10 @@ class RustBackendFactory(dir: File, private val secrets: DeviceSecretStore) : Ba
     override fun open(passphrase: ByteArray): Backend {
         val secret = secrets.load()
         try {
-            return RustBackend(PrivateMessenger.open(vault.path, tor.path, passphrase, secret))
-        } finally {
-            secret.fill(0)
-        }
-    }
-
-    override fun verify(backend: Backend, passphrase: ByteArray): Boolean {
-        val secret = secrets.load()
-        try {
-            return backend.verifyPassphrase(passphrase, secret)
+            return RustBackend(PrivateMessenger.open(vault.path, passphrase, secret, courier.channel()), courier)
+        } catch (e: Exception) {
+            courier.release()
+            throw e
         } finally {
             secret.fill(0)
         }

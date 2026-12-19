@@ -50,7 +50,7 @@ Chaque installation génère localement, au premier lancement :
 - **État persisté** (implémenté, tâche 19 : `Messenger::save` / `load`) : table `state` du coffre
   (schéma v3, migration automatique depuis v2 ; v4 ajoute la table `prefs` des réglages de
   l'application, sans effet sur le protocole), une ligne remplacée à chaque enregistrement
-  (`secure_delete`). Instantané `PMST ‖ version 3 ‖ SHA-256(corps) ‖ corps` (aucune migration : une autre version est refusée) ; corps : état libsignal
+  (`secure_delete`). Instantané `PMST ‖ version 4 ‖ SHA-256(corps) ‖ corps` (aucune migration : une autre version est refusée) ; corps : état libsignal
   (identifiant d'enregistrement, sessions et clés d'identité des contacts, pré-clés restantes, états de
   confiance), contacts (nom, bundle publié, étape, files avec graines d'authentification et clés de
   file, pièces jointes en cours, réglage éphémère, dernier signe de vie), réglages, état MLS (magasin
@@ -214,6 +214,7 @@ type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) |
 type 9  acceptation  : clé publique d'envoi (32)
 type 10 prêt         : (vide)
 type 15 file déplacée: relay_len u8 | relay | send_id (32) | clé de file (32) | graine d'envoi (32)
+type 16 renouvellement: (vide)
 ```
 
 1. Bob lit l'invitation, vérifie version, bornes et expiration, ouvre la session libsignal (PQXDH) avec le
@@ -243,13 +244,29 @@ réussie ou non (un relais qui répondrait « refusé » à volonté n'obtient q
 réseau → nouvelle tentative à la relève suivante. D'où la recommandation de relais d'opérateurs
 différents pour chaque sens. Les boîtes de groupe ne sont pas rétablies (la perte n'y est pas signalée).
 
+**Renouvellement** (type 16, « renouveler toutes mes files » et rotation périodique, décision du
+propriétaire). `Messenger::renew_all_queues` : pour chaque contact établi, nouvelle file de réception
+annoncée par `file déplacée` (comme ci-dessus), puis demande `renouvellement` : « remplace la file où je
+t'écris ». À réception (conversation établie uniquement, **au plus une fois par 24 h et par contact**,
+`RENEW_MIN_INTERVAL_SECS`), le contact remplace sa propre file de réception pour nous et répond par une
+`file déplacée` ; au-delà, la demande est ignorée. Les anciennes files sont encore relevées pendant 3 jours
+(`RETIRE_GRACE_SECS`, messages en vol), puis détruites (`DEL`). Les blobs encore en attente dans le facteur
+de l'expéditeur, scellés pour l'ancienne file, sont repris (`TakePending`), ouverts avec l'ancienne clé de
+file et rescellés pour la nouvelle (au mieux). Rotation automatique : même opération pour un contact, à
+intervalle exponentiel de moyenne 30 jours (réglable 7 à 365 jours ou désactivée), tirée localement.
+L'entretien (rotation, destruction après la grâce, signe de vie quotidien `Noise` par contact établi)
+n'est fait que par `Messenger::maintain`, appelé par l'application au déverrouillage : **jamais** par une
+relève ni un réveil (règle A4). Les boîtes de groupe ne sont pas renouvelées.
+
 La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
 local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
 inattendu à cette étape, type inconnu, mauvaise version, champ en trop) est acquitté et ignoré, sans
 réponse (règle A3).
 
 **Aucune commande à distance** (règle A4) : hors des trois étapes ci-dessus, dans l'ordre et une seule
-fois, et de l'annonce de file déplacée (qui ne change que l'adresse de nos envois à ce contact), un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
+fois, de l'annonce de file déplacée (qui ne change que l'adresse de nos envois à ce contact) et de la
+demande de renouvellement (une file déplacée en réponse, au plus une fois par jour et par contact), un
+message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
 réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
 sécurité (le réglage éphémère est une préférence partagée de la conversation, §6, affichée dans
 l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
@@ -513,7 +530,60 @@ Push envoyé (HTTPS direct, rustls), **UnifiedPush** uniquement : `POST` vers le
 
 Les messages de groupe ne déclenchent pas de réveil (limite, THREAT_MODEL « Réveils »).
 
-## 12. Questions ouvertes (à trancher avant implémentation)
+## 12. Facteur : processus séparé sans coffre (`pm-courier`, `pm_core::courier`)
+
+Le processus principal (coffre ouvert, application déverrouillée) n'a **aucun accès réseau**. Le facteur
+(processus Android `:facteur`) tient l'unique client Tor et ne détient que la **table** des files : pour
+chaque file de réception `(relais, recv_id, graine d'authentification)`, pour chaque file d'envoi
+`(relais, send_id, graine d'authentification)`, et le rythme. Jamais d'identité, de session, d'état MLS,
+de clé de file ni de clé de coffre (test `tests/tests/courier_process.rs` : fouille de la mémoire du
+processus facteur).
+
+- **Rythme** (par file) : délais exponentiels indépendants ; Discret : dépôt toutes les 300 s, relève
+  toutes les 150 s en moyenne ; Équilibré : 60 s et 30 s ; Rapide : dépôt immédiat sans factice, relève
+  30 s. À chaque créneau de dépôt : le plus ancien vrai blob de la file, sinon (Discret, Équilibré) un
+  blob aléatoire de même taille (`BLOB_LEN`), indiscernable pour le relais et jeté sans bruit par le
+  destinataire (déchiffrement de file impossible). À chaque créneau de relève : jusqu'à 4 blobs, gardés
+  tels quels (chiffrés) jusqu'au déverrouillage. Mettre un blob en attente ne déplace jamais un créneau.
+- **Bornes** : 512 blobs en attente et 512 relevés par file, 2 048 et 4 096 au total ; au-delà, la file
+  n'est plus relevée (rien n'est perdu côté relais) et la sortie répond `plein`.
+- **Commandes signées hors du facteur** (création de file, `KEY`, `DEL`, réveil) : `Prepare` (le facteur
+  ouvre la session, rend ticket, nonce et difficulté) puis `Submit` (commande signée et preuve de travail
+  faites dans le principal, ticket à usage unique lié à la commande).
+- **État enregistré** : table, sorties et entrées, **sans aucun horodatage**, entrées triées ; créneaux
+  retirés au chargement ; enregistrement demandé à **chaque créneau** (réel ou factice) et à chaque requête,
+  pour que les dates d'écriture du fichier ne trahissent pas les vrais dépôts. Chiffré par l'application
+  (clé du keystore) ; aucun journal.
+- **Réveil UnifiedPush** (option) : le facteur relève une fois chaque file (`collect_now`), sans déplacer
+  les créneaux ni rien déposer ; le jeton est vérifié par le facteur.
+
+### 12.1 Messages IPC (`pm_courier::ipc`, version 1)
+
+Trame ≤ 512 Kio : `version u8 (= 1) | type u8 | corps`. Type inconnu, mauvaise version, champ hors bornes
+ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
+
+```
+Demandes                              corps
+1 SetTable     mode u8 (1 Discret, 2 Équilibré, 3 Rapide) | n_recv u16 (≤ 512) |
+               n × (relay_len u8 | relay | recv_id 32 | graine 32) | n_send u16 (≤ 512) |
+               n × (relay_len u8 | relay | send_id 32 | graine 32)   (identifiants uniques)
+2 Enqueue      send_id 32 | blob (BLOB_LEN)
+3 Recv         recv_id 32
+4 Ack          recv_id 32 | blob_id 32
+5 Prepare      relay_len u8 | relay | commande non signée (bloc de 16 Kio ; signée = refusée)
+6 Submit       ticket u64 | commande signée (bloc de 16 Kio)
+7 TakePending  send_id 32
+Réponses
+0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
+0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc de 16 Kio) |
+0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé
+```
+
+Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui
+vérifie en plus l'UID appelant ; deux autres transactions (hors format IPC) portent le jeton UnifiedPush
+(≤ 100 caractères) et le réveil.
+
+## 13. Questions ouvertes (à trancher avant implémentation)
 
 1. **Arti et services onion** — *tranchée* : client Arti (tâche 11, vérifié sur le vrai réseau Tor en
    CI) ; hébergement du relais par `tor` C (tâche 12, DECISIONS), Arti à réexaminer pour l'hébergement.

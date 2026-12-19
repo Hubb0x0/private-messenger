@@ -32,6 +32,10 @@ PERMISSIONS = {
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+    # Facteur (DECISIONS, « Facteur ») : verrou de réveil partiel, demande directe de l'exemption
+    # d'optimisation de la batterie (obligatoire en Discret et Équilibré, décision C).
+    "android.permission.WAKE_LOCK",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
     # Ajoutée par androidx.core pour les récepteurs dynamiques non exportés (signature).
     f"{PACKAGE}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }

@@ -2,7 +2,7 @@
 // Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
 #![allow(clippy::unwrap_used)]
 
-use pm_core::messenger::RelayAddress;
+use pm_proto::RelayAddress;
 use pm_transport::Connector;
 use pm_transport::tor::{TorConnector, TorDirs};
 

@@ -3,6 +3,9 @@
 //! **Réservé aux tests locaux.** [`TcpLink`] relie le cœur à un relais par TCP **direct**, sans Tor : il
 //! n'est utilisé par aucune application et cette crate n'est jamais livrée. En production, tout le trafic
 //! passe par le transport Tor (`pm-transport`, tâche 11).
+//!
+//! [`CoreLink`] branche le cœur directement sur un [`pm_transport::Link`] (connecteur TCP de test ou Tor),
+//! sans le facteur : il sert aux tests du transport avec de vrais clients.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -12,6 +15,23 @@ use std::time::Duration;
 use pm_core::Error;
 use pm_core::messenger::{RelayAddress, RelayLink};
 use pm_proto::{AuthKey, BLOCK_LEN, Command, Response, SessionNonce, SignedCommand};
+
+/// Le cœur sur un [`pm_transport::Link`], dans le même processus (tests uniquement : en production, le
+/// réseau n'est que dans le facteur).
+pub struct CoreLink<C: pm_transport::Connector>(pub pm_transport::Link<C>);
+
+impl<C: pm_transport::Connector> RelayLink for CoreLink<C> {
+    fn request(
+        &mut self,
+        relay: &RelayAddress,
+        command: Command,
+        key: Option<&AuthKey>,
+    ) -> pm_core::Result<Response> {
+        self.0
+            .request(relay, command, key)
+            .map_err(|_| Error::Network)
+    }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 

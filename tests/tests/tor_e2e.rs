@@ -27,7 +27,7 @@ use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress};
 use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::{ContactId, Trust};
 use pm_core::store::Store;
-use pm_transport::Link;
+use pm_e2e::CoreLink;
 use pm_transport::tor::{TorConnector, TorDirs, tor_link};
 
 /// Délai maximal pour l'amorçage d'Arti et la disponibilité des services onion.
@@ -63,7 +63,7 @@ fn patiently<T>(what: &str, mut op: impl FnMut() -> pm_core::Result<T>) -> T {
 struct Client {
     _dir: tempfile::TempDir,
     messenger: Messenger,
-    link: Link<TorConnector>,
+    link: CoreLink<TorConnector>,
 }
 
 fn client(device: u8) -> Client {
@@ -76,7 +76,7 @@ fn client(device: u8) -> Client {
     )
     .unwrap();
     let messenger = Messenger::new(&store.identity().unwrap()).unwrap();
-    let link = tor_link(&TorDirs::under(&dir.path().join("tor"))).unwrap();
+    let link = CoreLink(tor_link(&TorDirs::under(&dir.path().join("tor"))).unwrap());
     Client {
         _dir: dir,
         messenger,
@@ -145,7 +145,7 @@ fn full_conversation_through_tor_on_two_onion_relays() {
         "amorçage d'Arti + première requête via Tor : {:?}",
         started.elapsed()
     );
-    assert!(alice.link.connector().is_bootstrapped());
+    assert!(alice.link.0.connector().is_bootstrapped());
     let invitation = Invitation::from_link(&text).unwrap();
 
     // Bob accepte (ses files sur le relais B). Carol ne peut pas réutiliser l'invitation.

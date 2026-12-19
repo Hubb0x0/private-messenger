@@ -1125,3 +1125,140 @@ rien (le relais relie déjà la conversation par l'heure des dépôts) ; dans le
 l'annonce partira au prochain créneau de la file, comme tout dépôt (conception RT-15 présentée au
 propriétaire).
 
+
+## 2026-12-19 — Facteur : service d'arrière-plan sans coffre (décisions du propriétaire, conception A1/B/C/D)
+
+**Conception validée par le propriétaire** (règle 10) : la connexion persistante, active par défaut en
+modes Discret et Équilibré, est tenue par un **facteur** qui ne peut jamais ouvrir le coffre.
+
+- **Deux processus.** Le processus principal ouvre le coffre (identité, sessions libsignal, état MLS,
+  clé SQLCipher) et **n'a aucun accès réseau** (décision D). Le processus `:facteur` détient seul
+  l'unique client Tor (Arti) et ne connaît que le strict nécessaire pour déposer et relever : pour
+  chaque file, relais, identifiant et graine d'authentification (`pm_courier::Table`). Jamais la clé
+  d'identité, une session, l'état MLS, une clé de file (scellement) ni la clé du coffre.
+- **Sortie scellée.** Un vrai message est chiffré de bout en bout à l'écriture (app déverrouillée) et
+  confié au facteur, qui le dépose au prochain créneau de la file (rythme exponentiel par file, factices
+  de taille identique sinon : RT-15). **Entrée chiffrée.** Les blobs relevés sont gardés tels quels,
+  chiffrés, et traités seulement au déverrouillage (`Messenger::poll` sur `ChannelLink`).
+- **Commandes signées hors du facteur.** Ce qui exige la clé d'une file que le facteur n'a pas
+  (création de file, `KEY`, `DEL`, réveil) passe par `Prepare` (le facteur ouvre la session et renvoie
+  nonce + difficulté) puis `Submit` (commande signée, et preuve de travail faite, dans le principal) :
+  le facteur ne voit que la commande signée, liée à un ticket à usage unique.
+- **Crate `pm-courier`** sans dépendance au cœur, à libsignal, OpenMLS, Argon2 ni SQLite
+  (`tests/tests/courier_deps.rs`) ; `pm-transport` découplé du cœur (son seul SQLite est le cache public
+  de l'annuaire d'Arti, `tor-dirmgr`, vérifié par le même test). Règle semgrep
+  `transport-only-in-courier` : `pm_transport` n'apparaît que dans `ffi/src/courier.rs`.
+- **A1** : aucune notification de nouveau message en Discret et Équilibré tant que l'app est verrouillée
+  (le facteur ne sait pas distinguer un vrai message d'un factice, et ne doit pas le savoir). En Rapide
+  (pas de factices), notification sans contenu « nouveau message possible ».
+- **B** : au plus 512 blobs en attente et 512 relevés par file (2048 et 4096 au total) ; au-delà, le
+  facteur cesse de relever la file (rien n'est perdu côté relais, durée de vie des blobs) et refuse
+  d'ajouter à la sortie (« plein »).
+- **C** : exemption d'optimisation de la batterie obligatoire en Discret et Équilibré, demandée et
+  expliquée au premier lancement avec le coût estimé (données, batterie — chiffres de batterie marqués
+  « estimés » jusqu'aux mesures sur téléphone).
+- **D** : un seul client Tor, dans le facteur ; test `tests/tests/courier_process.rs` (le processus de
+  test joue le principal : aucun descripteur `socket:` ouvert, avec contre-épreuve).
+
+**Communication entre processus (ajout obligatoire 1).** Service lié **non exporté**
+(`android:exported="false"`, même application, processus `:facteur`), qui vérifie en plus l'UID appelant
+(`Binder.getCallingUid() == Process.myUid()`) à chaque transaction et refuse sinon. Messages au format
+strict et borné de `pm_courier::ipc` (version 1, trame ≤ 512 Kio, types fermés, aucun octet en trop,
+réponse `Refusé` sans effet à tout message invalide), fuzzés (`courier/fuzz`, cibles `courier_ipc` et
+`courier_state`, 5 min chacune sans plantage : 141 092 et 9 615 535 exécutions). Test Android : une app
+tierce simulée (autre UID) ne peut ni se lier au facteur ni lui faire exécuter une commande.
+
+**Type de service de premier plan (ajout obligatoire 2) : `remoteMessaging`.** Vérifié sur la
+documentation Android (pages « Foreground service timeouts », « Foreground service types », changements
+de comportement d'Android 16 et 17, consultées le 2026-12-19) :
+- Android 15 limite `dataSync` et `mediaProcessing` à 6 h par 24 h (`Service.onTimeout`, puis
+  `ForegroundServiceStartNotAllowedException`) : **inutilisables** pour un rythme 24 h sur 24.
+  `shortService` est limité à quelques minutes.
+- `remoteMessaging` (« transférer des messages texte d'un appareil à un autre ») n'a **aucune limite de
+  durée**, aucun prérequis d'exécution, seulement la permission
+  `FOREGROUND_SERVICE_REMOTE_MESSAGING` ; c'est exactement notre usage.
+- Android 16 ajoute des quotas aux *jobs* (JobScheduler/WorkManager), y compris pendant un service de
+  premier plan : le facteur n'utilise **aucun job**, sa boucle de créneaux vit dans le service.
+  Android 17 n'ajoute aucune limite aux services de premier plan ; il introduit des limites de mémoire
+  par app (le facteur reste petit : table + au plus 4096 blobs de 12 Kio ≈ 50 Mio au pire, borne B) et
+  la permission `ACCESS_LOCAL_NETWORK` (non concernée : Arti ne joint que des relais Tor sur Internet).
+- En Doze, une app exemptée d'optimisation de batterie garde le réseau et les verrous de réveil, mais les
+  alarmes restent différées : le facteur tient un **verrou de réveil partiel** pendant que le service
+  tourne et attend ses créneaux dans son propre fil (pas d'`AlarmManager`). Coût batterie : estimé,
+  à mesurer (docs/DEVICE_TESTING.md, test de 24 h écran éteint).
+- Alternatives écartées : `dataSync` (6 h/24 h), `specialUse` (justification libre, revue des stores,
+  aucun avantage), UnifiedPush seul (réveil par un tiers : reste disponible en option, désactivé par
+  défaut).
+
+**Après saisie ou perte (ajout obligatoire 3).** Bouton « renouveler toutes mes files »
+(`Messenger::renew_all_queues`) : pour chaque contact établi, nouvelle file de réception annoncée par la
+session chiffrée (`file déplacée`, type 15) et demande au contact de remplacer la file où nous écrivons
+(`renouvellement`, type 16, vide, au plus une fois par jour et par contact) ; les anciennes files sont
+relevées encore 3 jours (messages en vol) puis détruites (`DEL`). Les blobs encore dans le facteur du
+contact, adressés à l'ancienne file, sont repris et rescellés pour la nouvelle (au mieux). **Rotation
+automatique périodique proposée : intervalle aléatoire exponentiel de moyenne 30 jours** (réglable de 7
+à 365 jours ; aléatoire pour ne pas synchroniser les rotations de tous les contacts). Coût par contact et
+par rotation : ≈ 5 requêtes (≈ 160 Kio) + 3 jours de relève de l'ancienne file (≈ 18 Mio/jour en
+Discret, ≈ 55 Mio par rotation), soit ≈ 1,8 Mio/jour en moyenne (≈ +6 % sur ≈ 28 Mio/jour/contact en
+Discret). Les boîtes de groupe ne sont pas renouvelées par ce bouton (limite documentée ; leurs clés
+d'envoi changent déjà à chaque époque MLS, RT-12). Un relais qui voit l'ancienne et la nouvelle file
+peut les relier par le moment de la bascule (même relais) : documenté dans THREAT_MODEL.
+L'entretien (rotation, destruction après grâce, signe de vie quotidien) n'est fait que par
+`Messenger::maintain`, appelé par l'app au déverrouillage : jamais par une relève ni un réveil (A4).
+
+**Aucun journal (ajout obligatoire 4).** Le facteur n'écrit aucun journal ni aucun horodatage de vrai
+ou de faux dépôt dans un fichier : son état enregistré (`Courier::save`) ne contient aucune heure (test
+`saved_state_contains_no_time_and_round_trips`), ses créneaux sont retirés au chargement ; côté Android
+l'état est chiffré par une clé du Keystore et la règle semgrep `no-logging-android` s'applique.
+
+**Test retiré (règle 6) : `ffi/tests/bindings.rs`, bloc `verify_passphrase`.** La fonction
+`PmMessenger::verify_passphrase` servait à reverrouiller l'interface sans fermer le coffre (le service de
+connexion le gardait ouvert). La condition du propriétaire (« le service d'arrière-plan ne doit jamais
+avoir le coffre ouvert ») supprime ce mode : au verrouillage, le coffre est fermé et le déverrouillage le
+rouvre (`open`), ce qui vérifie la phrase de passe. La fonction et son test disparaissent ensemble ; le
+test de mauvaise phrase de passe à l'ouverture (`WrongCredentials`) reste.
+
+**Écritures à chaque créneau.** L'état du facteur est réécrit après **chaque** créneau, réel ou factice
+(`Courier::tick` le marque à modifier), et après chaque requête : sans cela, les dates d'écriture du
+fichier trahiraient les vrais dépôts (un factice ne change rien à l'état). Côté Android, la date de
+modification du fichier est en plus remise à zéro (`setLastModified(0)`) après chaque écriture. Test
+`every_slot_and_only_slots_or_requests_ask_for_a_save`.
+
+**Tests Android modifiés (règle 6).** Les tests du mode « Rester connecté en arrière-plan » de
+`AppTest.kt` (coffre resté ouvert, reverrouillage par `verify`, relève de secours toutes les 15 min)
+décrivaient le comportement que la condition du propriétaire interdit ; ils sont remplacés, pas
+désactivés, par `locking_always_closes_the_vault_while_the_courier_keeps_working` (le verrouillage ferme
+toujours le coffre), `first_launch_explains_the_rhythm_its_cost_and_requires_the_battery_exemption`,
+`renewing_every_queue_and_periodic_rotation_from_the_settings` et les tests de `FacteurTest.kt`. Les
+tests des réveils sont adaptés : le réveil est relayé au facteur même coffre fermé (il ne fait qu'une
+relève), au lieu d'exiger le mode arrière-plan. La liste blanche des permissions du test de manifeste
+gagne `WAKE_LOCK` (verrou de réveil partiel du facteur) et `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
+(décision C : exemption obligatoire en Discret et Équilibré, demandée directement) ; elle reste une liste
+fermée, toute autre permission fait échouer le test.
+
+**APK de debug et écran « Mesures (debug) ».** Le propriétaire n'a pas d'ordinateur : les mesures sur
+téléphone (test de 24 h, temps de preuve de travail de RT-06) se font dans un APK de debug produit par la
+CI (artefact `apk-debug-mesures`, 30 jours) et installé depuis le téléphone (docs/DEVICE_TESTING.md).
+L'écran et le code Binder `STATS` du facteur n'agissent que si `BuildConfig.DEBUG` (refusés dans la
+release, test `courier_measures_exist_only_in_the_debug_apk_and_stay_in_memory`) ; les compteurs restent
+en mémoire du facteur (ajout 4). L'APK de debug porte l'identifiant `app.privatemessenger.debug`
+(s'installe à côté de la release, coffre séparé). `pm_ffi::measure_pow` (calcul local borné à 22 bits et
+100 essais, aucun réseau) est présente dans la bibliothèque des deux APK mais n'est appelée que par cet
+écran (docs/FEATURES.md). Nouvelle action CI : `actions/upload-artifact` v7.0.2, épinglée par SHA
+(`cf430e030ddbb5b0abf93d22962f4752f3646cd9`), MIT, éditeur GitHub ; alternative écartée : publier l'APK
+de debug comme release GitHub (confusion avec les releases signées, tâche 24).
+
+**Portée de la règle semgrep `no-dynamic-code-rust` (D12).** Elle vise le code client. Deux tests
+d'intégration de `pm-e2e` (jamais livrés) doivent lancer des programmes : `courier_process.rs` (le facteur
+et le relais dans des processus séparés, condition pour lire la mémoire du facteur et compter les sockets
+du processus principal) et `courier_deps.rs` (`cargo tree`). Ces deux fichiers, nommément, sont exclus de
+la règle ; tout autre fichier Rust reste couvert.
+
+**Dépendances** (aucune nouvelle crate ; toutes déjà au verrou, `cargo deny`/`cargo audit` passent) :
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `pm-courier` → `rand` | 0.9 (verrou) | MIT OR Apache-2.0 | Tirage des créneaux et des factices | `getrandom` seul (pas de loi exponentielle) |
+| `pm-courier` → `zeroize` | 1.9 (verrou) | MIT OR Apache-2.0 | Effacement des graines et de l'état enregistré | — |
+| `pm-e2e` → `pm-courier`, `pm-relay`, `tokio` (dépendances normales) | espace de travail / 1.48 | AGPL-3.0-only / MIT | Binaires de test `pm-courier-child` et `pm-test-relay` (processus séparés) | relais dans le processus de test (rendrait le test « aucune socket » impossible) |
+| `pm-e2e` (dév.) → `libsignal-protocol`, `rand` | tag v0.109.3 / 0.9 | AGPL-3.0-only / MIT OR Apache-2.0 | Le test mémoire doit connaître la clé privée d'identité cherchée | exposer la clé depuis le cœur (interdit, A1) |

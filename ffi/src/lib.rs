@@ -28,6 +28,11 @@ use pm_core::store::{Store, StoredMessage};
 use pm_proto::{CoverRate, QueueLifetime};
 use zeroize::Zeroizing;
 
+mod courier;
+use courier::MessengerLink;
+pub use courier::{CourierChannel, CourierMode, CourierService, CourierTick};
+mod measure;
+pub use measure::{PowMeasure, measure_pow};
 #[cfg(feature = "in-process-relay")]
 mod in_process;
 #[cfg(feature = "in-process-relay")]
@@ -101,6 +106,13 @@ impl From<pm_core::Error> for MessengerError {
             E::Corrupted => Self::Corrupted,
             _ => Self::Internal,
         }
+    }
+}
+
+/// Échec d'un appel vers l'application (canal du facteur fermé) : traité comme un réseau indisponible.
+impl From<uniffi::UnexpectedUniFFICallbackError> for MessengerError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Network
     }
 }
 
@@ -358,14 +370,12 @@ pub enum MessengerEvent {
 #[derive(uniffi::Object)]
 pub struct PrivateMessenger {
     inner: Mutex<Inner>,
-    /// Dossier du coffre (pour vérifier la phrase de passe sans rouvrir Tor).
-    vault_dir: String,
 }
 
 struct Inner {
     store: Store,
     messenger: Messenger,
-    link: Box<dyn RelayLink + Send>,
+    link: Box<dyn MessengerLink>,
 }
 
 impl std::fmt::Debug for PrivateMessenger {
@@ -452,11 +462,7 @@ fn view(
 
 impl PrivateMessenger {
     /// Construit sur un lien quelconque (Tor pour l'application ; relais en mémoire pour les tests).
-    fn with_link(
-        store: Store,
-        link: Box<dyn RelayLink + Send>,
-        vault_dir: String,
-    ) -> Result<Arc<Self>> {
+    fn with_link(store: Store, link: Box<dyn MessengerLink>) -> Result<Arc<Self>> {
         let messenger = Messenger::load(&store)?;
         // Purge à l'ouverture : un message échu pendant que l'application était fermée ne reste pas
         // dans le coffre jusqu'à la prochaine relève réussie (red team RT-03).
@@ -467,7 +473,6 @@ impl PrivateMessenger {
                 messenger,
                 link,
             }),
-            vault_dir,
         }))
     }
 
@@ -504,12 +509,12 @@ impl PrivateMessenger {
 /// Lien qui enregistre l'état dans le coffre avant chaque envoi chiffré : un arrêt brutal après le
 /// dépôt ne peut pas faire réutiliser une clé de message au redémarrage (red team RT-11).
 struct Durable<'a> {
-    link: &'a mut (dyn RelayLink + Send),
+    link: &'a mut dyn MessengerLink,
     store: &'a Store,
 }
 
 impl<'a> Durable<'a> {
-    fn new(link: &'a mut (dyn RelayLink + Send), store: &'a Store) -> Self {
+    fn new(link: &'a mut dyn MessengerLink, store: &'a Store) -> Self {
         Self { link, store }
     }
 }
@@ -526,6 +531,10 @@ impl RelayLink for Durable<'_> {
 
     fn checkpoint(&mut self, state: &Messenger) -> pm_core::Result<()> {
         state.save(self.store)
+    }
+
+    fn take_pending(&mut self, send_id: &pm_proto::SendId) -> pm_core::Result<Vec<pm_proto::Blob>> {
+        self.link.take_pending(send_id)
     }
 }
 
@@ -690,52 +699,81 @@ impl Inner {
 
 #[uniffi::export]
 impl PrivateMessenger {
-    /// Crée un coffre neuf dans `vault_dir` (dossier existant, vide) et démarre Tor (données Tor dans
-    /// `tor_dir`). `device_secret` : 32 octets protégés par le keystore matériel.
+    /// Crée un coffre neuf dans `vault_dir` (dossier existant, vide). `device_secret` : 32 octets
+    /// protégés par le keystore matériel. Tout le réseau passe par le facteur (`courier`, service lié du
+    /// processus `:facteur`) : ce processus n'ouvre aucune connexion.
     #[uniffi::constructor]
     pub fn create(
         vault_dir: String,
-        tor_dir: String,
         passphrase: Vec<u8>,
         device_secret: Vec<u8>,
+        courier: Arc<dyn CourierChannel>,
     ) -> Result<Arc<Self>> {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
-        let link =
-            pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
-        Self::with_link(store, Box::new(link), vault_dir)
+        let link = pm_core::courier::ChannelLink::new(courier::Foreign(courier));
+        Self::with_link(store, Box::new(link))
     }
 
-    /// Ouvre un coffre existant et démarre Tor.
+    /// Ouvre un coffre existant (réseau par le facteur, comme [`PrivateMessenger::create`]).
     #[uniffi::constructor]
     pub fn open(
         vault_dir: String,
-        tor_dir: String,
         passphrase: Vec<u8>,
         device_secret: Vec<u8>,
+        courier: Arc<dyn CourierChannel>,
     ) -> Result<Arc<Self>> {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
-        let link =
-            pm_transport::tor::tor_link(&pm_transport::tor::TorDirs::under(Path::new(&tor_dir)))?;
-        Self::with_link(store, Box::new(link), vault_dir)
+        let link = pm_core::courier::ChannelLink::new(courier::Foreign(courier));
+        Self::with_link(store, Box::new(link))
     }
 
-    /// Vérifie la phrase de passe (et le secret d'appareil) en ouvrant le coffre une seconde fois, sans
-    /// Tor : déverrouillage de l'interface quand le coffre est resté ouvert pour les notifications
-    /// (tâche 21). Faux si elle est incorrecte.
-    pub fn verify_passphrase(&self, passphrase: Vec<u8>, device_secret: Vec<u8>) -> Result<bool> {
-        let (passphrase, device_secret) =
-            (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
-        match Self::open_vault(&self.vault_dir, &passphrase, &device_secret) {
-            Ok(_) => Ok(true),
-            Err(MessengerError::WrongCredentials) => Ok(false),
-            Err(e) => Err(e),
-        }
+    /// Confie au facteur la table des files et le rythme (au déverrouillage, après chaque changement de
+    /// contact ou de file, et quand l'utilisateur change de rythme). Le facteur ne reçoit que relais,
+    /// identifiants et graines d'authentification.
+    pub fn sync_courier(&self, mode: CourierMode) -> Result<()> {
+        let mut inner = self.lock()?;
+        let table = inner.messenger.courier_table(mode.into());
+        Ok(inner.link.set_table(table)?)
+    }
+
+    /// Entretien des files (signe de vie quotidien, rotation automatique, destruction des anciennes
+    /// files) : au déverrouillage puis périodiquement tant que l'application est ouverte.
+    pub fn maintain(&self) -> Result<()> {
+        self.run(|i| {
+            let at = now();
+            i.messenger
+                .maintain(&mut Durable::new(i.link.as_mut(), &i.store), at);
+            Ok(())
+        })
+    }
+
+    /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : nouvelles files pour
+    /// chaque conversation, annoncées chiffrées aux contacts, qui changent aussi les leurs ; les
+    /// anciennes sont abandonnées. Renvoie le nombre de conversations renouvelées.
+    pub fn renew_all_queues(&self) -> Result<u32> {
+        self.run(|i| {
+            let at = now();
+            let n = i
+                .messenger
+                .renew_all_queues(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
+            Ok(u32::try_from(n).unwrap_or(u32::MAX))
+        })
+    }
+
+    /// Rotation automatique des files : période moyenne en jours (7 à 365) ou `None` (désactivée).
+    pub fn set_rotation(&self, days: Option<u32>) -> Result<()> {
+        self.run(|i| Ok(i.messenger.set_rotation(days)?))
+    }
+
+    /// Période moyenne de rotation automatique des files, en jours (`None` : désactivée).
+    pub fn rotation(&self) -> Result<Option<u32>> {
+        Ok(self.lock()?.messenger.rotation())
     }
 
     /// Publie une invitation (file créée sur `relay`) ; renvoie le lien à usage unique (aussi contenu du

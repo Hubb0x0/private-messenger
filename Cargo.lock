@@ -3912,6 +3912,7 @@ dependencies = [
  "openmls_rust_crypto",
  "openmls_traits",
  "p256",
+ "pm-courier",
  "pm-proto",
  "pm-relay",
  "pm-wake",
@@ -3926,14 +3927,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-courier"
+version = "0.0.1"
+dependencies = [
+ "pm-proto",
+ "pm-relay",
+ "rand 0.9.5",
+ "zeroize",
+]
+
+[[package]]
 name = "pm-e2e"
 version = "0.0.1"
 dependencies = [
+ "libsignal-protocol",
  "pm-core",
+ "pm-courier",
  "pm-proto",
  "pm-relay",
  "pm-transport",
  "pm-wake",
+ "rand 0.9.5",
  "tempfile",
  "tokio",
 ]
@@ -3943,6 +3957,7 @@ name = "pm-ffi"
 version = "0.0.1"
 dependencies = [
  "pm-core",
+ "pm-courier",
  "pm-proto",
  "pm-relay",
  "pm-transport",
@@ -4013,8 +4028,6 @@ name = "pm-transport"
 version = "0.0.1"
 dependencies = [
  "arti-client",
- "libsignal-protocol",
- "pm-core",
  "pm-proto",
  "pm-relay",
  "rand 0.9.5",

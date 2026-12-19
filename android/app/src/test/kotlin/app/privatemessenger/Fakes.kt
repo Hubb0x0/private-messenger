@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
+import app.privatemessenger.facteur.FacteurStats
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.CourierChannel
+import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MemberView
@@ -27,6 +30,12 @@ class FakeState {
     var noise = 0
     var counter = 0
     val qr = byteArrayOf(7, 0, -1, 42)
+
+    /** Rythme de la dernière table confiée au facteur (`null` : jamais). */
+    var courierMode: CourierMode? = null
+
+    /** Période de rotation des files (jours). */
+    var rotation: UInt? = null
 
     /** Inscription de réveil (relais, service, réveils factices), comme le cœur la garde. */
     var wake: Triple<String, PushService, CoverWakes>? = null
@@ -175,7 +184,25 @@ class FakeBackend(private val s: FakeState) : Backend {
         return ok
     }
 
-    override fun verifyPassphrase(passphrase: ByteArray, deviceSecret: ByteArray): Boolean = unused()
+    override fun syncCourier(mode: CourierMode) {
+        open().calls += "syncCourier"
+        s.courierMode = mode
+    }
+
+    override fun maintain() {
+        open().calls += "maintain"
+    }
+
+    override fun renewAllQueues(): UInt {
+        open().calls += "renewAllQueues"
+        return s.contacts.size.toUInt()
+    }
+
+    override fun setRotation(days: UInt?) {
+        open().rotation = days
+    }
+
+    override fun rotation(): UInt? = open().rotation
 
     override fun preference(name: String): String? = open().prefs[name]
 
@@ -213,12 +240,6 @@ class FakeFactory : BackendFactory {
         return FakeBackend(state).also { opened += it }
     }
 
-    override fun verify(backend: Backend, passphrase: ByteArray): Boolean {
-        received += passphrase
-        check(!(backend as FakeBackend).closed) { "coffre fermé" }
-        return passphrase.contentEquals(stored)
-    }
-
     override fun open(passphrase: ByteArray): Backend {
         received += passphrase
         if (!passphrase.contentEquals(stored ?: throw MessengerException.Vault())) {
@@ -251,13 +272,64 @@ class FakeDistributors : PushDistributors {
     fun lastToken(): String = sent.last { it.startsWith("register ") }.substringAfterLast(' ')
 }
 
+/** Faux facteur : enregistre ce que le processus principal lui demande. */
+class FakeCourier : CourierControl {
+    var started = 0
+    var released = 0
+    val wakes = mutableListOf<String>()
+    val tokens = mutableListOf<String?>()
+    var stats: FacteurStats? = null
+
+    override fun stats() = stats
+
+    override fun start() {
+        started++
+    }
+
+    override fun channel(): CourierChannel = throw AssertionError("le faux cœur n'utilise pas de canal")
+
+    override fun release() {
+        released++
+    }
+
+    override fun wake(token: String) {
+        wakes += token
+    }
+
+    override fun setWakeToken(token: String?) {
+        tokens += token
+    }
+}
+
+/** Fausse exemption de batterie. */
+class FakeBattery : BatteryExemption {
+    var exempt = true
+    var requests = 0
+
+    override fun granted(): Boolean = exempt
+
+    override fun request() {
+        requests++
+    }
+}
+
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
 class TestApplication : PmApplication() {
     val factory = FakeFactory()
     val distributors = FakeDistributors()
+    val courier = FakeCourier()
+    val battery = FakeBattery()
+    val measured = mutableListOf<Int>()
     var clock = 0L
 
-    override fun createFactory(): BackendFactory = factory
+    override fun createPowMeter(): PowMeter = PowMeter { bits, runs ->
+        measured += bits
+        PowResult(bits, runs, meanMs = 1L shl (bits - 18), maxMs = 1L shl (bits - 16))
+    }
+
+    override fun createCourier(): CourierControl = courier
+    override fun createFactory(courier: CourierControl): BackendFactory = factory
+    override fun createBattery(): BatteryExemption = battery
     override fun createDistributors(): PushDistributors = distributors
     override fun ioDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun now(): Long = clock

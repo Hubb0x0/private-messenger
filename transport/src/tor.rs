@@ -14,11 +14,10 @@ use std::sync::Arc;
 
 use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
 use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
-use pm_core::Error;
-use pm_core::messenger::RelayAddress;
+use pm_proto::RelayAddress;
 use tor_rtcompat::PreferredRuntime;
 
-use crate::{Connector, IsolationKey, Link};
+use crate::{Connector, IsolationKey, Link, NetError, NetResult};
 
 /// Dossiers d'état et de cache d'Arti.
 #[derive(Clone, Debug)]
@@ -52,7 +51,7 @@ impl std::fmt::Debug for TorConnector {
 
 impl TorConnector {
     /// Crée le client Tor dans le contexte du runtime, **sans** se connecter au réseau.
-    pub fn new(runtime: &tokio::runtime::Runtime, dirs: &TorDirs) -> pm_core::Result<Self> {
+    pub fn new(runtime: &tokio::runtime::Runtime, dirs: &TorDirs) -> NetResult<Self> {
         // rustls 0.23 exige un fournisseur cryptographique explicite : `ring` (règle 1). Il est déprécié
         // faute d'échange post-quantique ; dérogation limitée à cette seule ligne, décidée par le
         // propriétaire : DECISIONS.md, « Tâche 11 », option (b), à réexaminer en Phase 5 (aws-lc-rs).
@@ -62,12 +61,12 @@ impl TorConnector {
         let _guard = runtime.enter();
         let config = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache)
             .build()
-            .map_err(|_| Error::Network)?;
+            .map_err(|_| NetError)?;
         let client = TorClient::builder()
             .config(config)
             .bootstrap_behavior(BootstrapBehavior::OnDemand)
             .create_unbootstrapped()
-            .map_err(|_| Error::Network)?;
+            .map_err(|_| NetError)?;
         Ok(Self { client })
     }
 
@@ -114,12 +113,12 @@ impl Connector for TorConnector {
 }
 
 /// Lien de production : client Tor et runtime dédiés.
-pub fn tor_link(dirs: &TorDirs) -> pm_core::Result<Link<TorConnector>> {
+pub fn tor_link(dirs: &TorDirs) -> NetResult<Link<TorConnector>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
-        .map_err(|_| Error::Network)?;
+        .map_err(|_| NetError)?;
     let connector = TorConnector::new(&runtime, dirs)?;
     Ok(Link::with_runtime(runtime, connector))
 }

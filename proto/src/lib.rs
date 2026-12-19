@@ -75,6 +75,41 @@ impl std::fmt::Display for ProtoError {
 
 impl std::error::Error for ProtoError {}
 
+/// Longueur maximale d'une adresse de relais.
+pub const MAX_RELAY_ADDRESS_LEN: usize = 255;
+
+/// Adresse d'un relais (`hôte:port`, hôte typiquement en `.onion`). Caractères autorisés :
+/// `a-z`, `0-9`, `.`, `-`, `:` ; longueur 1 à 255.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RelayAddress(String);
+
+impl RelayAddress {
+    /// Valide une adresse.
+    pub fn new(s: &str) -> Result<Self> {
+        let ok = !s.is_empty()
+            && s.len() <= MAX_RELAY_ADDRESS_LEN
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-:".contains(&b));
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(ProtoError::Malformed)
+        }
+    }
+
+    /// Adresse textuelle.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RelayAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Le choix des relais est une métadonnée : jamais dans une sortie de débogage.
+        f.write_str("RelayAddress(<masqué>)")
+    }
+}
+
 /// Résultat du protocole.
 pub type Result<T> = std::result::Result<T, ProtoError>;
 

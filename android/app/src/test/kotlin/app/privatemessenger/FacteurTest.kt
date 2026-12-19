@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger
+
+import app.privatemessenger.facteur.SlotStats
+import app.privatemessenger.facteur.FacteurStats
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.os.Parcel
+import android.os.Process
+import androidx.test.core.app.ApplicationProvider
+import app.privatemessenger.facteur.FacteurBinder
+import app.privatemessenger.facteur.FacteurService
+import app.privatemessenger.facteur.shouldNotify
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBinder
+
+/**
+ * Le facteur et son unique point d'entrée (ajout obligatoire 1 du propriétaire) : service lié non
+ * exporté, dans son propre processus, et vérification de l'UID appelant à chaque transaction.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApplication::class, sdk = [36])
+class FacteurTest {
+    private class Recorder : FacteurBinder.Handler {
+        val calls = mutableListOf<String>()
+
+        override fun call(request: ByteArray): ByteArray {
+            calls += "call ${request.size}"
+            return byteArrayOf(0x81.toByte())
+        }
+
+        override fun wake(token: String) {
+            calls += "wake $token"
+        }
+
+        override fun stats(): FacteurStats {
+            calls += "stats"
+            return FacteurStats(3_600_000, 55, 400_000, 60)
+        }
+
+        override fun setWakeToken(token: String?) {
+            calls += "token $token"
+        }
+    }
+
+    private fun transact(binder: FacteurBinder, code: Int, write: (Parcel) -> Unit): Pair<Boolean, ByteArray?> {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            write(data)
+            data.setDataPosition(0)
+            val ok = binder.transact(code, data, reply, 0)
+            reply.setDataPosition(0)
+            // Une exception levée par onTransact est écrite dans la réponse par Binder (code négatif,
+            // EX_SECURITY = -1) : aucune réponse dans ce cas.
+            val size = if (ok && code == FacteurBinder.CALL && reply.dataAvail() >= 4) reply.readInt() else -1
+            val answer = if (size >= 0) ByteArray(size).also { reply.readByteArray(it) } else null
+            return ok to answer
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun request(bytes: ByteArray): (Parcel) -> Unit = {
+        it.writeInt(bytes.size)
+        it.writeByteArray(bytes)
+    }
+
+    @Test
+    fun the_courier_runs_in_its_own_process_and_is_not_exported() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val info = context.packageManager.getServiceInfo(
+            ComponentName(context, FacteurService::class.java),
+            PackageManager.GET_META_DATA,
+        )
+        assertFalse("aucune autre application ne peut se lier au facteur", info.exported)
+        assertTrue(info.processName.endsWith(":facteur"))
+        assertEquals(null, info.permission)
+        // Le processus principal ne crée rien d'autre de lié au réseau : le seul service est le facteur.
+        val services = context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.GET_SERVICES)
+            .services.orEmpty()
+        assertEquals(listOf(FacteurService::class.java.name), services.map { it.name })
+    }
+
+    @Test
+    fun a_third_party_app_can_neither_bind_nor_command_the_courier() {
+        val handler = Recorder()
+        val binder = FacteurBinder(Process.myUid(), handler)
+        val stranger = Process.myUid() + 1
+        for ((code, write) in listOf<Pair<Int, (Parcel) -> Unit>>(
+            FacteurBinder.CALL to request(byteArrayOf(1, 7, 7)),
+            FacteurBinder.WAKE to { p -> p.writeString("jeton") },
+            FacteurBinder.TOKEN to { p -> p.writeString("jeton-de-l-attaquant") },
+        )) {
+            ShadowBinder.setCallingUid(stranger)
+            try {
+                val (_, answer) = transact(binder, code, write)
+                assertEquals("commande $code : aucune réponse pour un autre UID", null, answer)
+            } catch (e: SecurityException) {
+                // Refus attendu (exception propagée directement).
+            } finally {
+                ShadowBinder.reset()
+            }
+        }
+        assertTrue("rien n'a été lu ni exécuté", handler.calls.isEmpty())
+
+        // Notre propre UID : accepté.
+        ShadowBinder.setCallingUid(Process.myUid())
+        val (ok, answer) = transact(binder, FacteurBinder.CALL, request(byteArrayOf(1, 7, 7)))
+        assertTrue(ok)
+        assertArrayEquals(byteArrayOf(0x81.toByte()), answer)
+        assertEquals(listOf("call 3"), handler.calls)
+        ShadowBinder.reset()
+    }
+
+    @Test
+    fun courier_measures_exist_only_in_the_debug_apk_and_stay_in_memory() {
+        val handler = Recorder()
+        ShadowBinder.setCallingUid(Process.myUid())
+        try {
+            assertFalse("release : code refusé", transact(FacteurBinder(Process.myUid(), handler), FacteurBinder.STATS) { }.first)
+            assertTrue(handler.calls.isEmpty())
+            val debug = FacteurBinder(Process.myUid(), handler, debug = true)
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                assertTrue(debug.transact(FacteurBinder.STATS, data, reply, 0))
+                reply.setDataPosition(0)
+                assertEquals(listOf(3_600_000L, 55L, 400_000L, 60L), List(4) { reply.readLong() })
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+            ShadowBinder.setCallingUid(Process.myUid() + 1)
+            handler.calls.clear()
+            // Autre UID : exception (propagée ou écrite dans la réponse), rien n'est lu.
+            runCatching { transact(debug, FacteurBinder.STATS) { } }
+            assertTrue("autre UID : refusé", handler.calls.isEmpty())
+        } finally {
+            ShadowBinder.reset()
+        }
+
+        // Compteurs : écart maximal, y compris l'attente en cours (facteur arrêté par le système).
+        val stats = SlotStats(startMs = 1_000)
+        stats.fired(61_000)
+        stats.fired(91_000)
+        val s = stats.snapshot(nowMs = 100_000, expectedPerHour = 60)
+        assertEquals(2L, s.slots)
+        assertEquals(60_000L, s.maxGapMs)
+        assertEquals(99_000L, s.elapsedMs)
+        assertEquals(1L, s.expectedSlots)
+        assertEquals(1_909_000L, stats.snapshot(nowMs = 2_000_000, expectedPerHour = 60).maxGapMs)
+    }
+
+    @Test
+    fun malformed_or_oversized_transactions_are_refused_without_effect() {
+        val handler = Recorder()
+        val binder = FacteurBinder(Process.myUid(), handler)
+        ShadowBinder.setCallingUid(Process.myUid())
+        try {
+            assertFalse(transact(binder, FacteurBinder.CALL) { it.writeInt(FacteurBinder.MAX_FRAME + 1) }.first)
+            assertFalse(transact(binder, FacteurBinder.CALL) { it.writeInt(-1) }.first)
+            assertFalse(transact(binder, FacteurBinder.WAKE) { it.writeString("x".repeat(FacteurBinder.MAX_TOKEN + 1)) }.first)
+            assertFalse(transact(binder, FacteurBinder.WAKE) { it.writeString("") }.first)
+            assertFalse(transact(binder, FacteurBinder.TOKEN) { it.writeString("") }.first)
+            assertFalse("code inconnu", transact(binder, FacteurBinder.CALL + 40) { }.first)
+            assertTrue(handler.calls.isEmpty())
+            assertTrue(transact(binder, FacteurBinder.TOKEN) { it.writeString(null) }.first)
+            assertEquals(listOf("token null"), handler.calls)
+        } finally {
+            ShadowBinder.reset()
+        }
+    }
+
+    @Test
+    fun notifications_only_in_fast_mode_while_the_app_is_locked() {
+        // Décision A1 : jamais en Discret ni en Équilibré (le facteur ne distingue pas vrai et factice).
+        assertFalse(shouldNotify(fast = false, received = 3, appBound = false))
+        assertFalse(shouldNotify(fast = true, received = 0, appBound = false))
+        assertFalse("application déverrouillée : elle notifie elle-même", shouldNotify(fast = true, received = 1, appBound = true))
+        assertTrue(shouldNotify(fast = true, received = 1, appBound = false))
+    }
+}

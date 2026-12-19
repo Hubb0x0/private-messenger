@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger.facteur
+
+import android.os.Binder
+import android.os.Parcel
+import java.security.MessageDigest
+
+/**
+ * Le facteur (processus `:facteur`) : seul processus de l'application qui parle au réseau (Tor), et qui
+ * ne peut jamais ouvrir le coffre. Il ne connaît que la table des files (relais, identifiants, graines
+ * d'authentification), les blobs chiffrés en attente de dépôt et les blobs relevés, encore chiffrés.
+ * Ce paquet ne référence ni le coffre, ni le cœur, ni le secret de l'appareil, ni le modèle de
+ * l'application (règle semgrep `facteur-never-touches-the-vault`).
+ */
+interface CourierEngine {
+    /** Message IPC du processus principal (format strict `pm_courier::ipc`) ; renvoie la réponse. */
+    fun handle(request: ByteArray, nowMs: Long): ByteArray
+
+    /** Exécute au plus un créneau échu ; renvoie le délai avant le prochain et le nombre de blobs reçus. */
+    fun tick(nowMs: Long): Tick
+
+    /** Délai avant le prochain créneau (`null` : aucune file). */
+    fun nextInMs(nowMs: Long): Long?
+
+    /** Réveil UnifiedPush : relève une fois chaque file ; renvoie le nombre de blobs reçus. */
+    fun collectNow(): Int
+
+    /** État à enregistrer (après chaque créneau et chaque requête), `null` s'il n'y a rien à écrire. */
+    fun takeState(): ByteArray?
+
+    /** Rythme « Rapide » (sans factices) : seul cas où une notification sans contenu est permise (A1). */
+    fun fast(): Boolean
+
+    /** Créneaux attendus par heure pour la table et le rythme actuels (mesures de debug). */
+    fun expectedPerHour(): Long
+}
+
+/** Résultat d'un créneau ; [fired] : un créneau a été exécuté. */
+data class Tick(val nextInMs: Long?, val received: Int, val fired: Boolean = false)
+
+/** Mesures du facteur pour l'écran « Mesures (debug) » (test de 24 h, docs/DEVICE_TESTING.md). */
+data class FacteurStats(val elapsedMs: Long, val slots: Long, val maxGapMs: Long, val expectedPerHour: Long) {
+    /** Créneaux attendus depuis le démarrage du facteur, au rythme actuel. */
+    val expectedSlots: Long get() = elapsedMs * expectedPerHour / HOUR_MS
+
+    private companion object {
+        const val HOUR_MS = 3_600_000L
+    }
+}
+
+/**
+ * Compteurs de créneaux, **en mémoire seulement** (ajout 4 du propriétaire : aucun journal ni horodatage
+ * de dépôt écrit dans un fichier) ; remis à zéro à chaque démarrage du processus. L'écart maximal tient
+ * compte de l'attente en cours : un facteur arrêté par le système se voit.
+ */
+class SlotStats(private val startMs: Long) {
+    private var slots = 0L
+    private var lastMs = startMs
+    private var maxGapMs = 0L
+
+    @Synchronized
+    fun fired(nowMs: Long) {
+        maxGapMs = maxOf(maxGapMs, nowMs - lastMs)
+        lastMs = nowMs
+        slots++
+    }
+
+    @Synchronized
+    fun snapshot(nowMs: Long, expectedPerHour: Long): FacteurStats =
+        FacteurStats(nowMs - startMs, slots, maxOf(maxGapMs, nowMs - lastMs), expectedPerHour)
+}
+
+/**
+ * Notification « nouveau message possible » (décision A1 du propriétaire) : jamais en Discret ni en
+ * Équilibré (le facteur ne distingue pas un vrai message d'un factice, et ne doit pas le pouvoir) ; en
+ * Rapide, seulement si quelque chose est arrivé et que l'application est verrouillée (aucun client lié).
+ */
+fun shouldNotify(fast: Boolean, received: Int, appBound: Boolean): Boolean = fast && received > 0 && !appBound
+
+/**
+ * Point d'entrée du processus principal (service lié **non exporté**). Défense en profondeur : chaque
+ * transaction vérifie l'UID appelant ; un autre UID est refusé sans que rien ne soit lu ni exécuté.
+ * Formats bornés : requête IPC ≤ [MAX_FRAME] octets, jeton UnifiedPush ≤ [MAX_TOKEN] caractères.
+ */
+class FacteurBinder(
+    private val ownUid: Int,
+    private val handler: Handler,
+    /** Vrai seulement dans l'APK de debug : active [STATS] (mesures, aucune donnée de l'utilisateur). */
+    private val debug: Boolean = false,
+) : Binder() {
+    /** Ce que le binder fait faire au service. */
+    interface Handler {
+        /** Requête IPC (déjà bornée) ; renvoie la réponse. */
+        fun call(request: ByteArray): ByteArray
+
+        /** Réveil UnifiedPush relayé par le processus principal (jeton à vérifier). */
+        fun wake(token: String)
+
+        /** Jeton UnifiedPush en vigueur (`null` : réveils désactivés). */
+        fun setWakeToken(token: String?)
+
+        /** Mesures en mémoire (APK de debug seulement). */
+        fun stats(): FacteurStats
+    }
+
+    /** Vrai si l'appelant est notre application ; à appeler en tête de chaque transaction. */
+    fun callerAllowed(): Boolean = getCallingUid() == ownUid
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (code == INTERFACE_TRANSACTION || code == DUMP_TRANSACTION) return super.onTransact(code, data, reply, flags)
+        if (!callerAllowed()) throw SecurityException("appelant refusé")
+        when (code) {
+            CALL -> {
+                val len = data.readInt()
+                if (len < 0 || len > MAX_FRAME || reply == null) return false
+                val request = ByteArray(len)
+                data.readByteArray(request)
+                try {
+                    val answer = handler.call(request)
+                    reply.writeInt(answer.size)
+                    reply.writeByteArray(answer)
+                } finally {
+                    request.fill(0)
+                }
+            }
+            WAKE -> {
+                val token = data.readString()?.takeIf { it.isNotEmpty() && it.length <= MAX_TOKEN } ?: return false
+                handler.wake(token)
+            }
+            TOKEN -> {
+                val token = data.readString()
+                if (token != null && (token.isEmpty() || token.length > MAX_TOKEN)) return false
+                handler.setWakeToken(token)
+            }
+            STATS -> {
+                if (!debug || reply == null) return false
+                val s = handler.stats()
+                reply.writeLong(s.elapsedMs)
+                reply.writeLong(s.slots)
+                reply.writeLong(s.maxGapMs)
+                reply.writeLong(s.expectedPerHour)
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    companion object {
+        /** Requête IPC vers le facteur. */
+        const val CALL = FIRST_CALL_TRANSACTION
+
+        /** Réveil UnifiedPush. */
+        const val WAKE = FIRST_CALL_TRANSACTION + 1
+
+        /** Jeton UnifiedPush. */
+        const val TOKEN = FIRST_CALL_TRANSACTION + 2
+
+        /** Mesures du facteur (APK de debug seulement ; refusé sinon). */
+        const val STATS = FIRST_CALL_TRANSACTION + 3
+
+        /** Taille maximale d'une requête IPC (`pm_courier::ipc::MAX_FRAME`). */
+        const val MAX_FRAME = 512 * 1024
+
+        /** Taille maximale d'un jeton UnifiedPush (spécification AND_3). */
+        const val MAX_TOKEN = 100
+    }
+}
+
+/** Comparaison en temps constant de deux jetons. */
+fun sameToken(a: String, b: String): Boolean = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())

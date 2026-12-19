@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Règles (CLAUDE.md §5.6, D12, F18) : aucune sauvegarde (allowBackup, règles d'extraction vides),
-  aucun service Google, aucun chargement de code dynamique. INTERNET : Tor (Arti) uniquement.
+  aucun service Google, aucun chargement de code dynamique. INTERNET : Tor (Arti) uniquement, et
+  seulement dans le processus `:facteur` (décision D : le processus principal, qui ouvre le coffre, n'a
+  aucun accès réseau ; vérifié par tests/tests/courier_process.rs et les règles semgrep).
   CAMERA : lecture des QR (invitation, vérification), demandée au moment de l'usage.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -9,10 +11,17 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Tâche 21 : notifications sans contenu et service de connexion en arrière-plan (optionnel). -->
+    <!--
+      Facteur (décisions A1/C du propriétaire) : notifications sans contenu (Rapide seulement, app
+      verrouillée), service de premier plan « messagerie à distance » (aucune limite de durée sur
+      Android 15 à 17), verrou de réveil partiel (créneaux écran éteint) et demande directe d'exemption
+      d'optimisation de la batterie (obligatoire en Discret et Équilibré).
+    -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Réveils UnifiedPush (désactivés par défaut) : voir les distributeurs installés (Android 11+). -->
     <queries>
@@ -45,8 +54,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!--
+          Facteur : processus séparé, service lié NON exporté (aucune autre application ne peut s'y lier ;
+          l'UID appelant est en plus vérifié à chaque transaction). Seul détenteur du client Tor ; ne voit
+          jamais le coffre.
+        -->
         <service
-            android:name=".ConnectionService"
+            android:name=".facteur.FacteurService"
+            android:process=":facteur"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
         <!--

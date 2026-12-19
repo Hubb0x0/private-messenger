@@ -25,12 +25,21 @@ android {
         release {
             isMinifyEnabled = false
         }
+        // APK de debug (mesures sur téléphone) : identifiant distinct, installable à côté de la release
+        // sans la remplacer ni partager ses données.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        // BuildConfig.DEBUG : écran « Mesures (debug) » et mesures du facteur, inactifs dans la release.
+        buildConfig = true
+    }
     // Dossiers produits avant Gradle par scripts/android-build.sh (chemins fixes, pas de tâche Gradle).
     sourceSets["main"].kotlin.directories.add(layout.buildDirectory.dir("rust/bindings").get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs").get().asFile.path)

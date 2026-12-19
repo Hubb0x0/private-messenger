@@ -149,6 +149,95 @@ impl RelayLink for Link {
     }
 }
 
+impl crate::courier::MessengerLink for Link {
+    /// Lien direct de test : rien n'est différé, aucune table.
+    fn set_table(&mut self, _table: pm_core::courier::Table) -> pm_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Réseau du facteur sur le relais en mémoire (tests du chemin principal → facteur → relais).
+struct CourierNet {
+    link: Link,
+    tickets: std::collections::HashMap<u64, (Command, pm_proto::SessionNonce)>,
+    next: u64,
+}
+
+impl pm_courier::Network for CourierNet {
+    fn request(
+        &mut self,
+        relay: &RelayAddress,
+        command: Command,
+        key: Option<&AuthKey>,
+    ) -> std::result::Result<Response, pm_courier::Unreachable> {
+        self.link
+            .request(relay, command, key)
+            .map_err(|_| pm_courier::Unreachable)
+    }
+
+    fn prepare(
+        &mut self,
+        _relay: &RelayAddress,
+        command: &Command,
+    ) -> std::result::Result<pm_courier::Prepared, pm_courier::Unreachable> {
+        if !self.link.reachable.load(Ordering::SeqCst) {
+            return Err(pm_courier::Unreachable);
+        }
+        let (nonce, pow_bits) = {
+            let mut st = self
+                .link
+                .messages
+                .lock()
+                .map_err(|_| pm_courier::Unreachable)?;
+            (st.session_nonce(), st.pow_bits())
+        };
+        self.next = self.next.wrapping_add(1);
+        self.tickets.insert(self.next, (command.clone(), nonce));
+        Ok(pm_courier::Prepared {
+            ticket: self.next,
+            nonce,
+            pow_bits,
+        })
+    }
+
+    fn submit(
+        &mut self,
+        ticket: u64,
+        signed: &SignedCommand,
+    ) -> std::result::Result<Response, pm_courier::Unreachable> {
+        let (command, nonce) = self
+            .tickets
+            .remove(&ticket)
+            .ok_or(pm_courier::Unreachable)?;
+        if signed.command() != &command || !self.link.reachable.load(Ordering::SeqCst) {
+            return Err(pm_courier::Unreachable);
+        }
+        let mut st = self
+            .link
+            .messages
+            .lock()
+            .map_err(|_| pm_courier::Unreachable)?;
+        Ok(st.handle(signed, &nonce, now() / 3600))
+    }
+}
+
+#[uniffi::export]
+impl InProcessRelay {
+    /// Facteur relié au relais en mémoire, avec son état enregistré éventuel (tests des liaisons :
+    /// principal → facteur → relais).
+    pub fn courier(&self, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<crate::CourierService> {
+        crate::CourierService::with_network(
+            saved,
+            now_ms,
+            Box::new(CourierNet {
+                link: *link(self),
+                tickets: std::collections::HashMap::new(),
+                next: 0,
+            }),
+        )
+    }
+}
+
 fn link(relay: &InProcessRelay) -> Box<Link> {
     Box::new(Link {
         messages: Arc::clone(&relay.messages),
@@ -172,7 +261,7 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, link(&relay), vault_dir)
+        Self::with_link(store, link(&relay))
     }
 
     /// Rouvre un coffre relié au relais en mémoire (tests des liaisons uniquement).
@@ -187,6 +276,6 @@ impl PrivateMessenger {
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
-        Self::with_link(store, link(&relay), vault_dir)
+        Self::with_link(store, link(&relay))
     }
 }

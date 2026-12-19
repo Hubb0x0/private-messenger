@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
+import app.privatemessenger.POW_RUNS
+import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.Screen
 import app.privatemessenger.SecurityPatch
 import java.time.Instant
@@ -70,6 +72,7 @@ import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.QueueExpiry
 
@@ -93,6 +96,8 @@ fun App(model: AppModel) {
                     is Screen.Safety -> SafetyScreen(model, s.contact)
                     Screen.Settings -> SettingsScreen(model)
                     Screen.Wake -> WakeScreen(model)
+                    is Screen.Rhythm -> RhythmScreen(model, s.first)
+                    Screen.Measures -> MeasuresScreen(model)
                 }
             }
         }
@@ -194,11 +199,12 @@ private fun ContactsScreen(model: AppModel) {
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("patch-warning"),
             )
         }
+        Column(Modifier.padding(horizontal = 16.dp)) { BatteryBanner(model) }
         Text(
             when (model.online) {
-                null -> "Tor : démarrage…"
-                true -> "Tor : connecté"
-                false -> "Tor : hors ligne"
+                null -> "Facteur : démarrage…"
+                true -> "Facteur : actif (dépôts et relèves par Tor)"
+                false -> "Facteur : injoignable"
             },
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -602,7 +608,34 @@ private fun SettingsScreen(model: AppModel) {
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = s.noise, onCheckedChange = { model.setNoise(it) }, modifier = Modifier.testTag("noise"))
             }
-            BackgroundSetting(model)
+            Text("Rythme du facteur", fontWeight = FontWeight.Bold)
+            Text(
+                "${modeLabel(s.mode)}. Le facteur dépose et relève vos messages par Tor, même verrouillé, " +
+                    "sans jamais pouvoir les lire.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("rhythm-state"),
+            )
+            OutlinedButton(onClick = { model.show(Screen.Rhythm(first = false)) }, Modifier.testTag("rhythm-open")) {
+                Text("Rythme : explication, coût et réglage")
+            }
+
+            Text("Files de réception", fontWeight = FontWeight.Bold)
+            Text(RENEW_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = { model.renewAllQueues() }, Modifier.testTag("renew-queues")) {
+                Text("Renouveler toutes mes files")
+            }
+            Text("Rotation automatique des files (période moyenne)", fontWeight = FontWeight.Bold)
+            ROTATION_CHOICES.forEach { days ->
+                Choice(days?.let { "$it jours" } ?: "Désactivée", s.rotationDays == days, "rotation-${days ?: 0u}") {
+                    model.setRotation(days)
+                }
+            }
+            Text(
+                "Chaque rotation coûte environ 55 Mio par conversation en Discret (l'ancienne file est encore " +
+                    "relevée 3 jours), soit environ 2 Mio par jour en moyenne avec 30 jours.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
             Text("Réveils UnifiedPush", fontWeight = FontWeight.Bold)
             Text(
                 when {
@@ -616,6 +649,11 @@ private fun SettingsScreen(model: AppModel) {
             OutlinedButton(onClick = { model.show(Screen.Wake) }, Modifier.testTag("wake-open")) {
                 Text("Réveils : explication et réglage")
             }
+            if (model.debugTools) {
+                OutlinedButton(onClick = { model.openMeasures() }, Modifier.testTag("measures-open")) {
+                    Text("Mesures (debug)")
+                }
+            }
             Text(
                 "Les groupes et l'export de sauvegarde ne sont pas encore proposés dans l'application.",
                 style = MaterialTheme.typography.bodySmall,
@@ -624,48 +662,155 @@ private fun SettingsScreen(model: AppModel) {
     }
 }
 
+/** Nom affiché d'un rythme. */
+internal fun modeLabel(mode: CourierMode): String = when (mode) {
+    CourierMode.DISCREET -> "Discret (par défaut)"
+    CourierMode.BALANCED -> "Équilibré"
+    CourierMode.FAST -> "Rapide"
+}
+
+/** Explication du facteur et de ses rythmes, avec leur coût (premier lancement et réglages). */
+internal const val RHYTHM_EXPLANATION =
+    "Le facteur est une partie séparée de l'application qui dépose et relève vos messages par Tor, même " +
+        "téléphone verrouillé. Il ne peut rien lire : il n'a ni votre phrase de passe, ni vos clés. Pour " +
+        "que l'heure de vos messages ne trahisse pas quand vous écrivez, il dépose à des moments " +
+        "aléatoires et envoie un message factice, impossible à distinguer d'un vrai, quand vous n'avez " +
+        "rien à envoyer.\n\n" +
+        "Le prix : des données et de la batterie, pour chaque conversation, même sans message. Les " +
+        "chiffres de batterie sont estimés (pas encore mesurés sur téléphone)."
+
+/** Description d'un rythme : délai, données (calculées) et batterie (estimée). */
+internal fun modeCost(mode: CourierMode): String = when (mode) {
+    CourierMode.DISCREET ->
+        "Un dépôt toutes les 5 minutes en moyenne par conversation (délai d'envoi : 5 minutes en " +
+            "moyenne), relève toutes les 2 min 30. Données : environ 28 Mio par jour et par conversation. " +
+            "Batterie : estimée faible à moyenne."
+    CourierMode.BALANCED ->
+        "Un dépôt toutes les minutes en moyenne par conversation (délai d'envoi : 1 minute en moyenne), " +
+            "relève toutes les 30 secondes. Données : environ 135 Mio par jour et par conversation. " +
+            "Batterie : estimée moyenne à élevée."
+    CourierMode.FAST ->
+        "Envoi immédiat, sans message factice : le relais voit à quels moments vous écrivez. Relève " +
+            "toutes les 30 secondes. Données : environ 90 Mio par jour et par conversation. Batterie : " +
+            "estimée moyenne. Notification « Nouveau message possible » quand l'application est verrouillée."
+}
+
+/** Groupes, exemption de batterie et notifications : ce qui accompagne le choix du rythme. */
+internal const val RHYTHM_NOTES =
+    "Les groupes sont moins discrets que les conversations à deux : leurs messages partent " +
+        "immédiatement, quel que soit le rythme.\n\n" +
+        "En Discret et Équilibré, l'exemption d'optimisation de la batterie est obligatoire : sans elle, " +
+        "Android endort le facteur écran éteint et vos messages ne partent plus. Aucune notification de " +
+        "message n'est affichée tant que l'application est verrouillée (le facteur ne sait pas distinguer " +
+        "un vrai message d'un factice)."
+
+/** Bouton « renouveler toutes mes files ». */
+internal const val RENEW_EXPLANATION =
+    "Après la saisie ou la perte du téléphone : de nouvelles files sont créées et annoncées, chiffrées, " +
+        "à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées " +
+        "(détruites après 3 jours) : ce qu'un tiers aurait copié du facteur ne sert plus à rien. Les " +
+        "groupes ne sont pas concernés."
+
 @Composable
-private fun BackgroundSetting(model: AppModel) {
-    val context = LocalContext.current
+private fun RhythmScreen(model: AppModel, first: Boolean) {
+    val s = model.settings
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Rester connecté en arrière-plan", fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize()) {
+        Header(if (first) "Bienvenue : le facteur" else "Rythme du facteur", onBack = { model.back() })
+        Page {
+            Text(RHYTHM_EXPLANATION, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("rhythm-explanation"))
+            CourierMode.entries.forEach { m ->
+                Choice(modeLabel(m), s.mode == m, "mode-${m.name}") {
+                    if (m == CourierMode.FAST && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    model.setMode(m)
+                }
+                Text(modeCost(m), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 40.dp))
+            }
+            Text(RHYTHM_NOTES, style = MaterialTheme.typography.bodySmall)
+            BatteryBanner(model)
+            if (first) {
+                Button(onClick = { model.show(Screen.Contacts) }, Modifier.testTag("rhythm-done")) { Text("Continuer") }
+            }
+        }
+    }
+}
+
+/**
+ * « Mesures (debug) » (APK de debug seulement, docs/DEVICE_TESTING.md) : créneaux du facteur pour le test
+ * de 24 h écran éteint, et temps de la preuve de travail à 20, 21 et 22 bits (RT-06).
+ */
+@Composable
+private fun MeasuresScreen(model: AppModel) {
+    LaunchedEffect(Unit) { model.refreshFacteurStats() }
+    Column(Modifier.fillMaxSize()) {
+        Header("Mesures (debug)", onBack = { model.back() })
+        Page {
+            Text("Facteur (depuis son dernier démarrage)", fontWeight = FontWeight.Bold)
             Text(
-                "Notifications « Nouveau message » (sans contenu ni nom). Le coffre reste alors ouvert en " +
-                    "mémoire quand l'application se verrouille automatiquement : seule l'interface est " +
-                    "verrouillée. « Verrouiller » ferme tout. Consomme de la batterie.",
+                model.facteurStats?.let { facteurSummary(it) } ?: "Facteur injoignable.",
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.testTag("measures-facteur"),
+            )
+            OutlinedButton(onClick = { model.refreshFacteurStats() }, Modifier.testTag("measures-refresh")) {
+                Text("Actualiser")
+            }
+            HorizontalDivider()
+            Text("Preuve de travail ($POW_RUNS essais par difficulté)", fontWeight = FontWeight.Bold)
+            Button(
+                onClick = { model.measurePow() },
+                enabled = !model.measuring,
+                modifier = Modifier.testTag("measures-pow"),
+            ) { Text(if (model.measuring) "Mesure en cours…" else "Mesurer 20, 21 et 22 bits") }
+            if (model.measuring) LinearProgressIndicator(Modifier.fillMaxWidth())
+            model.powResults.forEach { r ->
+                Text(
+                    "${r.bits} bits : moyenne ${r.meanMs} ms, maximum ${r.maxMs} ms",
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.testTag("measures-pow-${r.bits}"),
+                )
+            }
+            Text(
+                "Mesures en mémoire seulement : rien n'est écrit ni envoyé. Voir docs/DEVICE_TESTING.md.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = model.settings.background,
-            onCheckedChange = { on ->
-                if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                }
-                model.setBackground(on)
-            },
-            modifier = Modifier.testTag("background"),
-        )
     }
-    if (model.settings.background) {
-        OutlinedButton(onClick = {
-            // Écran du système : l'utilisateur choisit d'exempter l'application de l'optimisation de batterie.
-            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }) { Text("Réglages de batterie du système") }
+}
+
+/** Résumé des créneaux du facteur : exécutés, attendus, écart maximal. */
+internal fun facteurSummary(s: FacteurStats): String {
+    val ratio = if (s.expectedSlots > 0) " (${s.slots * 100 / s.expectedSlots} %)" else ""
+    return "Durée : ${s.elapsedMs / 60_000} min\n" +
+        "Créneaux exécutés : ${s.slots}$ratio\n" +
+        "Créneaux attendus : ${s.expectedSlots} (${s.expectedPerHour} par heure)\n" +
+        "Écart maximal entre deux créneaux : ${s.maxGapMs / 1000} s"
+}
+
+/** Exemption de batterie manquante alors qu'elle est obligatoire (Discret, Équilibré). */
+@Composable
+internal fun BatteryBanner(model: AppModel) {
+    if (model.settings.mode == CourierMode.FAST || model.batteryExempt) return
+    Text(
+        "Exemption d'optimisation de la batterie requise : sans elle, le facteur s'arrête écran éteint.",
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.testTag("battery-required"),
+    )
+    Button(onClick = { model.requestBatteryExemption() }, Modifier.testTag("battery-request")) {
+        Text("Accorder l'exemption")
     }
 }
 
 /** Texte de l'écran d'activation des réveils : ce qu'ils révèlent et ce qu'ils ne révèlent pas. */
 internal const val WAKE_EXPLANATION =
-    "Sans réveils, l'application relève vos messages elle-même, par Tor, toutes les 30 secondes en " +
-        "arrière-plan (mode « Rester connecté »).\n\n" +
+    "Sans réveils, le facteur relève vos messages à son rythme, par Tor (toutes les 2 min 30 en " +
+        "moyenne en Discret, toutes les 30 secondes en Équilibré et Rapide).\n\n" +
         "Avec les réveils, un contact qui vous écrit demande, par Tor et sans s'identifier, à un relais de " +
         "réveil (que vous choisissez, distinct de votre relais de messages) de réveiller votre téléphone. Le " +
-        "relais passe par votre distributeur UnifiedPush ; l'application relève alors ses messages par Tor, " +
-        "comme d'habitude. Il y a moins de trafic régulier en arrière-plan.\n\n" +
+        "relais passe par votre distributeur UnifiedPush ; le facteur relève alors aussitôt, par Tor, même " +
+        "application verrouillée (rien n'est déchiffré avant le déverrouillage).\n\n" +
         "Ce que cela révèle : le distributeur UnifiedPush (et son serveur) et l'opérateur du relais de " +
         "réveil savent que ce téléphone utilise l'application et à quels moments il est réveillé (à un " +
         "délai aléatoire près, réveils proches regroupés). S'ils s'entendent avec l'opérateur de votre " +
@@ -673,8 +818,8 @@ internal const val WAKE_EXPLANATION =
         "Ce que cela ne révèle pas : ni le contenu, ni l'expéditeur, ni la conversation, ni le nombre de " +
         "messages. Le réveil ne contient rien : il ne fait que déclencher une relève normale.\n\n" +
         "Les réveils factices (facultatifs) brouillent les instants de réveil, au prix d'un peu de " +
-        "batterie. Les messages de groupe ne réveillent pas : ils arrivent à la relève suivante (au plus " +
-        "15 minutes en arrière-plan). Un ancien contact peut encore vous réveiller (dans la limite du " +
+        "batterie. Les messages de groupe ne réveillent pas : ils arrivent à la relève suivante du " +
+        "facteur. Un ancien contact peut encore vous réveiller (dans la limite du " +
         "relais, 12 fois par heure par défaut) jusqu'à ce que vous désactiviez puis réactiviez les " +
         "réveils (nouvelle adresse)."
 
@@ -692,14 +837,6 @@ private fun WakeScreen(model: AppModel) {
             if (s.wake || s.wakePending) {
                 Text(if (s.wake) "Réveils activés." else "Inscription en cours…", fontWeight = FontWeight.Bold)
                 Button(onClick = { model.disableWake() }, Modifier.testTag("wake-disable")) { Text("Désactiver les réveils") }
-                return@Page
-            }
-            if (!s.background) {
-                Text(
-                    "Activez d'abord « Rester connecté en arrière-plan » : un réveil ne peut relever vos " +
-                        "messages que si le coffre est resté ouvert.",
-                    fontWeight = FontWeight.Bold,
-                )
                 return@Page
             }
             if (found.isEmpty()) {
@@ -743,6 +880,7 @@ private fun Choice(label: String, selected: Boolean, tag: String, onSelect: () -
 
 private val EPHEMERAL_CHOICES = listOf(0L, 300L, 3_600L, 86_400L, 604_800L, 2_419_200L)
 private val INACTIVITY_CHOICES: List<UInt?> = listOf(null, 30u, 90u, 180u, 365u)
+private val ROTATION_CHOICES: List<UInt?> = listOf(null, 7u, 30u, 90u, 365u)
 
 /** Durée lisible. */
 internal fun duration(secs: Long): String = when {

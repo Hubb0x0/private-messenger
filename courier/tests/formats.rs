@@ -1,0 +1,227 @@
+//! Formats du facteur : aller-retour exact et rejet strict (troncature à chaque octet, octet en trop,
+//! version, type inconnu, doublons, taille), et aucun secret dans les sorties de débogage.
+// Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use pm_courier::ipc::{IPC_VERSION, MAX_FRAME, MAX_TAKEN};
+use pm_courier::table::MAX_QUEUES;
+use pm_courier::{Mode, RecvEntry, Reply, Request, Seed, SendEntry, Table};
+use pm_proto::secrets::AuthKey;
+use pm_proto::{
+    BLOB_LEN, Blob, BlobId, Command, ErrorCode, QueueLifetime, RecvId, RelayAddress, Response,
+    SendId, SessionNonce, SignedCommand,
+};
+
+const SEED: [u8; 32] = [0xA7; 32];
+
+fn relay(n: u8) -> RelayAddress {
+    RelayAddress::new(&format!("r{n}.onion:5223")).unwrap()
+}
+
+fn table(n: usize) -> Table {
+    let id = |i: usize| {
+        let mut b = [0u8; 32];
+        b[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+        b
+    };
+    Table {
+        mode: Mode::Balanced,
+        recv: (0..n)
+            .map(|i| RecvEntry {
+                relay: relay(1),
+                recv_id: RecvId::from_bytes(id(i)),
+                seed: Seed::from_bytes(&SEED),
+            })
+            .collect(),
+        send: (0..n)
+            .map(|i| SendEntry {
+                relay: relay(2),
+                send_id: SendId::from_bytes(id(i)),
+                seed: Seed::from_bytes(&SEED),
+            })
+            .collect(),
+    }
+}
+
+fn blob(b: u8) -> Blob {
+    Blob::from_bytes(&[b; BLOB_LEN]).unwrap()
+}
+
+fn requests() -> Vec<Request> {
+    let key = AuthKey::from_seed(&mut [3; 32]);
+    let nonce = SessionNonce::from_bytes([4; 32]);
+    let new = Command::New {
+        recipient_pub: key.public(),
+        lifetime: QueueLifetime::Relay,
+    };
+    vec![
+        Request::SetTable(table(2)),
+        Request::SetTable(Table::default()),
+        Request::Enqueue {
+            send_id: SendId::from_bytes([1; 32]),
+            blob: blob(2),
+        },
+        Request::Recv {
+            recv_id: RecvId::from_bytes([3; 32]),
+        },
+        Request::Ack {
+            recv_id: RecvId::from_bytes([3; 32]),
+            blob_id: BlobId::from_bytes([5; 16]),
+        },
+        Request::Prepare {
+            relay: relay(9),
+            command: new.clone(),
+        },
+        Request::Submit {
+            ticket: u64::MAX,
+            signed: SignedCommand::sign(new, &key, &nonce).with_pow(77),
+        },
+        Request::TakePending {
+            send_id: SendId::from_bytes([6; 32]),
+        },
+    ]
+}
+
+fn replies() -> Vec<Reply> {
+    vec![
+        Reply::Ok,
+        Reply::Full,
+        Reply::Msg {
+            blob_id: BlobId::from_bytes([1; 16]),
+            blob: blob(8),
+        },
+        Reply::Empty,
+        Reply::Lost,
+        Reply::Prepared {
+            ticket: 9,
+            nonce: SessionNonce::from_bytes([2; 32]),
+            pow_bits: 21,
+        },
+        Reply::Response(Response::Err(ErrorCode::Refused)),
+        Reply::Response(Response::Msg {
+            blob_id: BlobId::from_bytes([3; 16]),
+            blob: blob(1),
+        }),
+        Reply::Blobs(vec![]),
+        Reply::Blobs(vec![blob(1), blob(2)]),
+        Reply::Unreachable,
+        Reply::Refused,
+    ]
+}
+
+/// Tout préfixe strict, tout ajout d'un octet et toute autre version sont rejetés.
+fn strict(bytes: &[u8], decode: impl Fn(&[u8]) -> bool) {
+    assert!(decode(bytes));
+    // Toutes les troncatures pour les messages courts ; un échantillon régulier pour les longs.
+    let step = (bytes.len() / 4000).max(1);
+    for cut in (0..bytes.len()).step_by(step) {
+        assert!(!decode(&bytes[..cut]), "préfixe de {cut} octets accepté");
+    }
+    let mut longer = bytes.to_vec();
+    longer.push(0);
+    assert!(!decode(&longer), "octet en trop accepté");
+    let mut other = bytes.to_vec();
+    other[0] = IPC_VERSION + 1;
+    assert!(!decode(&other), "autre version acceptée");
+}
+
+#[test]
+fn every_request_round_trips_and_is_strict() {
+    for r in requests() {
+        let bytes = r.encode().unwrap();
+        assert_eq!(Request::decode(&bytes).unwrap(), r);
+        strict(&bytes, |b| Request::decode(b).is_ok());
+    }
+}
+
+#[test]
+fn every_reply_round_trips_and_is_strict() {
+    for r in replies() {
+        let bytes = r.encode().unwrap();
+        assert_eq!(Reply::decode(&bytes).unwrap(), r);
+        strict(&bytes, |b| Reply::decode(b).is_ok());
+    }
+}
+
+#[test]
+fn unknown_kinds_are_rejected() {
+    for kind in 0..=255u8 {
+        let known_req = (1..=7).contains(&kind);
+        if !known_req {
+            assert!(Request::decode(&[IPC_VERSION, kind]).is_err());
+        }
+        if !(0x81..=0x8a).contains(&kind) {
+            assert!(Reply::decode(&[IPC_VERSION, kind]).is_err());
+        }
+    }
+}
+
+#[test]
+fn tables_are_bounded_and_without_duplicates() {
+    let full = Request::SetTable(table(MAX_QUEUES)).encode().unwrap();
+    assert!(full.len() <= MAX_FRAME);
+    assert!(Request::decode(&full).is_ok());
+    assert!(Request::SetTable(table(MAX_QUEUES + 1)).encode().is_err());
+
+    let mut dup = table(2);
+    dup.recv[1].recv_id = dup.recv[0].recv_id;
+    let bytes = Request::SetTable(dup).encode().unwrap();
+    assert!(Request::decode(&bytes).is_err(), "file de relève en double");
+    let mut dup = table(2);
+    dup.send[1].send_id = dup.send[0].send_id;
+    let bytes = Request::SetTable(dup).encode().unwrap();
+    assert!(Request::decode(&bytes).is_err(), "file de dépôt en double");
+
+    let mut bad_mode = Request::SetTable(table(0)).encode().unwrap();
+    bad_mode[2] = 4;
+    assert!(Request::decode(&bad_mode).is_err());
+}
+
+#[test]
+fn taken_blobs_are_bounded() {
+    let many = Reply::Blobs((0..=MAX_TAKEN).map(|_| blob(0)).collect());
+    assert!(many.encode().is_err());
+    let max = Reply::Blobs((0..MAX_TAKEN).map(|_| blob(0)).collect());
+    assert!(max.encode().unwrap().len() <= MAX_FRAME);
+}
+
+/// Une préparation ne transporte qu'une commande nue : une signature y est refusée.
+#[test]
+fn prepare_carries_no_signature() {
+    let key = AuthKey::from_seed(&mut [3; 32]);
+    let cmd = Command::Del {
+        recv_id: RecvId::from_bytes([1; 32]),
+    };
+    let mut bytes = Request::Prepare {
+        relay: relay(1),
+        command: cmd.clone(),
+    }
+    .encode()
+    .unwrap();
+    let signed = SignedCommand::sign(cmd, &key, &SessionNonce::from_bytes([0; 32])).encode();
+    let start = bytes.len() - signed.len();
+    bytes[start..].copy_from_slice(&signed[..]);
+    assert!(Request::decode(&bytes).is_err());
+}
+
+#[test]
+fn debug_output_never_shows_seeds_ids_or_blobs() {
+    assert_eq!(
+        format!("{:?}", Request::SetTable(table(3))),
+        "SetTable(Table(<masqué>))"
+    );
+    let shown = format!("{:?}", requests()[2]);
+    assert_eq!(
+        shown,
+        "Enqueue { send_id: SendId(<masqué>), blob: Blob(<masqué>) }"
+    );
+    let shown = format!("{:?}", replies()[2]);
+    assert_eq!(
+        shown,
+        "Msg { blob_id: BlobId(<masqué>), blob: Blob(<masqué>) }"
+    );
+}

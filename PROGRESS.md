@@ -1007,3 +1007,47 @@ type 15 5 291 355) revue ✅ démo ✅ (tests de bout en bout à deux relais ; A
 Revue (checklist §7) : aucune crypto maison (exportateur MLS d'OpenMLS) ; décodage strict ; aucun
 journal ; graine transmise uniquement chiffrée par libsignal ; le relais ne peut pas forger l'annonce ;
 aucun destinataire caché ; nouvelle métadonnée (ré-inscriptions `KEY`, rétablissement) dans THREAT_MODEL.
+
+## Facteur — service d'arrière-plan sans coffre (conception validée : A1, B, C, D + ajouts 1 à 4)
+Statut : terminée.
+Plan : (a) `pm-transport` rendu indépendant du cœur (`NetError`, `Link::request`, `Link::prepare` /
+`Link::submit` : signature et preuve de travail faites hors du facteur) ; (b) crate `pm-courier` sans
+libsignal, OpenMLS, SQLCipher ni `pm-core` : table des files (adresse, identifiant, graine
+d'authentification ; jamais de clé de file, d'identité, de session, d'état MLS ni de clé du coffre),
+sortie scellée (blobs déjà chiffrés de bout en bout), entrée brute (plafond 512 blobs par file), rythme
+propre à chaque file (loi exponentielle, Discret 300 s / Équilibré 60 s, relève à T/2), dépôts factices
+aléatoires, format d'échange principal ↔ facteur strict et borné, état enregistré sans aucun horodatage ;
+(c) cœur : `ChannelLink` (RECV/ACK servis par l'entrée, SEND des conversations mis en sortie, le reste par
+préparer/signer/soumettre), export de la table, ré-scellement des envois en attente après `Move`, signe de
+vie quotidien, « renouveler toutes mes files » (type 16 `SenderRekey`) et rotation périodique ;
+(d) Android : processus `:facteur`, service lié non exporté avec contrôle de l'UID appelant, premier plan
+`remoteMessaging`, verrou de veille partiel, exemption d'optimisation de la batterie, coffre fermé au
+verrouillage, notifications selon A1.
+Fichiers : `proto`, `transport`, `courier` (nouveau), `core`, `ffi`, `tests`, `redteam`, `android`,
+docs (PROTOCOL, FEATURES, THREAT_MODEL, DECISIONS, DEVICE_TESTING, AUDIT).
+Risques sécurité : le facteur détient les graines d'authentification (→ test de mémoire : aucune clé
+d'identité, de session, de file ni du coffre dans son processus) ; nouvelle surface d'échange entre
+processus (→ format strict, fuzzing, service non exporté, UID vérifié, test d'une app tierce) ; journal ou
+horodatage écrit (→ aucun, test sur l'état enregistré, règle semgrep) ; accès réseau du processus
+principal (→ test : aucune socket ouverte par le principal) ; rythme qui trahit l'activité (→ rythme
+constant par file, mesures RT-15).
+Tests prévus : formats stricts et bornés (aller-retour, rejet de tout octet en trop, propriétés), machine
+à états (rythme, factices, plafond, perte de file), `pm-transport` sans cœur, bout en bout avec un facteur
+dans un processus enfant (scan mémoire, aucune socket dans le parent), arbre de dépendances, Robolectric
+(UID étranger refusé, coffre fermé au verrouillage), cibles de fuzzing `courier_ipc` et `courier_state`.
+Résultat boucle : build ✅ (0 avertissement, Rust et Kotlin) tests ✅ (74 suites Rust ; 36 tests
+Robolectric) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ (47 règles, 0 résultat) fuzz ✅ (`ipc` 141 092 et
+`state` 9 615 535 exécutions en 332 s, aucun plantage) APK ✅ (audit statique conforme) revue ✅ démo ✅.
+Revue §7 : aucune primitive maison (AES-GCM du Keystore Android pour l'état du facteur, rien d'autre) ;
+entrées du Binder bornées et UID vérifié avant toute lecture ; aucun secret ni horodatage écrit (état sans
+heure, date de fichier remise à zéro, compteurs de debug en mémoire) ; aucune connexion hors Tor, aucune
+socket dans le processus principal (test) ; aucun type secret sérialisable ajouté ; un réveil ne fait
+qu'une relève (A4) ; pas de code dynamique ; aucun destinataire caché.
+Démo : `tests/tests/courier_process.rs` (relais et deux facteurs dans des processus séparés, application
+verrouillée : dépôts et relèves continuent, mémoire des facteurs sans clé d'identité, de file, de coffre ni
+texte clair ; déverrouillage : les deux messages arrivent ; aucune socket ouverte par le processus de
+l'application).
+Notes : écran « Mesures (debug) » et artefact CI `apk-debug-mesures` pour le test de 24 h
+(docs/DEVICE_TESTING.md) ; restent à mesurer sur téléphone : batterie, données, tenue 24 h. Limites
+documentées : pas de relance du facteur après redémarrage du téléphone avant ouverture de l'app ;
+ré-scellement des envois en attente au mieux ; groupes non renouvelés par « renouveler toutes mes files ».

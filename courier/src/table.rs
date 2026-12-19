@@ -1,0 +1,213 @@
+//! Table des files confiée au facteur : pour chaque file, le relais, l'identifiant et la graine
+//! d'authentification nécessaires pour relever ou déposer — **rien d'autre**. Aucune clé de file (le
+//! facteur ne peut ni lire ni fabriquer un vrai message), aucune clé d'identité, session, état MLS, clé du
+//! coffre, nom ou identifiant de contact.
+
+use pm_proto::secrets::{AUTH_SEED_LEN, AuthKey};
+use pm_proto::{RecvId, RelayAddress, SendId};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::codec::{Decoded, Malformed, Reader, Writer};
+
+/// Nombre maximal de files dans chaque sens (conversations, invitations en attente, boîtes de groupe).
+pub const MAX_QUEUES: usize = 512;
+
+/// Rythme choisi par l'utilisateur (red team RT-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// Défaut : un créneau par file toutes les 5 min en moyenne, dépôt factice si rien n'attend.
+    Discreet,
+    /// Un créneau par file toutes les minutes en moyenne, dépôt factice si rien n'attend.
+    Balanced,
+    /// Envoi immédiat, aucun dépôt factice : l'activité réelle est visible du relais.
+    Fast,
+}
+
+impl Mode {
+    fn code(self) -> u8 {
+        match self {
+            Self::Discreet => 1,
+            Self::Balanced => 2,
+            Self::Fast => 3,
+        }
+    }
+
+    fn from_code(c: u8) -> Decoded<Self> {
+        match c {
+            1 => Ok(Self::Discreet),
+            2 => Ok(Self::Balanced),
+            3 => Ok(Self::Fast),
+            _ => Err(Malformed),
+        }
+    }
+
+    /// Intervalle moyen entre deux créneaux de dépôt d'une même file, en millisecondes (`None` : dépôt
+    /// immédiat, sans créneau).
+    pub fn send_mean_ms(self) -> Option<u64> {
+        match self {
+            Self::Discreet => Some(300_000),
+            Self::Balanced => Some(60_000),
+            Self::Fast => None,
+        }
+    }
+
+    /// Intervalle moyen entre deux relèves d'une même file, en millisecondes : moitié de l'intervalle de
+    /// dépôt (30 s en mode Rapide).
+    pub fn recv_mean_ms(self) -> u64 {
+        match self {
+            Self::Discreet => 150_000,
+            Self::Balanced | Self::Fast => 30_000,
+        }
+    }
+
+    /// Vrai si le facteur dépose des blobs factices quand rien n'attend.
+    pub fn sends_dummies(self) -> bool {
+        self.send_mean_ms().is_some()
+    }
+}
+
+/// Graine d'authentification d'une file (secret : ni `Debug`, ni `Display`, effacée à la destruction).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct Seed([u8; AUTH_SEED_LEN]);
+
+impl Seed {
+    /// Graine reçue du processus principal.
+    pub fn from_bytes(b: &[u8; AUTH_SEED_LEN]) -> Self {
+        Self(*b)
+    }
+
+    /// Clé de signature dérivée (la copie intermédiaire est effacée par `AuthKey::from_seed`).
+    pub fn key(&self) -> AuthKey {
+        let mut copy = self.0;
+        AuthKey::from_seed(&mut copy)
+    }
+
+    pub(crate) fn expose(&self) -> &[u8; AUTH_SEED_LEN] {
+        &self.0
+    }
+}
+
+impl PartialEq for Seed {
+    fn eq(&self, other: &Self) -> bool {
+        // Comparaison sans court-circuit (temps constant).
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+    }
+}
+
+/// File à relever.
+#[derive(Clone, PartialEq)]
+pub struct RecvEntry {
+    /// Relais qui porte la file.
+    pub relay: RelayAddress,
+    /// Identifiant de lecture.
+    pub recv_id: RecvId,
+    /// Graine d'authentification du destinataire.
+    pub seed: Seed,
+}
+
+/// File où déposer.
+#[derive(Clone, PartialEq)]
+pub struct SendEntry {
+    /// Relais qui porte la file.
+    pub relay: RelayAddress,
+    /// Identifiant de dépôt.
+    pub send_id: SendId,
+    /// Graine d'authentification de l'expéditeur.
+    pub seed: Seed,
+}
+
+/// Table complète, remplacée d'un bloc par le processus principal.
+#[derive(Clone, PartialEq)]
+pub struct Table {
+    /// Rythme.
+    pub mode: Mode,
+    /// Files à relever (identifiants distincts).
+    pub recv: Vec<RecvEntry>,
+    /// Files où déposer (identifiants distincts).
+    pub send: Vec<SendEntry>,
+}
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Table(<masqué>)")
+    }
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Discreet,
+            recv: Vec::new(),
+            send: Vec::new(),
+        }
+    }
+}
+
+impl Table {
+    pub(crate) fn write(&self, w: &mut Writer) -> Decoded<()> {
+        if self.recv.len() > MAX_QUEUES || self.send.len() > MAX_QUEUES {
+            return Err(Malformed);
+        }
+        w.u8(self.mode.code());
+        w.u16(self.recv.len())?;
+        for e in &self.recv {
+            w.relay(&e.relay)?;
+            w.raw(e.recv_id.as_bytes());
+            w.raw(e.seed.expose());
+        }
+        w.u16(self.send.len())?;
+        for e in &self.send {
+            w.relay(&e.relay)?;
+            w.raw(e.send_id.as_bytes());
+            w.raw(e.seed.expose());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Decoded<Self> {
+        let mode = Mode::from_code(r.u8()?)?;
+        let n = r.count(MAX_QUEUES)?;
+        let mut recv: Vec<RecvEntry> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let relay = r.relay()?;
+            let recv_id = r.recv_id()?;
+            let seed = Seed(r.array()?);
+            if recv.iter().any(|e| e.recv_id == recv_id) {
+                return Err(Malformed);
+            }
+            recv.push(RecvEntry {
+                relay,
+                recv_id,
+                seed,
+            });
+        }
+        let n = r.count(MAX_QUEUES)?;
+        let mut send: Vec<SendEntry> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let relay = r.relay()?;
+            let send_id = r.send_id()?;
+            let seed = Seed(r.array()?);
+            if send.iter().any(|e| e.send_id == send_id) {
+                return Err(Malformed);
+            }
+            send.push(SendEntry {
+                relay,
+                send_id,
+                seed,
+            });
+        }
+        Ok(Self { mode, recv, send })
+    }
+
+    pub(crate) fn recv_entry(&self, id: &RecvId) -> Option<&RecvEntry> {
+        self.recv.iter().find(|e| &e.recv_id == id)
+    }
+
+    pub(crate) fn send_entry(&self, id: &SendId) -> Option<&SendEntry> {
+        self.send.iter().find(|e| &e.send_id == id)
+    }
+}

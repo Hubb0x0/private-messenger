@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.MessengerEvent
@@ -56,6 +57,18 @@ sealed interface Screen {
 
     /** Réveils UnifiedPush : explication et activation (tâches 21/22 bis). */
     data object Wake : Screen
+
+    /**
+     * Rythme du facteur : explication en clair (données, batterie estimée), choix et exemption de
+     * batterie. Affiché d'office au premier lancement (`first`), puis depuis les réglages.
+     */
+    data class Rhythm(val first: Boolean) : Screen
+
+    /**
+     * « Mesures (debug) », APK de debug seulement : créneaux du facteur (test de 24 h écran éteint) et
+     * temps de la preuve de travail (docs/DEVICE_TESTING.md). Rien n'est écrit ni envoyé.
+     */
+    data object Measures : Screen
 }
 
 /** Réglages de l'application, conservés chiffrés dans le coffre. */
@@ -65,7 +78,10 @@ data class Settings(
     val inactivityDays: UInt? = null,
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
-    val background: Boolean = false,
+    /** Rythme du facteur (Discret par défaut ; décisions du propriétaire). */
+    val mode: CourierMode = CourierMode.DISCREET,
+    /** Période moyenne de rotation automatique des files, en jours (`null` : désactivée). */
+    val rotationDays: UInt? = DEFAULT_ROTATION_DAYS,
     /** Réveils actifs (inscription auprès d'un relais de réveil, désactivés par défaut). */
     val wake: Boolean = false,
     /** Inscription demandée au distributeur, point de terminaison pas encore reçu. */
@@ -81,15 +97,18 @@ data class Settings(
     companion object {
         /** Délai de verrouillage par défaut après passage en arrière-plan. */
         const val DEFAULT_LOCK_SECS = 60L
+
+        /** Rotation automatique des files proposée par défaut (moyenne, jours). */
+        val DEFAULT_ROTATION_DAYS: UInt = 30u
     }
 }
 
-/** Cadence des tâches de fond (0 = désactivée, pour les tests). */
+/**
+ * Cadence des tâches de fond (0 = désactivée, pour les tests). La relève lit l'entrée du facteur (IPC,
+ * aucun réseau dans ce processus) ; elle n'a lieu que coffre ouvert.
+ */
 data class Timing(
     val pollMs: Long = 10_000,
-    val backgroundPollMs: Long = 30_000,
-    /** Relève de secours en arrière-plan quand les réveils sont actifs (messages de groupe, réveil perdu). */
-    val wakeBackgroundPollMs: Long = 900_000,
     val idleCheckMs: Long = 15_000,
     val noiseMinMs: Long = 30_000,
     val noiseMaxMs: Long = 300_000,
@@ -106,6 +125,11 @@ class AppModel(
     private val timing: Timing = Timing(),
     private val notifier: Notifier? = null,
     private val distributors: PushDistributors? = null,
+    private val courier: CourierControl? = null,
+    private val battery: BatteryExemption? = null,
+    private val pow: PowMeter? = null,
+    /** Vrai seulement dans l'APK de debug : écran « Mesures (debug) ». */
+    val debugTools: Boolean = false,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -113,12 +137,6 @@ class AppModel(
     private var loops: List<Job> = emptyList()
     private var lastInteraction = 0L
     private var backgroundSince: Long? = null
-
-    /**
-     * Interface verrouillée alors que le coffre reste ouvert (mode « connecté en arrière-plan »,
-     * tâche 21) : la relève continue, rien n'est affiché, la phrase de passe est exigée pour revenir.
-     */
-    private var uiLocked = false
 
     var screen by mutableStateOf<Screen>(if (factory.exists()) Screen.Unlock else Screen.Onboarding)
         private set
@@ -141,11 +159,14 @@ class AppModel(
     var settings by mutableStateOf(Settings())
         private set
 
-    /** Vrai si l'interface est déverrouillée. */
-    val unlocked: Boolean get() = backend != null && !uiLocked
+    /**
+     * Vrai si l'application est déverrouillée. Verrouillée, le coffre est **fermé** (condition du
+     * propriétaire) : seul le facteur travaille, sans aucune clé de coffre, d'identité ni de session.
+     */
+    val unlocked: Boolean get() = backend != null
 
-    /** Vrai si le coffre est ouvert (même interface verrouillée). */
-    val vaultOpen: Boolean get() = backend != null
+    /** Exemption d'optimisation de la batterie accordée (obligatoire en Discret et Équilibré). */
+    val batteryExempt: Boolean get() = battery?.granted() ?: true
 
     // --- Compte et verrouillage ---
 
@@ -165,55 +186,18 @@ class AppModel(
             error = problem
             return
         }
-        openWith(passphrase) { f, p ->
-            f.create(p).also { b -> b.setPreference(PREF_RELAY, relay.trim()) }
-        }
-    }
-
-    /** Déverrouille. La phrase de passe est effacée dans tous les cas. */
-    fun unlock(passphrase: ByteArray) {
-        val kept = backend
-        if (kept == null) {
-            openWith(passphrase) { f, p -> f.open(p) }
-            return
-        }
-        // Coffre resté ouvert : seule la phrase de passe est vérifiée.
-        if (busy) {
-            passphrase.fill(0)
-            return
-        }
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                val ok = withContext(io) {
-                    try {
-                        factory.verify(kept, passphrase)
-                    } finally {
-                        passphrase.fill(0)
-                    }
-                }
-                if (backend !== kept) return@launch
-                if (ok) {
-                    uiLocked = false
-                    lastInteraction = clock()
-                    screen = Screen.Contacts
-                    notifier?.clearMessages()
-                    refresh(kept)
-                } else {
-                    error = describe(MessengerException.WrongCredentials())
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = describe(e)
-            } finally {
-                busy = false
+        openWith(passphrase, first = true) { f, p ->
+            f.create(p).also { b ->
+                b.setPreference(PREF_RELAY, relay.trim())
+                b.setRotation(Settings.DEFAULT_ROTATION_DAYS)
             }
         }
     }
 
-    private fun openWith(passphrase: ByteArray, op: (BackendFactory, ByteArray) -> Backend) {
+    /** Déverrouille (rouvre le coffre). La phrase de passe est effacée dans tous les cas. */
+    fun unlock(passphrase: ByteArray) = openWith(passphrase) { f, p -> f.open(p) }
+
+    private fun openWith(passphrase: ByteArray, first: Boolean = false, op: (BackendFactory, ByteArray) -> Backend) {
         if (busy) {
             passphrase.fill(0)
             return
@@ -229,7 +213,7 @@ class AppModel(
                         passphrase.fill(0)
                     }
                 }
-                onUnlocked(b)
+                onUnlocked(b, first)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -240,45 +224,51 @@ class AppModel(
         }
     }
 
-    private suspend fun onUnlocked(b: Backend) {
+    private suspend fun onUnlocked(b: Backend, first: Boolean) {
         settings = withContext(io) { readSettings(b) }
         backend = b
-        uiLocked = false
         lastInteraction = clock()
         backgroundSince = null
-        screen = Screen.Contacts
+        // Démarré au premier plan (Android interdit de démarrer ce service depuis l'arrière-plan sans
+        // exemption de batterie). Il tourne ensuite en permanence, coffre fermé.
+        courier?.start()
+        screen = if (first) Screen.Rhythm(first = true) else Screen.Contacts
+        // Ce qui a été relevé pendant le verrouillage est traité maintenant, puis l'entretien des files
+        // (signe de vie, rotation, destruction des anciennes files) et la table du facteur.
+        pollOnce()
+        if (backend !== b) return
+        runCatching { withContext(io) { b.maintain() } }.onFailure { if (it is CancellationException) throw it }
+        syncCourier(b)
         refresh(b)
         startLoops(b)
-        // Démarré au premier plan (Android interdit de démarrer ce service depuis l'arrière-plan).
-        if (settings.background) notifier?.keepConnected(true)
     }
 
-    /** Verrouille : ferme le coffre, arrête la connexion en arrière-plan et efface l'état affiché. */
-    fun lock() {
-        val b = backend ?: return
-        backend = null
-        uiLocked = false
-        loops.forEach { it.cancel() }
-        loops = emptyList()
-        if (settings.background) notifier?.keepConnected(false)
-        hideState()
-        // Après les appels déjà en file sur `io`.
-        scope.launch(io) { b.close() }
+    /** Table du facteur à jour (files, rythme). Sans effet visible ; erreur ignorée (réessayée plus tard). */
+    private suspend fun syncCourier(b: Backend) {
+        val mode = settings.mode
+        runCatching { withContext(io) { b.syncCourier(mode) } }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
-     * Verrouillage automatique : ferme le coffre, sauf en mode « connecté en arrière-plan » où seule
-     * l'interface est verrouillée (la relève et les notifications continuent).
+     * Verrouille : confie la table à jour au facteur, puis ferme le coffre et efface l'état affiché. Le
+     * facteur continue seul (dépôts et relèves) sans pouvoir rien déchiffrer.
      */
-    private fun autoLock() {
-        if (backend == null) return
-        if (settings.background) {
-            uiLocked = true
-            hideState()
-        } else {
-            lock()
+    fun lock() {
+        val b = backend ?: return
+        backend = null
+        loops.forEach { it.cancel() }
+        loops = emptyList()
+        hideState()
+        val mode = settings.mode
+        // Après les appels déjà en file sur `io`.
+        scope.launch(io) {
+            runCatching { b.syncCourier(mode) }
+            b.close()
         }
     }
+
+    /** Verrouillage automatique : toujours la fermeture du coffre. */
+    private fun autoLock() = lock()
 
     private fun hideState() {
         contacts = emptyList()
@@ -321,7 +311,7 @@ class AppModel(
 
     /** Affiche un écran (et charge ses données). */
     fun show(target: Screen) {
-        val b = backend?.takeIf { !uiLocked } ?: return
+        val b = backend ?: return
         error = null
         notice = null
         history = emptyList()
@@ -343,7 +333,8 @@ class AppModel(
     fun back(): Boolean = when (val s = screen) {
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
         is Screen.Invite, Screen.Accept, is Screen.Conversation, Screen.Settings -> show(Screen.Contacts).let { true }
-        Screen.Wake -> show(Screen.Settings).let { true }
+        Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
+        is Screen.Rhythm -> show(if (s.first) Screen.Contacts else Screen.Settings).let { true }
         else -> false
     }
 
@@ -446,17 +437,75 @@ class AppModel(
     fun setLockSecs(secs: Long) = saveSetting(PREF_LOCK, secs.toString()) { copy(lockSecs = secs) }
 
     /**
-     * Mode « connecté en arrière-plan » (tâche 21) : service de premier plan, relève continue et
-     * notifications sans contenu ; le verrouillage automatique ne verrouille alors que l'interface.
+     * Rythme du facteur (Discret, Équilibré, Rapide). Enregistré dans le coffre et confié aussitôt au
+     * facteur avec la table des files.
      */
-    fun setBackground(on: Boolean) {
-        // Sans coffre ouvert en arrière-plan, un réveil ne peut rien relever : les réveils partent avec.
-        if (!on && (settings.wake || settings.wakePending)) disableWake()
-        saveSetting(PREF_BACKGROUND, if (on) "1" else "0") {
-            notifier?.keepConnected(on)
-            copy(background = on)
+    fun setMode(mode: CourierMode) = act({
+        it.setPreference(PREF_MODE, mode.name)
+        it.syncCourier(mode)
+    }) { settings = settings.copy(mode = mode) }
+
+    /** Demande l'exemption d'optimisation de la batterie (écran système). */
+    fun requestBatteryExemption() {
+        battery?.request()
+    }
+
+    /**
+     * « Renouveler toutes mes files » (après saisie ou perte du téléphone) : nouvelles files annoncées
+     * chiffrées à chaque contact, demande de remplacement des files où nous écrivons, anciennes files
+     * abandonnées (détruites après 3 jours). Une table saisie avant devient inutile.
+     */
+    fun renewAllQueues() = act({
+        val n = it.renewAllQueues()
+        it.syncCourier(settings.mode)
+        n
+    }) { n -> notice = "Nouvelles files annoncées à $n contact(s). Les anciennes seront abandonnées dans 3 jours." }
+
+    /** Mesures du facteur (écran de debug), `null` si indisponibles. */
+    var facteurStats by mutableStateOf<app.privatemessenger.facteur.FacteurStats?>(null)
+        private set
+
+    /** Mesures de preuve de travail (écran de debug). */
+    var powResults by mutableStateOf<List<PowResult>>(emptyList())
+        private set
+
+    /** Mesure de preuve de travail en cours. */
+    var measuring by mutableStateOf(false)
+        private set
+
+    /** Ouvre l'écran « Mesures (debug) » (sans effet hors APK de debug). */
+    fun openMeasures() {
+        if (debugTools) show(Screen.Measures)
+    }
+
+    /** Relit les compteurs du facteur (en mémoire dans son processus). */
+    fun refreshFacteurStats() {
+        if (!debugTools) return
+        scope.launch { facteurStats = withContext(io) { courier?.stats() } }
+    }
+
+    /** Mesure le temps de la preuve de travail à 20, 21 et 22 bits ([POW_RUNS] essais chacune). */
+    fun measurePow() {
+        val meter = pow ?: return
+        if (!debugTools || measuring) return
+        measuring = true
+        powResults = emptyList()
+        scope.launch {
+            try {
+                for (bits in POW_BITS) {
+                    val r = runCatching { withContext(io) { meter.measure(bits, POW_RUNS) } }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull() ?: break
+                    powResults = powResults + r
+                }
+            } finally {
+                measuring = false
+            }
         }
     }
+
+    /** Période moyenne de rotation automatique des files (`null` : désactivée). */
+    fun setRotation(days: UInt?) = act({ it.setRotation(days) }) { settings = settings.copy(rotationDays = days) }
 
     /** Bruit de trafic (messages factices à intervalles aléatoires). */
     fun setNoise(on: Boolean) = saveSetting(PREF_NOISE, if (on) "1" else "0") { copy(noise = on) }
@@ -479,14 +528,13 @@ class AppModel(
 
     /**
      * Active les réveils : demande un point de terminaison au distributeur choisi ; l'inscription auprès
-     * du relais de réveil suit sa réception ([onPush]). Exige le mode « connecté en arrière-plan » : un
-     * réveil ne peut relever que si le coffre est ouvert.
+     * du relais de réveil suit sa réception ([onPush]). Un réveil fait relever le facteur aussitôt, même
+     * application verrouillée (il vérifie le jeton lui-même).
      */
     fun enableWake(wakeRelay: String, cover: CoverWakes, distributor: String) {
         val d = distributors ?: return
         val relay = wakeRelay.trim()
         val problem = when {
-            !settings.background -> "Activez d'abord « Rester connecté en arrière-plan »."
             relay.isBlank() -> "Indiquez l'adresse du relais de réveil."
             relay == settings.relay -> "Le relais de réveil doit être différent du relais de messages."
             distributor !in d.available() -> "Distributeur UnifiedPush introuvable."
@@ -511,6 +559,7 @@ class AppModel(
                 wakeToken = token,
             )
             d.register(distributor, token)
+            courier?.setWakeToken(token)
             notice = "Inscription demandée au distributeur UnifiedPush."
         }
     }
@@ -525,6 +574,7 @@ class AppModel(
             if (s.wakeDistributor.isNotEmpty() && s.wakeToken.isNotEmpty()) {
                 distributors?.unregister(s.wakeDistributor, s.wakeToken)
             }
+            courier?.setWakeToken(null)
             settings = settings.copy(
                 wake = false,
                 wakePending = false,
@@ -536,11 +586,13 @@ class AppModel(
     }
 
     /**
-     * Intention du distributeur UnifiedPush. Coffre fermé : ignorée (rien n'est possible sans la phrase de
-     * passe). Jeton différent : ignorée (intention forgée par une autre application). Un réveil ne fait
-     * qu'une relève ordinaire (règle A4) ; son contenu n'est jamais lu.
+     * Intention du distributeur UnifiedPush. Un réveil est relayé au facteur, coffre ouvert ou fermé : il
+     * vérifie le jeton (intention forgée par une autre application : ignorée) et relève une fois chaque
+     * file, rien d'autre (règle A4) ; son contenu n'est jamais lu. Les autres intentions exigent le coffre
+     * ouvert (inscription auprès du relais de réveil) : coffre fermé, elles sont ignorées.
      */
     fun onPush(signal: PushSignal) {
+        if (signal is PushSignal.Wake) courier?.wake(signal.token)
         val b = backend ?: return
         val s = settings
         val token = s.wakeToken.takeIf { it.isNotEmpty() } ?: return
@@ -561,22 +613,19 @@ class AppModel(
                         wakePending = false,
                         wakeEndpoint = if (ok) signal.endpoint else settings.wakeEndpoint,
                     )
-                    if (!uiLocked) {
-                        if (ok) notice = "Réveils activés." else error = "Le relais de réveil a refusé l'inscription."
-                    }
+                    if (ok) notice = "Réveils activés." else error = "Le relais de réveil a refusé l'inscription."
                 }
             }
             is PushSignal.Wake -> if (mine(signal.token)) {
                 signal.ack?.let { distributors?.ack(s.wakeDistributor, token, it) }
-                scope.launch { pollOnce(wake = true) }
             }
             is PushSignal.Failed -> if (mine(signal.token)) {
                 forgetWake(b)
-                if (!uiLocked) error = "Le distributeur UnifiedPush a refusé l'inscription."
+                error = "Le distributeur UnifiedPush a refusé l'inscription."
             }
             is PushSignal.Unregistered -> if (mine(signal.token)) {
                 forgetWake(b)
-                if (!uiLocked) notice = "Réveils désactivés par le distributeur UnifiedPush."
+                notice = "Réveils désactivés par le distributeur UnifiedPush."
             }
             PushSignal.Ignored -> Unit
         }
@@ -584,6 +633,7 @@ class AppModel(
 
     /** Oubli local des réveils (inscription perdue ou retirée par le distributeur). */
     private fun forgetWake(b: Backend) {
+        courier?.setWakeToken(null)
         settings = settings.copy(
             wake = false,
             wakePending = false,
@@ -623,11 +673,14 @@ class AppModel(
         scope.launch { pollOnce() }
     }
 
-    /** Relève les files une fois (`wake` : à la suite d'un réveil, même relève). */
-    suspend fun pollOnce(wake: Boolean = false) {
+    /**
+     * Traite une fois ce que le facteur a relevé (blobs restés chiffrés jusqu'ici) ; les envois en
+     * attente partent aux créneaux du facteur.
+     */
+    suspend fun pollOnce() {
         val b = backend ?: return
         val events = try {
-            withContext(io) { if (wake) b.handleWake() else b.poll() }
+            withContext(io) { b.poll() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -640,15 +693,16 @@ class AppModel(
             it is MessengerEvent.Message || it is MessengerEvent.ContactConnected ||
                 it is MessengerEvent.ContactRequested || it is MessengerEvent.GroupMessage
         }
-        if (incoming && (uiLocked || backgroundSince != null)) notifier?.newMessages()
+        // Application déverrouillée mais en arrière-plan : notification sans contenu (verrouillée, le
+        // coffre est fermé et seul le facteur décide, décision A1).
+        if (incoming && backgroundSince != null) notifier?.newMessages()
         if (events.any { it is MessengerEvent.WakeLost }) {
             // Inscription perdue côté relais de réveil : le cœur l'a oubliée et a prévenu les contacts.
             val s = settings
             if (s.wakeDistributor.isNotEmpty()) distributors?.unregister(s.wakeDistributor, s.wakeToken)
             forgetWake(b)
-            if (!uiLocked) notice = "Réveils perdus (relais de réveil) : réactivez-les dans les réglages."
+            notice = "Réveils perdus (relais de réveil) : réactivez-les dans les réglages."
         }
-        if (uiLocked) return
         for (event in events) {
             when (event) {
                 is MessengerEvent.IdentityChanged ->
@@ -663,7 +717,11 @@ class AppModel(
                 else -> Unit
             }
         }
-        if (events.isNotEmpty()) refresh(b)
+        if (events.isNotEmpty()) {
+            // Une file a pu changer (rétablissement, renouvellement demandé par un contact, rotation).
+            syncCourier(b)
+            refresh(b)
+        }
     }
 
     private fun startLoops(b: Backend) {
@@ -671,14 +729,8 @@ class AppModel(
         if (timing.pollMs > 0) {
             jobs += scope.launch {
                 while (isActive && backend === b) {
+                    delay(timing.pollMs)
                     pollOnce()
-                    delay(
-                        when {
-                            backgroundSince == null -> timing.pollMs
-                            settings.wake -> timing.wakeBackgroundPollMs
-                            else -> timing.backgroundPollMs
-                        },
-                    )
                 }
             }
         }
@@ -708,7 +760,7 @@ class AppModel(
     // --- Outils ---
 
     private fun <T> act(op: (Backend) -> T, done: (T) -> Unit = {}) {
-        val b = backend?.takeIf { !uiLocked } ?: return
+        val b = backend ?: return
         touch()
         busy = true
         error = null
@@ -718,6 +770,8 @@ class AppModel(
                 val result = withContext(io) { op(b) }
                 if (backend === b) {
                     done(result)
+                    // Invitation, contact accepté ou supprimé : la table du facteur suit.
+                    syncCourier(b)
                     refresh(b)
                 }
             } catch (e: CancellationException) {
@@ -731,7 +785,6 @@ class AppModel(
     }
 
     private suspend fun refresh(b: Backend) {
-        if (uiLocked) return
         val current = (screen as? Screen.Conversation)?.contact
         val loaded = try {
             withContext(io) {
@@ -743,7 +796,7 @@ class AppModel(
             if (backend === b) error = describe(e)
             return
         }
-        if (backend !== b || uiLocked) return
+        if (backend !== b) return
         contacts = loaded.first
         pending = loaded.second
         if (current != null && (screen as? Screen.Conversation)?.contact == current) {
@@ -760,7 +813,10 @@ class AppModel(
             ?.let { name -> QueueExpiry.entries.firstOrNull { it.name == name } }
             ?: QueueExpiry.RELAY,
         noise = b.preference(PREF_NOISE) == "1",
-        background = b.preference(PREF_BACKGROUND) == "1",
+        mode = b.preference(PREF_MODE)
+            ?.let { name -> CourierMode.entries.firstOrNull { it.name == name } }
+            ?: CourierMode.DISCREET,
+        rotationDays = b.rotation(),
         wake = b.wakeRelay() != null,
         wakePending = b.wakeRelay() == null && !b.preference(PREF_WAKE_TOKEN).isNullOrEmpty(),
         wakeRelay = b.preference(PREF_WAKE_RELAY).orEmpty(),
@@ -789,7 +845,7 @@ class AppModel(
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
-        private const val PREF_BACKGROUND = "background"
+        private const val PREF_MODE = "courier_mode"
         private const val PREF_WAKE_RELAY = "wake_relay"
         private const val PREF_WAKE_COVER = "wake_cover"
         private const val PREF_WAKE_DISTRIBUTOR = "wake_distributor"

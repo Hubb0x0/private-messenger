@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use pm_ffi::{
-    Content, InProcessRelay, MessengerError, MessengerEvent, PrivateMessenger, QueueExpiry,
+    Content, CourierChannel, CourierMode, CourierService, InProcessRelay, MessengerError,
+    MessengerEvent, PrivateMessenger, QueueExpiry,
 };
 
 const RELAY: &str = "relais.test:5223";
@@ -158,24 +159,8 @@ fn conversation_history_and_restart_through_the_binding() {
         Err(MessengerError::Vault)
     ));
 
-    // Vérification de la phrase de passe sur un coffre resté ouvert (tâche 21).
-    assert!(
-        alice
-            .verify_passphrase(b"phrase".to_vec(), DEVICE.to_vec())
-            .unwrap()
-    );
-    assert!(
-        !alice
-            .verify_passphrase(b"autre".to_vec(), DEVICE.to_vec())
-            .unwrap()
-    );
-    assert!(
-        !alice
-            .verify_passphrase(b"phrase".to_vec(), [8; 32].to_vec())
-            .unwrap()
-    );
     alice
-        .send_text(b.clone(), "toujours ouvert".into(), None)
+        .send_text(b.clone(), "après réouverture".into(), None)
         .unwrap();
 }
 
@@ -369,4 +354,67 @@ fn wakes_through_the_binding() {
     alice.poll().unwrap();
     alice.send_text(b, "quatre".into(), None).unwrap();
     assert_eq!(relay.pushes_within_an_hour().unwrap(), 0);
+}
+
+/// Canal de test : appelle directement le facteur (sur Android : appel Binder vers le processus
+/// `:facteur`).
+struct Direct(Arc<CourierService>, Arc<std::sync::atomic::AtomicU64>);
+
+impl CourierChannel for Direct {
+    fn call(&self, request: Vec<u8>) -> Result<Vec<u8>, MessengerError> {
+        self.0
+            .handle(request, self.1.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+/// Chemin de l'application : la messagerie (processus principal) ne parle qu'au facteur, qui dépose
+/// aux créneaux, relève et garde les blobs jusqu'au déverrouillage. L'état du facteur se recharge sans
+/// la messagerie (application verrouillée, processus du facteur redémarré).
+#[test]
+fn messages_go_through_the_courier_service() {
+    let relay = InProcessRelay::new().unwrap();
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (ca, cb) = (relay.courier(None, 0), relay.courier(None, 0));
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let open = |d: &tempfile::TempDir, c: &Arc<CourierService>| {
+        PrivateMessenger::create(
+            d.path().to_str().unwrap().to_owned(),
+            b"phrase".to_vec(),
+            DEVICE.to_vec(),
+            Arc::new(Direct(Arc::clone(c), Arc::clone(&clock))),
+        )
+        .unwrap()
+    };
+    let (alice, bob) = (open(&da, &ca), open(&db, &cb));
+    let (b, _a) = connect(&alice, &bob);
+    alice.sync_courier(CourierMode::Balanced).unwrap();
+    bob.sync_courier(CourierMode::Balanced).unwrap();
+    assert_eq!(ca.mode().unwrap(), CourierMode::Balanced);
+
+    alice.send_text(b, "par le facteur".into(), None).unwrap();
+    // Alice se verrouille : seul son facteur reste ; son état est rechargé (processus redémarré).
+    let saved = ca.take_state().unwrap().unwrap();
+    drop(alice);
+    drop(ca);
+    let ca = relay.courier(Some(saved), 0);
+    let run = |c: &Arc<CourierService>, slots: usize| {
+        let mut now = 0u64;
+        for _ in 0..slots {
+            let Some(wait) = c.next_in_ms(now).unwrap() else {
+                return;
+            };
+            now += wait;
+            c.tick(now).unwrap();
+        }
+    };
+    run(&ca, 20);
+    run(&cb, 200);
+    assert!(cb.inbox_len().unwrap() > 0);
+    let got = bob.poll().unwrap();
+    assert!(
+        got.iter()
+            .any(|e| matches!(e, MessengerEvent::Message { message, .. }
+            if text(&message.content) == "par le facteur")),
+        "{got:?}"
+    );
 }

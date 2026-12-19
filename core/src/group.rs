@@ -586,6 +586,16 @@ impl Groups {
             .collect()
     }
 
+    /// Boîtes de groupe à relever par le facteur (relais, identifiant, graine ; aucune clé).
+    pub(crate) fn courier_entries(&self) -> Vec<pm_courier::RecvEntry> {
+        self.groups
+            .values()
+            .map(|g| &g.inbox)
+            .chain(self.pending.iter().map(|p| &p.inbox))
+            .map(|q| crate::courier::recv_entry(&q.relay, q.recv_id, q.auth.expose()))
+            .collect()
+    }
+
     /// Instantané : état MLS (magasin OpenMLS), groupes, clés en attente, clés reçues.
     pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
         write_storage(w, self.provider.storage())?;

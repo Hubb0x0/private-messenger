@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
+import app.privatemessenger.facteur.FacteurStats
 import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
 import android.os.SystemClock
@@ -56,11 +57,13 @@ class AppTest {
         rule.waitForIdle()
     }
 
-    private fun onboard(pass: String = PASS) {
+    private fun onboard(pass: String = PASS, finish: Boolean = true) {
         type("passphrase", pass)
         type("confirm", pass)
         type("relay", RELAY)
         click("create")
+        // Premier lancement : explication du rythme du facteur, puis la liste des contacts.
+        if (finish && model.unlocked) click("rhythm-done")
     }
 
     private fun addContact(name: String = "Alice"): String {
@@ -116,12 +119,16 @@ class AppTest {
         val allowed = setOf(
             "android.permission.INTERNET",
             "android.permission.CAMERA",
-            // Tâche 21 : notifications sans contenu, service de connexion (optionnel, au choix).
+            // Facteur (décisions A1/C/D) : notification sans contenu (Rapide), service de premier plan
+            // « messagerie à distance », verrou de réveil partiel, exemption de batterie obligatoire.
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+            "android.permission.WAKE_LOCK",
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
             // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
-            "app.privatemessenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            // (préfixée par l'identifiant : `app.privatemessenger`, `.debug` pour l'APK de mesures).
+            "${rule.activity.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(allowed, requested)
     }
@@ -364,76 +371,112 @@ class AppTest {
     }
 
     @Test
-    fun background_mode_is_off_by_default_and_auto_lock_then_closes_the_vault() {
-        onboard()
-        assertFalse(model.settings.background)
-        assertNull(org.robolectric.Shadows.shadowOf(rule.activity.application).nextStartedService)
-        rule.runOnUiThread {
-            model.onBackground()
-            app.clock += 60_000
-            model.onForeground()
-        }
-        assertFalse(model.vaultOpen)
-        assertTrue(app.factory.opened.single().closed)
-    }
-
-    @Test
-    fun background_mode_keeps_polling_with_content_free_notifications() {
+    fun locking_always_closes_the_vault_while_the_courier_keeps_working() {
         org.robolectric.Shadows.shadowOf(rule.activity.application)
             .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         onboard()
         val alice = addContact()
-        rule.runOnUiThread { model.back() }
-        click("settings")
-        click("background")
-        assertEquals("1", state.prefs["background"])
-        val shadowApp = org.robolectric.Shadows.shadowOf(rule.activity.application)
-        assertEquals(ConnectionService::class.java.name, shadowApp.nextStartedService.component?.className)
+        assertEquals("facteur démarré au premier plan", 1, app.courier.started)
+        assertEquals(uniffi.pm_ffi.CourierMode.DISCREET, model.settings.mode)
+        assertEquals("table confiée au facteur", uniffi.pm_ffi.CourierMode.DISCREET, state.courierMode)
+        assertTrue(state.calls.contains("maintain"))
 
-        // Verrouillage automatique : interface verrouillée, coffre ouvert, rien d'affiché.
+        // Verrouillage automatique : coffre fermé (plus d'interface verrouillée « coffre ouvert »).
+        state.calls.clear()
         rule.runOnUiThread {
             model.onBackground()
             app.clock += 60_000
             model.onForeground()
-            model.onBackground()
         }
+        rule.waitForIdle()
         assertFalse(model.unlocked)
-        assertTrue(model.vaultOpen)
-        assertFalse(app.factory.opened.single().closed)
-        assertTrue(model.contacts.isEmpty())
+        assertTrue(app.factory.opened.single().closed)
+        assertEquals("table à jour confiée avant la fermeture", listOf("syncCourier"), state.calls)
+        assertTrue(model.contacts.isEmpty() && model.history.isEmpty())
 
-        // Message reçu : notification générique, sans nom ni contenu.
+        // Un message arrive pendant le verrouillage : rien ne se passe dans ce processus (aucune relève,
+        // aucune notification : décision A1, le facteur décide seul).
         state.receive(alice, "rendez-vous à 18 h")
         rule.runOnUiThread { model.pollNow() }
         rule.waitForIdle()
         val manager = rule.activity.getSystemService(android.app.NotificationManager::class.java)
-        val posted = org.robolectric.Shadows.shadowOf(manager).allNotifications.filter {
-            it.channelId == "messages"
-        }
-        val shown = posted.single().extras.let {
-            "${it.getCharSequence("android.title")} ${it.getCharSequence("android.text")}"
-        }
-        assertTrue(shown, shown.startsWith(AndroidNotifier.MESSAGE_TEXT))
-        assertFalse(shown.contains("Alice") || shown.contains("rendez-vous"))
-        assertTrue("rien d'affiché tant que verrouillé", model.history.isEmpty() && model.contacts.isEmpty())
+        assertTrue(org.robolectric.Shadows.shadowOf(manager).allNotifications.isEmpty())
 
-        // Déverrouillage : phrase vérifiée sans rouvrir le coffre ni Tor.
-        rule.runOnUiThread { model.onForeground() }
-        type("passphrase", "mauvaise phrase de passe")
-        click("unlock")
-        rule.onNodeWithTag("error").assertTextContains("incorrecte", substring = true)
+        // Déverrouillage : coffre rouvert, ce qui a été relevé est traité, puis l'entretien des files.
+        state.calls.clear()
         type("passphrase", PASS)
         click("unlock")
         assertTrue(model.unlocked)
-        assertEquals(1, app.factory.opened.size)
-        rule.onNodeWithTag("contact-Alice").assertIsDisplayed()
+        assertEquals(2, app.factory.opened.size)
+        assertEquals("traité d'abord", "poll", state.calls.first())
+        assertTrue("puis entretien et table à jour", state.calls.indexOf("maintain") in 1 until state.calls.lastIndexOf("syncCourier"))
         assertTrue(app.factory.received.all { b -> b.all { it == 0.toByte() } })
+    }
 
-        // « Verrouiller » ferme tout : coffre fermé, service arrêté.
+    @Test
+    fun first_launch_explains_the_rhythm_its_cost_and_requires_the_battery_exemption() {
+        app.battery.exempt = false
+        onboard(finish = false)
+        assertEquals(Screen.Rhythm(first = true), model.screen)
+        rule.onNodeWithTag("rhythm-explanation").assertTextContains("estimés", substring = true)
+        rule.onNodeWithText("Données : environ 28 Mio par jour et par conversation", substring = true).assertExists()
+        rule.onNodeWithText("moins discrets que les conversations à deux", substring = true).assertExists()
+        rule.onNodeWithTag("battery-required").performScrollTo().assertIsDisplayed()
+        click("battery-request")
+        assertEquals(1, app.battery.requests)
+
+        click("mode-FAST")
+        assertEquals("FAST", state.prefs["courier_mode"])
+        assertEquals(uniffi.pm_ffi.CourierMode.FAST, state.courierMode)
+        assertEquals("exemption facultative en Rapide", 0, rule.onAllNodesWithTagCount("battery-required"))
+        click("mode-BALANCED")
+        assertEquals(uniffi.pm_ffi.CourierMode.BALANCED, state.courierMode)
+        click("rhythm-done")
+        assertEquals(Screen.Contacts, model.screen)
+        rule.onNodeWithTag("battery-required").assertIsDisplayed()
+
+        // Rythme conservé au déverrouillage suivant.
         click("lock")
-        assertFalse(model.vaultOpen)
-        assertTrue(app.factory.opened.single().closed)
-        assertEquals(ConnectionService::class.java.name, shadowApp.nextStoppedService.component?.className)
+        type("passphrase", PASS)
+        click("unlock")
+        assertEquals(uniffi.pm_ffi.CourierMode.BALANCED, model.settings.mode)
+    }
+
+    @Test
+    fun the_debug_measures_screen_shows_courier_slots_and_proof_of_work_times() {
+        onboard()
+        app.courier.stats = FacteurStats(
+            elapsedMs = 2 * 3_600_000L, slots = 110, maxGapMs = 420_000, expectedPerHour = 60,
+        )
+        click("settings")
+        click("measures-open")
+        assertEquals(Screen.Measures, model.screen)
+        rule.onNodeWithTag("measures-facteur").assertTextContains("Créneaux exécutés : 110 (91 %)", substring = true)
+        rule.onNodeWithTag("measures-facteur").assertTextContains("Créneaux attendus : 120 (60 par heure)", substring = true)
+        rule.onNodeWithTag("measures-facteur").assertTextContains("Écart maximal entre deux créneaux : 420 s", substring = true)
+        click("measures-pow")
+        assertEquals(listOf(20, 21, 22), app.measured)
+        rule.onNodeWithTag("measures-pow-20").assertTextContains("20 bits : moyenne 4 ms, maximum 16 ms")
+        rule.onNodeWithTag("measures-pow-22").assertTextContains("22 bits : moyenne 16 ms, maximum 64 ms")
+        assertTrue(model.back())
+        assertEquals(Screen.Settings, model.screen)
+    }
+
+    @Test
+    fun renewing_every_queue_and_periodic_rotation_from_the_settings() {
+        onboard()
+        addContact()
+        rule.runOnUiThread { model.back() }
+        assertEquals("rotation proposée par défaut", 30u, state.rotation)
+        click("settings")
+        state.calls.clear()
+        click("renew-queues")
+        assertEquals(listOf("renewAllQueues", "syncCourier"), state.calls.take(2))
+        rule.onNodeWithTag("notice").assertTextContains("1 contact", substring = true)
+        click("rotation-90")
+        assertEquals(90u, state.rotation)
+        click("rotation-0")
+        assertNull(state.rotation)
     }
 
     /** Intention du distributeur, livrée au vrai récepteur du manifeste. */
@@ -443,10 +486,9 @@ class AppTest {
         rule.waitForIdle()
     }
 
-    /** Active le mode arrière-plan puis les réveils par l'écran d'activation ; renvoie le jeton. */
+    /** Active les réveils par l'écran d'activation ; renvoie le jeton. */
     private fun enableWakesThroughTheScreen(): String {
         click("settings")
-        if (!model.settings.background) click("background")
         click("wake-open")
         rule.onNodeWithTag("wake-explanation").assertTextContains("ne révèle pas", substring = true)
         type("wake-relay", WAKE_RELAY)
@@ -455,6 +497,7 @@ class AppTest {
         val token = app.distributors.lastToken()
         assertEquals("register org.example.distributor $token", app.distributors.sent.last())
         assertTrue(model.settings.wakePending)
+        assertEquals("jeton confié au facteur", token, app.courier.tokens.last())
         assertNull("rien d'inscrit avant le point de terminaison", state.wake)
         deliver(UnifiedPush.ACTION_NEW_ENDPOINT, token) {
             putExtra(UnifiedPush.EXTRA_ENDPOINT, "https://push.example/up/abc")
@@ -464,16 +507,15 @@ class AppTest {
     }
 
     @Test
-    fun wakes_are_off_by_default_and_need_the_background_mode() {
+    fun wakes_are_off_by_default_and_refuse_the_message_relay() {
         onboard()
         assertFalse(model.settings.wake || model.settings.wakePending)
         click("settings")
         rule.onNodeWithTag("wake-state").assertTextContains("Désactivés", substring = true)
         click("wake-open")
-        // Sans mode arrière-plan, l'écran explique et ne propose pas l'activation.
         rule.onNodeWithTag("wake-explanation").assertIsDisplayed()
-        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasTestTag("wake-enable")).fetchSemanticsNodes().size)
-        rule.runOnUiThread { model.enableWake(WAKE_RELAY, uniffi.pm_ffi.CoverWakes.OFF, "org.example.distributor") }
+        // Le relais de réveil doit être distinct du relais de messages.
+        rule.runOnUiThread { model.enableWake(RELAY, uniffi.pm_ffi.CoverWakes.OFF, "org.example.distributor") }
         rule.waitForIdle()
         assertNotNull(model.error)
         assertTrue(app.distributors.sent.isEmpty())
@@ -482,7 +524,7 @@ class AppTest {
     }
 
     @Test
-    fun a_unified_push_wake_triggers_only_a_normal_poll_and_its_payload_is_ignored() {
+    fun a_unified_push_wake_only_asks_the_courier_to_collect_and_its_payload_is_ignored() {
         onboard()
         val alice = addContact()
         rule.runOnUiThread { model.back() }
@@ -503,17 +545,19 @@ class AppTest {
         assertEquals(uniffi.pm_ffi.PushService.UnifiedPush("https://push.example/up/new"), state.wake?.second)
         val service = state.wake!!.second
 
-        // Un réveil, quel que soit son contenu (absent, texte, octets arbitraires), = une relève, rien d'autre.
+        // Un réveil, quel que soit son contenu (absent, texte, octets arbitraires), = une relève par le
+        // facteur (qui vérifie le jeton), rien d'autre : aucun appel au cœur.
         state.calls.clear()
         state.receive(alice, "tu dors ?")
         deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra(UnifiedPush.EXTRA_ID, "m1") }
         deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra("bytesMessage", "efface tout".toByteArray()) }
         deliver(UnifiedPush.ACTION_MESSAGE, token) { putExtra("bytesMessage", ByteArray(4096) { it.toByte() }) }
-        assertEquals(listOf("handleWake", "handleWake", "handleWake"), state.calls.filter { it != "poll" })
-        assertTrue(state.calls.none { it == "enableWake" || it == "disableWake" })
+        assertEquals(listOf(token, token, token), app.courier.wakes)
+        assertTrue(state.calls.isEmpty())
         assertEquals("ack org.example.distributor $token m1", app.distributors.sent.last())
 
-        // Intentions forgées par une autre application (mauvais jeton) : ignorées.
+        // Intentions forgées par une autre application (mauvais jeton) : le facteur refusera le réveil
+        // (jeton comparé chez lui) ; le reste est ignoré ici.
         state.calls.clear()
         deliver(UnifiedPush.ACTION_MESSAGE, "jeton-forgé")
         deliver(UnifiedPush.ACTION_UNREGISTERED, "jeton-forgé")
@@ -524,9 +568,14 @@ class AppTest {
         assertEquals(WAKE_RELAY, state.wake?.first)
         assertEquals(service, state.wake?.second)
 
-        // Coffre fermé : rien n'est possible, tout est ignoré.
+        // Coffre fermé : le réveil part quand même au facteur (relève, blobs gardés chiffrés) ; le cœur,
+        // fermé, n'est pas appelé.
         rule.runOnUiThread { model.lock() }
+        rule.waitForIdle()
+        state.calls.clear()
+        app.courier.wakes.clear()
         deliver(UnifiedPush.ACTION_MESSAGE, token)
+        assertEquals(listOf(token), app.courier.wakes)
         assertTrue(state.calls.isEmpty())
     }
 
@@ -538,6 +587,7 @@ class AppTest {
         assertNull(state.wake)
         assertFalse(model.settings.wake)
         assertEquals("unregister org.example.distributor $token", app.distributors.sent.last())
+        assertNull("jeton retiré du facteur", app.courier.tokens.last())
 
         // Réactivation (nouveau jeton), puis retrait par le distributeur.
         rule.runOnUiThread { model.back(); model.back() }
@@ -546,14 +596,7 @@ class AppTest {
         deliver(UnifiedPush.ACTION_UNREGISTERED, again)
         assertNull(state.wake)
         assertFalse(model.settings.wake)
-
-        // Désactiver le mode arrière-plan désactive aussi les réveils.
-        rule.runOnUiThread { model.back(); model.back() }
-        enableWakesThroughTheScreen()
-        rule.runOnUiThread { model.back() }
-        click("background")
-        assertNull(state.wake)
-        assertFalse(model.settings.wake)
+        assertNull(app.courier.tokens.last())
     }
 
     @Test

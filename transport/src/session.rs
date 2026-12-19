@@ -40,6 +40,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
         })
     }
 
+    /// Nonce de la session.
+    pub fn nonce(&self) -> SessionNonce {
+        self.nonce
+    }
+
+    /// Difficulté de preuve de travail annoncée par le relais.
+    pub fn pow_bits(&self) -> u8 {
+        self.pow_bits
+    }
+
     /// Signe (si `key`), ajoute la preuve de travail exigée, envoie la commande et lit la réponse.
     pub async fn request(
         &mut self,
@@ -58,6 +68,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
             signed = signed
                 .solve_pow(&self.nonce, self.pow_bits)
                 .ok_or(Failure::Broken)?;
+        }
+        self.request_signed(&signed).await
+    }
+
+    /// Envoie une commande déjà signée (et munie de sa preuve) pour cette session, et lit la réponse.
+    pub async fn request_signed(&mut self, signed: &SignedCommand) -> Result<Response, Failure> {
+        // Réveil vers un relais choisi par un contact : difficulté plafonnée (red team RT-04).
+        if matches!(signed.command(), Command::Wake { .. }) && self.pow_bits > MAX_WAKE_POW_BITS {
+            return Err(Failure::Broken);
         }
         let block = signed.encode();
         // `flush` obligatoire : le flux d'Arti retient une cellule partielle jusqu'au `flush`.

@@ -2,19 +2,22 @@
 //!
 //! Ils voyagent chiffrés par libsignal, comme les messages applicatifs, et ont la même taille fixe
 //! ([`APP_MESSAGE_LEN`]) : le relais ne peut pas les distinguer d'un message ordinaire. Leurs types
-//! (8 à 10) ne sont jamais acceptés par [`crate::message::AppMessage::decode`], et inversement.
+//! (8 à 10, 15, 16) ne sont jamais acceptés par [`crate::message::AppMessage::decode`], et inversement.
 //!
 //! | octets | champ |
 //! |---|---|
 //! | 0 | version (= 1) |
-//! | 1 | type : 8 demande, 9 acceptation, 10 prêt, 15 file déplacée |
+//! | 1 | type : 8 demande, 9 acceptation, 10 prêt, 15 file déplacée, 16 renouvellement |
 //! | 2..4 | réservé (zéros) |
 //! | 4.. | charge utile, puis zéros jusqu'à la fin |
 //!
 //! Charges utiles : demande = longueur u8 + adresse du relais de réponse + `send_id` (32 o) + clé de
 //! file (32 o) + clé publique d'envoi (32 o) ; acceptation = clé publique d'envoi (32 o) ; prêt = vide ;
 //! file déplacée = longueur u8 + adresse du relais + `send_id` (32 o) + clé de file (32 o) + graine
-//! d'envoi (32 o) (red team RT-13 : notre file de réception a disparu, elle est remplacée).
+//! d'envoi (32 o) (red team RT-13 : notre file de réception a disparu, elle est remplacée) ;
+//! renouvellement = vide (« remplace la file où je t'écris » : le contact répond par une file déplacée,
+//! au plus une fois par jour et par contact ; bouton « renouveler toutes mes files » et rotation
+//! périodique).
 
 use pm_proto::secrets::AUTH_SEED_LEN;
 use pm_proto::{PUB_LEN, QUEUE_ID_LEN, SendId};
@@ -29,11 +32,15 @@ const KIND_REQUEST: u8 = 8;
 const KIND_ACCEPT: u8 = 9;
 const KIND_READY: u8 = 10;
 const KIND_MOVE: u8 = 15;
+const KIND_RENEW: u8 = 16;
 const HEADER_LEN: usize = 4;
 
 /// Indique si un message déchiffré est un message de poignée de main (d'après son type).
 pub fn is_handshake(plain: &[u8]) -> bool {
-    matches!(plain.get(1), Some(&(KIND_REQUEST..=KIND_READY | KIND_MOVE)))
+    matches!(
+        plain.get(1),
+        Some(&(KIND_REQUEST..=KIND_READY | KIND_MOVE | KIND_RENEW))
+    )
 }
 
 /// Message de poignée de main.
@@ -70,6 +77,10 @@ pub enum Handshake {
         /// Graine d'envoi (clé publique déjà enregistrée par `KEY`).
         sender_seed: Zeroizing<[u8; AUTH_SEED_LEN]>,
     },
+    /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : demande au contact de
+    /// remplacer à son tour sa file de réception pour nous, ce qui rend inutile la graine d'envoi que
+    /// le facteur saisi détenait pour elle. Sans contenu ; servie au plus une fois par jour.
+    Renew,
 }
 
 impl std::fmt::Debug for Handshake {
@@ -79,6 +90,7 @@ impl std::fmt::Debug for Handshake {
             Handshake::Accept { .. } => "Handshake::Accept(<masqué>)",
             Handshake::Ready => "Handshake::Ready",
             Handshake::Move { .. } => "Handshake::Move(<masqué>)",
+            Handshake::Renew => "Handshake::Renew",
         })
     }
 }
@@ -114,6 +126,7 @@ impl Handshake {
                 out.extend_from_slice(sender_pub);
             }
             Handshake::Ready => out.extend_from_slice(&[KIND_READY, 0, 0]),
+            Handshake::Renew => out.extend_from_slice(&[KIND_RENEW, 0, 0]),
         }
         out.resize(APP_MESSAGE_LEN, 0);
         Ok(out)
@@ -166,6 +179,7 @@ impl Handshake {
                 }
             }
             Some(&KIND_READY) => Handshake::Ready,
+            Some(&KIND_RENEW) => Handshake::Renew,
             _ => return Err(Error::Malformed),
         };
         if rest.iter().any(|&b| b != 0) {
@@ -235,6 +249,7 @@ mod tests {
                 queue_key: QueueKey::random().unwrap(),
                 sender_seed: Zeroizing::new([6; 32]),
             },
+            Handshake::Renew,
         ]
     }
 

@@ -273,8 +273,8 @@ falsification fait : build refusé) ; un test Swift a trouvé un écart de la li
    À valider sur appareil avant toute diffusion.
 2. **Notifications** : UnifiedPush (Android) et réveils APNs (iOS) non implémentés, question ouverte
    (DECISIONS, tâche 21). Sans eux : connexion persistante sur Android, rien en arrière-plan sur iOS.
-3. **Mode connecté en arrière-plan** (Android, désactivé par défaut) : coffre ouvert pendant le
-   verrouillage de l'interface.
+3. ~~Mode connecté en arrière-plan : coffre ouvert pendant le verrouillage de l'interface.~~ Remplacé
+   (2026-12-19) par le facteur, processus séparé sans coffre (DECISIONS, « Facteur »).
 4. **Interface incomplète** : pas d'écran de groupes (cœur et liaison prêts), pas d'export de
    sauvegarde chiffrée (§5.6), un seul relais par invitation.
 5. **Dépendances Android** : vérifiées par empreinte mais pas encore contrôlées contre une base de
@@ -359,8 +359,11 @@ C) ; garde contre la réinscription inutile d'un même jeton de push.
    par un adversaire qui voit relais et service de push.
 4. **Groupes** : pas d'interface dans les applications ; pas de mise à jour périodique des feuilles ;
    administrateur unique ; aucun réveil de groupe ; suite post-quantique issue d'un brouillon IETF.
-5. **Appareil** : coffre ouvert en mode connecté en arrière-plan (Android, option désactivée par
-   défaut) ; tests Robolectric sur l'API 36 (Robolectric ne gère pas encore l'API 37 ciblée).
+5. **Appareil** : le facteur (sans coffre) garde en mémoire et dans un fichier scellé par le keystore
+   les clés des files et les blobs chiffrés : un téléphone saisi verrouillé permet de relever ou de
+   déposer à la place de l'utilisateur jusqu'au renouvellement des files (THREAT_MODEL, « Facteur ») ;
+   pas de redémarrage du facteur après un redémarrage du téléphone tant que l'app n'est pas ouverte ;
+   tests Robolectric sur l'API 36 (Robolectric ne gère pas encore l'API 37 ciblée).
 6. **Protocole** : pas de reprise d'une poignée de main interrompue ; preuve de travail fixe (déni de
    service par calcul) ; éphémère et expiration dépendants de l'horloge locale et de l'honnêteté du
    contact.

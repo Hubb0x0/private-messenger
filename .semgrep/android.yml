@@ -51,3 +51,24 @@ rules:
       include: ["*.kt", "*.kts", "*.java", "*.xml"]
       # Les tests nomment ces classes pour vérifier leur absence (jamais livrés dans l'APK).
       exclude: ["**/src/test/**"]
+
+  - id: facteur-never-touches-the-vault
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le facteur (processus `:facteur`) ne détient jamais le coffre (condition du propriétaire) : ni le
+      cœur (PrivateMessenger, Backend), ni le secret d'appareil, ni la phrase de passe, ni le modèle.
+    pattern-regex: '\b(PrivateMessenger|Backend|BackendFactory|DeviceSecret\w*|KeystoreDeviceSecret|AppModel|passphrase|PmApplication)\b'
+    paths:
+      include: ["android/app/src/main/kotlin/app/privatemessenger/facteur/"]
+
+  - id: courier-engine-only-in-facteur
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le facteur Rust (CourierService, unique client Tor) n'est instancié que dans le processus
+      `:facteur` : le processus principal n'a aucun accès réseau (décision D).
+    pattern-regex: '\bCourierService\b'
+    paths:
+      include: ["android/app/src/main/"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/facteur/"]

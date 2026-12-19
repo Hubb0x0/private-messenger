@@ -10,7 +10,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use pm_core::messenger::{RelayAddress, RelayLink};
+use pm_core::messenger::RelayAddress;
 use pm_proto::{Command, Response, SessionNonce, WakeId};
 use pm_transport::{Connector, IsolationKey, Link};
 use tokio::io::AsyncWriteExt;
@@ -56,7 +56,10 @@ fn hostile_wake_relay(hello: Option<u8>) -> RelayAddress {
     RelayAddress::new(&addr.to_string()).unwrap()
 }
 
-fn wake(link: &mut Link<LocalTcp>, relay: &RelayAddress) -> (pm_core::Result<Response>, Duration) {
+fn wake(
+    link: &mut Link<LocalTcp>,
+    relay: &RelayAddress,
+) -> (pm_transport::NetResult<Response>, Duration) {
     let t = Instant::now();
     let r = link.request(
         relay,

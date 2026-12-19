@@ -14,14 +14,29 @@ workspace = true
 [dependencies]
 pm-core = { path = "../core" }
 pm-proto = { path = "../proto" }
+pm-transport = { path = "../transport" }
+# Binaires de test `pm-courier-child` (le facteur dans son propre processus) et `pm-test-relay`.
+pm-courier = { path = "../courier" }
+pm-relay = { path = "../relay" }
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "net", "time"] }
 
 [features]
 # Active le test de bout en bout sur le vrai réseau Tor (tests/tor_e2e.rs), exécuté par le job CI `tor`.
 tor-network-tests = []
 
 [dev-dependencies]
-pm-relay = { path = "../relay" }
 pm-wake = { path = "../wake" }
-pm-transport = { path = "../transport" }
-tokio = { version = "1.48.0", features = ["rt-multi-thread", "net", "time"] }
+# Même version que le cœur : le test mémoire du facteur doit connaître la clé privée d'identité.
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
+rand = "0.9.4"
 tempfile = "3.27.0"
+
+[[bin]]
+name = "pm-courier-child"
+path = "src/bin/pm_courier_child.rs"
+test = false
+
+[[bin]]
+name = "pm-test-relay"
+path = "src/bin/pm_test_relay.rs"
+test = false

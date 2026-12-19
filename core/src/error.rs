@@ -87,3 +87,9 @@ impl From<rusqlite::Error> for Error {
 
 /// Résultat du cœur.
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<pm_proto::ProtoError> for Error {
+    fn from(_: pm_proto::ProtoError) -> Self {
+        Self::Malformed
+    }
+}

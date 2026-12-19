@@ -6,28 +6,54 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
-import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 
-/** Ce que le modèle demande au système : notifications et service de connexion. */
+/**
+ * Notifications du processus principal (application déverrouillée, en arrière-plan). Application
+ * verrouillée : coffre fermé, c'est le facteur qui décide (décision A1 : jamais en Discret ni en
+ * Équilibré, « nouveau message possible » en Rapide).
+ */
 interface Notifier {
     /** Signale de nouveaux messages, sans aucun contenu ni nom de contact. */
     fun newMessages()
 
     /** Retire la notification de nouveaux messages. */
     fun clearMessages()
-
-    /** Démarre ou arrête le service qui garde l'application connectée en arrière-plan. */
-    fun keepConnected(on: Boolean)
 }
 
 /**
- * Notifications Android (tâche 21). Le texte est fixe (« Nouveau message ») : ni contact, ni contenu,
+ * Exemption d'optimisation de la batterie, obligatoire en Discret et Équilibré (décision C) : sans elle,
+ * Android suspend le facteur en Doze et les créneaux s'arrêtent écran éteint.
+ */
+interface BatteryExemption {
+    /** L'application est exemptée. */
+    fun granted(): Boolean
+
+    /** Ouvre la demande système (l'utilisateur accepte ou refuse). */
+    fun request()
+}
+
+/** Exemption réelle (`PowerManager`, demande système directe). */
+class AndroidBatteryExemption(private val context: Context) : BatteryExemption {
+    override fun granted(): Boolean =
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+    override fun request() {
+        context.startActivity(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
+
+/**
+ * Notifications Android (tâche 21), processus principal. Le texte est fixe (« Nouveau message ») : ni contact, ni contenu,
  * ni nombre ; rien n'est confié à un service de notification tiers.
  */
 class AndroidNotifier(private val context: Context) : Notifier {
@@ -39,10 +65,6 @@ class AndroidNotifier(private val context: Context) : Notifier {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setShowBadge(false)
             },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_CONNECTION, "Connexion en arrière-plan", NotificationManager.IMPORTANCE_MIN)
-                .apply { setShowBadge(false) },
         )
     }
 
@@ -66,18 +88,11 @@ class AndroidNotifier(private val context: Context) : Notifier {
 
     override fun clearMessages() = manager.cancel(ID_MESSAGES)
 
-    override fun keepConnected(on: Boolean) {
-        val intent = Intent(context, ConnectionService::class.java)
-        if (on) context.startForegroundService(intent) else context.stopService(intent)
-    }
-
     companion object {
         /** Seul texte jamais affiché dans une notification de message. */
         const val MESSAGE_TEXT = "Nouveau message"
         internal const val CHANNEL_MESSAGES = "messages"
-        internal const val CHANNEL_CONNECTION = "connection"
         internal const val ID_MESSAGES = 1
-        internal const val ID_CONNECTION = 2
 
         internal fun builder(context: Context, channel: String): Notification.Builder =
             Notification.Builder(context, channel)
@@ -93,28 +108,4 @@ class AndroidNotifier(private val context: Context) : Notifier {
     }
 
     private fun builder(channel: String) = builder(context, channel)
-}
-
-/**
- * Service de premier plan (« messagerie à distance ») qui garde le processus vivant pendant que
- * l'application relève ses files sur Tor en arrière-plan. Il ne fait rien d'autre : la relève est faite
- * par [AppModel]. Non exporté ; démarré seulement depuis l'application au premier plan.
- */
-class ConnectionService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = AndroidNotifier.builder(this, AndroidNotifier.CHANNEL_CONNECTION)
-            .setContentTitle("Connecté en arrière-plan")
-            .setContentText("Relève des messages par Tor")
-            .setOngoing(true)
-            .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(AndroidNotifier.ID_CONNECTION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-        } else {
-            startForeground(AndroidNotifier.ID_CONNECTION, notification)
-        }
-        // Processus tué = coffre fermé : rien à relancer.
-        return START_NOT_STICKY
-    }
 }

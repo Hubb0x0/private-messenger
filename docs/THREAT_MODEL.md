@@ -262,20 +262,55 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 
 ## Notifications Android (tâche 21) — limites
 
-- **Mode « connecté en arrière-plan »** (désactivé par défaut) : la clé du coffre et l'état de la
-  messagerie restent en mémoire pendant que l'interface est verrouillée. Un téléphone volé déverrouillé,
-  ou dont la mémoire est lue, expose alors plus qu'avec le coffre fermé. Compromis présenté dans le
-  réglage ; « Verrouiller » ferme tout.
-- **Fréquence de relève** : une relève toutes les 30 s sur Tor révèle à un observateur local qu'une
-  application de ce type tourne (trafic Tor régulier), pas avec qui elle parle ; le relais voit des
-  relèves régulières sur chaque file (déjà le cas au premier plan). Le bruit de trafic optionnel brouille
-  le rythme des envois, pas celui des relèves.
-- **Notification** : son apparition révèle qu'un message est arrivé (pas de qui ni quoi) à quelqu'un qui
-  voit l'écran.
-- **Android peut retarder** la relève (mode Doze) si l'application n'est pas exemptée de l'optimisation
-  de batterie : notifications en retard, jamais de contournement par un service tiers.
+- **Ancien mode « connecté en arrière-plan » supprimé** : le coffre n'est plus jamais ouvert application
+  verrouillée (condition du propriétaire) ; voir « Facteur » ci-dessous.
+- **Fréquence de relève** : le facteur relève chaque file à intervalles aléatoires (150 s en moyenne en
+  Discret, 30 s en Équilibré et Rapide) : un observateur local voit qu'une application de ce type tourne
+  (trafic Tor régulier), pas avec qui elle parle.
+- **Notification** (Rapide seulement, application verrouillée ; ou application déverrouillée en
+  arrière-plan) : son apparition révèle qu'un message est peut-être arrivé (pas de qui ni quoi) à
+  quelqu'un qui voit l'écran.
+- **Android peut retarder** les créneaux (mode Doze) si l'application n'est pas exemptée de
+  l'optimisation de batterie : exemption obligatoire en Discret et Équilibré, demandée au premier
+  lancement, jamais de contournement par un service tiers.
 - **UnifiedPush** : implémenté comme option des réveils groupés (voir « Réveils », ci-dessous),
   désactivé par défaut.
+
+## Facteur : service d'arrière-plan sans coffre (décisions du propriétaire)
+
+Application verrouillée, le **coffre est fermé** : identité, sessions libsignal, état MLS, clés de file et
+clé SQLCipher ne sont plus en mémoire. Seul le facteur (processus `:facteur`, unique client Tor) tourne ;
+il ne détient que la table des files (relais, identifiants, graines d'authentification), les blobs en
+attente (déjà chiffrés de bout en bout et scellés pour leur file) et les blobs relevés (encore chiffrés).
+Le processus principal n'a aucun accès réseau. Vérifié par `tests/tests/courier_process.rs` (fouille de
+la mémoire du facteur avec témoins positifs, aucune socket dans le principal), `tests/tests/courier_deps.rs`
+(le facteur ne lie ni le cœur, ni libsignal, ni OpenMLS, ni Argon2, ni SQLite), les règles semgrep
+`transport-only-in-courier`, `facteur-never-touches-the-vault`, `courier-engine-only-in-facteur`, et
+`FacteurTest` (service non exporté, UID appelant vérifié).
+
+### Ce qu'obtient un attaquant
+
+| Scénario | Ce qu'il obtient | Ce qu'il n'obtient pas |
+|---|---|---|
+| Téléphone **verrouillé** saisi, extraction du stockage et de la mémoire du facteur (outil médico-légal, téléphone déjà déverrouillé une fois depuis le démarrage) | La table : relais utilisés, identifiants des files, graines d'authentification ; donc le **nombre de conversations** (≈ files), la possibilité de **relever** nos files (les blobs pris ne nous arrivent plus : perte de messages, à détecter) et de **déposer** des blobs dans les files de nos contacts (jetés : clé de file inconnue) ; les blobs en attente et relevés (chiffrés) ; le jeton UnifiedPush s'il est actif ; le rythme choisi. Avec la complicité d'un relais : relier entre elles les files de cet utilisateur sur ce relais. | Aucun message en clair, aucun nom ou identité de contact, ni clé d'identité, ni session, ni clé de file (impossible de lire ou de forger un message), ni l'historique (coffre chiffré par la phrase de passe et le keystore, Argon2id). L'adresse IP des contacts (Tor). |
+| Même saisie, puis attaque sur le coffre | Rien de plus sans la phrase de passe : la clé du coffre exige la phrase de passe **et** le secret du keystore matériel (lié à cet appareil, utilisable téléphone déverrouillé seulement). | — |
+| Téléphone et application **déverrouillés** saisis | Tout ce que voit l'utilisateur (hors périmètre : A3, risques résiduels). | Les messages éphémères déjà effacés ; les clés de messages déjà déchiffrés (confidentialité persistante). |
+| **Après « renouveler toutes mes files »** (ou une rotation) faite depuis un appareil sûr | La table saisie devient inutile : nos anciennes files de réception sont abandonnées et **détruites après 3 jours** ; les contacts remplacent les files où nous écrivons dès qu'ils traitent la demande (à leur prochain déverrouillage), puis détruisent les anciennes 3 jours plus tard. Pendant ces délais, il peut encore relever les anciennes files (blobs chiffrés : perte de messages en vol) ou y déposer (jetés). Il **garde** : la connaissance passée (relais, identifiants, nombre de conversations au moment de la saisie), les blobs chiffrés copiés (illisibles : confidentialité persistante) ; un relais qui voit l'ancienne et la nouvelle file peut les relier par le moment de la bascule (même relais). | Les nouvelles files (annoncées chiffrées par les sessions libsignal, qu'il n'a pas) ; tout message futur. Limite : les **boîtes de groupe** ne sont pas renouvelées par ce bouton (leurs clés d'envoi changent à chaque époque MLS, RT-12, mais la graine de relève reste valable jusqu'à un changement de membres). |
+| **Rotation automatique** sans savoir qu'il y a eu saisie | Fenêtre d'exposition bornée : une table copiée à l'insu de l'utilisateur ne sert plus après la rotation de chaque contact (intervalle aléatoire, 30 jours en moyenne par défaut, 7 à 365 réglables) plus 3 jours. | — |
+| Application tierce sur le téléphone (sans privilège) | Rien : le service du facteur n'est pas exporté et vérifie l'UID appelant ; ses fichiers sont privés à l'application. | — |
+
+### Limites
+- **Données et batterie** : environ 28 Mio par jour et par conversation en Discret, 135 Mio en
+  Équilibré, 90 Mio en Rapide (relèves) ; chaque commande et chaque réponse est un bloc de 16 Kio, plus
+  le surcoût de Tor. Batterie : verrou de réveil partiel permanent, coût **estimé** jusqu'aux mesures sur
+  téléphone (docs/DEVICE_TESTING.md).
+- **Groupes** : envoi immédiat (décision provisoire du propriétaire) : le relais voit à quels moments un
+  membre écrit dans le groupe ; l'application et la documentation l'indiquent.
+- **Re-scellement au mieux** : un blob en attente pour une file remplacée est repris et rescellé ; s'il a
+  déjà été déposé dans l'ancienne file détruite avant relève, il est perdu.
+- **Redémarrage du téléphone** : le facteur ne redémarre qu'à la prochaine ouverture de l'application.
+- **Mémoire du facteur** : la table est en clair dans la mémoire du processus `:facteur` (elle doit
+  servir écran éteint) ; son fichier est chiffré par une clé du keystore utilisable téléphone verrouillé.
 
 ## Plate-forme : Android uniquement
 

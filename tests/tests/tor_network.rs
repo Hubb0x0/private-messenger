@@ -2,7 +2,7 @@
 //! d'annuaire), puis deux clients joignent un relais `pm-relay` publié en **service onion** et mènent une
 //! conversation complète à travers lui (invitation, poignée de main, messages dans les deux sens).
 //!
-//! Exécuté par le job CI `tor` (`cargo test -p pm-transport --features tor-network-tests`), qui démarre le
+//! Exécuté par le job CI `tor` (`cargo test -p pm-e2e --features tor-network-tests --test tor_network`), qui démarre le
 //! relais et un service onion, puis fournit son adresse dans `PM_TEST_ONION` (`<56 car.>.onion:5223`).
 #![cfg(feature = "tor-network-tests")]
 // Code de test uniquement (politique de clippy.toml étendue aux utilitaires des tests d'intégration).
@@ -19,7 +19,7 @@ use pm_core::Error;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
 use pm_core::secrets::Identity;
-use pm_transport::Link;
+use pm_e2e::CoreLink;
 use pm_transport::tor::{TorConnector, TorDirs, tor_link};
 
 /// Délai maximal pour l'amorçage d'Arti et la publication du service onion.
@@ -71,11 +71,11 @@ fn conversation_through_a_real_onion_relay() {
     )
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut alice_link: Link<TorConnector> =
-        tor_link(&TorDirs::under(&dir.path().join("a"))).unwrap();
-    let mut bob_link: Link<TorConnector> =
-        tor_link(&TorDirs::under(&dir.path().join("b"))).unwrap();
-    assert!(!alice_link.connector().is_bootstrapped());
+    let mut alice_link: CoreLink<TorConnector> =
+        CoreLink(tor_link(&TorDirs::under(&dir.path().join("a"))).unwrap());
+    let mut bob_link: CoreLink<TorConnector> =
+        CoreLink(tor_link(&TorDirs::under(&dir.path().join("b"))).unwrap());
+    assert!(!alice_link.0.connector().is_bootstrapped());
 
     let mut alice = Messenger::new(&Identity::generate().unwrap()).unwrap();
     let mut bob = Messenger::new(&Identity::generate().unwrap()).unwrap();
@@ -84,12 +84,12 @@ fn conversation_through_a_real_onion_relay() {
     let invitation = patiently("invitation", || {
         alice.create_invitation(&mut alice_link, &onion, now())
     });
-    assert!(alice_link.connector().is_bootstrapped());
+    assert!(alice_link.0.connector().is_bootstrapped());
 
     let a = patiently("acceptation", || {
         bob.accept_invitation(&mut bob_link, &invitation, &onion, "Alice", now())
     });
-    assert!(bob_link.connector().is_bootstrapped());
+    assert!(bob_link.0.connector().is_bootstrapped());
 
     let ev = poll_until_event(&mut alice, &mut alice_link);
     let Some(Event::ContactRequested { contact: b }) = ev.first().cloned() else {

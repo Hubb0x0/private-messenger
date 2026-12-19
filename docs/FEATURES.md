@@ -239,9 +239,20 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 
 Interface UniFFI appelée par les l'application Android (Kotlin) ; elle ne fait que
 traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisés par un verrou) :
-- `create` / `open(dossier_coffre, dossier_tor, phrase_de_passe, secret_appareil)` : coffre chiffré
-  (Argon2id par défaut : 64 Mio, 3 itérations) et lien Tor (`pm-transport`) ; secret d'appareil de 32
-  octets fourni par le keystore matériel.
+- `create` / `open(dossier_coffre, phrase_de_passe, secret_appareil, facteur)` : coffre chiffré
+  (Argon2id par défaut : 64 Mio, 3 itérations) ; secret d'appareil de 32 octets fourni par le keystore
+  matériel ; `facteur` : canal IPC (`CourierChannel`, implémenté par l'application) vers le facteur, seul
+  chemin vers le réseau. Le cœur n'ouvre aucune connexion.
+- Facteur : `sync_courier(rythme)` (table des files confiée au facteur), `maintain()` (signe de vie
+  quotidien, rotation automatique, destruction des anciennes files : à appeler au déverrouillage),
+  `renew_all_queues()` (« renouveler toutes mes files », nombre de contacts), `set_rotation(jours)` /
+  `rotation()` (rotation automatique, 7 à 365 jours ou désactivée).
+- `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
+  `handle(requête, maintenant_ms)`, `tick`, `next_in_ms`, `collect_now` (réveil), `take_state`
+  (état à chiffrer, sans horodatage), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
+  debug). Seul détenteur du client Tor (`pm-transport`).
+- `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
+  (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
 - Contacts : `invite(relais)` → lien `pm://invite/…` (aussi contenu du QR) ; `accept(lien, mon_relais,
   nom)` ; `contacts()` (connecté, vérifié, alerte de clé, durée éphémère) ; `rename` ; `delete_contact`
   (clés, files et historique détruits) ; `pending_invitations()`.
@@ -256,8 +267,6 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   dans le coffre, tâche 20).
 - Les copies de la phrase de passe et du secret d'appareil reçues par `create` / `open` sont effacées
   (`Zeroizing`) dès le coffre ouvert.
-- `verify_passphrase(phrase, secret_appareil)` (tâche 21) : rouvre le coffre une seconde fois, sans Tor,
-  pour vérifier la phrase de passe quand le coffre est resté ouvert ; vrai ou faux.
 - Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
   `leave_group`, `groups`, `group_members`.
 - Avant tout dépôt chiffré (message 1-à-1, message ou commit de groupe), l'état est enregistré dans le
@@ -277,7 +286,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 ## Application Android (tâche 20, `android/`)
 
 Kotlin + Jetpack Compose, minSdk 28 (Android 9), cible 36, arm64-v8a. Aucune dépendance Google Play,
-aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe par le cœur Rust sur Tor.
+aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe par le facteur (Rust,
+Tor), dans son propre processus.
 - **Premier lancement** : phrase de passe (12 caractères au moins, confirmée) et adresse du relais ;
   identité créée sur l'appareil. Coffre dans `noBackupFilesDir`.
 - **Secret d'appareil** (`KeystoreDeviceSecret`) : 32 octets aléatoires chiffrés en AES-256-GCM par une
@@ -285,7 +295,9 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
   déverrouillé ; combiné par le cœur à la phrase de passe (Argon2id).
 - **Verrouillage** : bouton « Verrouiller » ; automatique après passage en arrière-plan (délai réglable :
   immédiat, 30 s, 1 min par défaut, 5 min, 15 min) et après 5 minutes sans interaction au premier plan.
-  Verrouiller ferme le coffre et efface l'état affiché.
+  Verrouiller (manuel ou automatique) confie la table à jour au facteur, **ferme le coffre** et efface
+  l'état affiché ; déverrouiller le rouvre (phrase de passe), traite ce que le facteur a relevé, puis
+  entretient les files (`maintain`).
 - **Écran** : `FLAG_SECURE` (ni capture, ni enregistrement, ni aperçu dans les applications récentes) ;
   aperçu des récents désactivé aussi sur Android 13+.
 - **Clavier incognito** : tous les champs sont des `EditText` avec `IME_FLAG_NO_PERSONALIZED_LEARNING`,
@@ -294,10 +306,13 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - **Anti-tapjacking** : tout toucher reçu pendant qu'une fenêtre d'une autre application recouvre,
   même partiellement, l'application est ignoré (`MainActivity.dispatchTouchEvent`, red team RT-08).
 - **Sauvegardes** : `allowBackup=false`, règles d'extraction excluant tout (cloud et transfert
-  d'appareil), trafic en clair interdit. Permissions : `INTERNET` et `CAMERA` seulement (la permission
-  réseau ajoutée par une dépendance de CameraX est retirée).
+  d'appareil), trafic en clair interdit. Permissions : `INTERNET`, `CAMERA`, et pour le facteur
+  `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE(_REMOTE_MESSAGING)`, `WAKE_LOCK`,
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (la permission réseau ajoutée par une dépendance de CameraX est
+  retirée).
 - **Contacts** : liste (en attente, vérifié / non vérifié, alerte « clé changée », durée éphémère),
-  invitations en attente, état de Tor, bouton « Relever ». « Inviter » : lien à usage unique et QR code
+  invitations en attente, état du facteur, bouton « Relever » (traite ce que le facteur a relevé),
+  bandeau rouge si l'exemption de batterie manque en Discret ou Équilibré. « Inviter » : lien à usage unique et QR code
   (copie du lien marquée sensible dans le presse-papiers, **effacée au bout de 60 s** si elle est toujours
   là : red team RT-08). « Accepter » : lien collé ou QR scanné
   (CameraX, décodage local zxing, aucune image conservée).
@@ -310,36 +325,47 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
   (`verify_scanned`) ; acceptation explicite d'une nouvelle clé.
 - **Réglages** (dans le coffre) : relais des invitations, délai de verrouillage, expiration des contacts
   inactifs (désactivée, 30, 90, 180, 365 jours), expiration de l'identité (limite du relais, 7 ou 30
-  jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min).
+  jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min), rythme du facteur,
+  « Renouveler toutes mes files », rotation automatique des files (désactivée, 7, 30 par défaut, 90,
+  365 jours en moyenne).
 - **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90
   jours (GrapheneOS recommandé).
-- **Notifications (tâche 21)**, réglage « Rester connecté en arrière-plan », **désactivé par défaut** :
-  - service de premier plan non exporté (`ConnectionService`, type « messagerie à distance »), démarré
-    seulement depuis l'application au premier plan, avec une notification permanente discrète ;
-  - relève des files sur Tor toutes les 30 s en arrière-plan (10 s au premier plan) ;
-  - notification **« Nouveau message »** : texte fixe, ni nom de contact, ni contenu, ni nombre, même
-    sur l'écran verrouillé ; retirée au retour dans l'application ; aucun service de notification tiers ;
-  - le verrouillage automatique ne verrouille alors que l'interface (coffre ouvert en mémoire, rien
-    d'affiché ; la phrase de passe est vérifiée par `verify_passphrase` pour revenir) ; « Verrouiller »
-    ferme le coffre et arrête le service ;
-  - bouton vers l'écran du système qui exempte l'application de l'optimisation de batterie (choix de
-    l'utilisateur ; sinon Android peut retarder la relève).
-  - Désactivé : aucune relève ni notification quand l'application est verrouillée (coffre fermé).
+- **Facteur** (processus `:facteur`, `facteur/FacteurService.kt`), démarré au déverrouillage puis
+  permanent (relancé par le système s'il est tué, sans phrase de passe) :
+  - service lié **non exporté**, UID appelant vérifié à chaque transaction (`FacteurBinder`), messages
+    bornés (requête IPC ≤ 512 Kio, jeton ≤ 100 caractères) ;
+  - service de premier plan « messagerie à distance » avec notification permanente discrète, verrou de
+    réveil partiel, boucle de créneaux dans son propre fil (aucun job, aucune alarme) ;
+  - état chiffré AES-256-GCM par une clé du keystore (utilisable téléphone verrouillé), écrit à chaque
+    créneau et requête, sans horodatage, date de modification remise à zéro ; aucun journal ;
+  - réveil UnifiedPush : jeton comparé en temps constant, une relève de chaque file ;
+  - notification « Nouveau message possible » (texte fixe) **seulement en Rapide**, application
+    verrouillée (décision A1) ; en Discret et Équilibré, aucune notification tant que l'application est
+    verrouillée.
+- **Mesures (debug)** (APK de debug seulement, identifiant `app.privatemessenger.debug`, Réglages) :
+  créneaux exécutés et attendus du facteur depuis son démarrage, écart maximal entre deux créneaux
+  (compteurs en mémoire du facteur, code Binder `STATS` refusé dans la release), temps moyen et maximal
+  de la preuve de travail à 20, 21 et 22 bits. Rien n'est écrit ni envoyé (docs/DEVICE_TESTING.md).
+- **Rythme** (écran « Bienvenue : le facteur » au premier lancement, puis Réglages) : Discret (défaut),
+  Équilibré, Rapide, chacun expliqué avec son délai, ses données (calculées) et sa batterie (« estimée »
+  jusqu'aux mesures) ; groupes signalés moins discrets ; demande directe d'exemption d'optimisation de la
+  batterie, obligatoire en Discret et Équilibré.
+- **Notification « Nouveau message »** (application déverrouillée en arrière-plan) : texte fixe, ni nom
+  de contact, ni contenu, ni nombre, même sur l'écran verrouillé ; retirée au retour dans l'application ;
+  aucun service de notification tiers.
 - **Réveils UnifiedPush (tâches 21/22 bis)**, **désactivés par défaut**, écran « Réveils : explication et
-  réglage » (ce que cela révèle et ne révèle pas) ; exigent le mode « Rester connecté en arrière-plan »
-  (un réveil ne peut relever que si le coffre est resté ouvert) :
+  réglage » (ce que cela révèle et ne révèle pas) :
   - connecteur UnifiedPush écrit dans l'application (`UnifiedPush.kt`, spécification AND_3, aucune
     bibliothèque tierce) : liste des distributeurs installés (`<queries>`), choix de l'utilisateur,
     inscription par jeton aléatoire (UUID), accusés de réception `MESSAGE_ACK` ;
   - récepteur exporté `WakeReceiver` : ne lit que le jeton, le point de terminaison et l'identifiant
-    d'accusé, **jamais le corps du message** ; jeton comparé en temps constant ; coffre fermé ou jeton
-    inconnu : intention ignorée ; un réveil = `handleWake` (une relève ordinaire), puis la notification
-    « Nouveau message » habituelle s'il y a du nouveau ;
+    d'accusé, **jamais le corps du message** ; un réveil est relayé au facteur, coffre ouvert ou fermé,
+    qui compare le jeton en temps constant et relève une fois chaque file (blobs gardés chiffrés) ; les
+    autres intentions exigent le coffre ouvert et le jeton exact ;
   - point de terminaison reçu → `enableWake` (relais de réveil choisi par l'utilisateur, différent du
     relais de messages ; réveils factices : aucun, environ 6 ou 24 par jour) ; nouveau point de
     terminaison → nouvelle inscription ; retrait par le distributeur, refus, désactivation par
-    l'utilisateur ou du mode arrière-plan → `disableWake` ;
-  - relève de secours toutes les 15 min en arrière-plan quand les réveils sont actifs (au lieu de 30 s).
+    l'utilisateur → `disableWake` (et jeton retiré du facteur).
 - Pas encore dans l'application : groupes (disponibles dans le cœur et la liaison), export de sauvegarde
   chiffrée (§5.6, désactivé par défaut de toute façon), choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
@@ -456,6 +482,22 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - `Messenger::send_noise(link)` : envoie un message factice à un contact prêt tiré au hasard (jamais à un
   contact bloqué par un changement de clé) ; `false` sans requête s'il n'y en a aucun. Indiscernable d'un
   vrai message pour le relais et le réseau ; jeté sans événement à la réception.
+
+## Facteur (`pm-courier`, processus `:facteur` sur Android)
+
+Service d'arrière-plan **sans coffre** : il dépose et relève aux créneaux du rythme choisi, sans jamais
+détenir la clé d'identité, les sessions libsignal, l'état MLS ni la clé du coffre (dépendances vérifiées
+par `tests/courier_deps.rs`, mémoire vérifiée par `tests/courier_process.rs`).
+- `table` : table des files (relais, clés d'authentification et d'envoi des files, blobs scellés en
+  attente, plafond de 512 blobs par conversation, décision B), format binaire strict et versionné.
+- `ipc` : requêtes et réponses du processus principal (mettre à jour la table, relever la boîte de
+  réception, état), trame bornée à 512 Kio, format décrit dans `docs/PROTOCOL.md` §12 ; fuzzé
+  (`courier/fuzz`, cibles `ipc` et `state`).
+- `courier` : créneaux (Discret 5 min, Équilibré 1 min, Rapide en relève), dépôt réel ou factice
+  indistinguable à chaque créneau, relève de chaque file, boîte de réception de blobs **encore chiffrés**,
+  `collect_now` (réveil UnifiedPush : une relève, sans déplacer les créneaux), état à sauvegarder après
+  chaque créneau (le rythme des écritures ne révèle pas les vrais dépôts).
+- Aucun journal, aucun horodatage écrit (décision du propriétaire, ajout 4).
 
 ## Transport (`pm-transport`)
 

@@ -1,0 +1,22 @@
+[package]
+name = "pm-courier"
+description = "Facteur : dépôts et relèves en arrière-plan, sans coffre (ni identité, ni sessions, ni clés de file)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Volontairement minimal : ni libsignal, ni OpenMLS, ni SQLCipher, ni `pm-core`, ni réseau (le réseau est
+# fourni par l'appelant via le trait `Network`). Vérifié par `tests/dependencies.rs` dans `pm-e2e`.
+[dependencies]
+pm-proto = { path = "../proto" }
+rand = "0.9.4"
+zeroize = { version = "1.8.2", features = ["derive"] }
+
+[dev-dependencies]
+pm-relay = { path = "../relay" }

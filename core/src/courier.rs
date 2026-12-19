@@ -1,0 +1,219 @@
+//! Le cœur derrière le facteur (service d'arrière-plan sans coffre, crate `pm-courier`).
+//!
+//! Le processus principal n'a aucun accès réseau : [`ChannelLink`] fait passer chaque commande par le
+//! facteur, à travers un [`Channel`] (sur Android, le service lié du processus `:facteur`).
+//! - Les relèves et acquittements des files confiées au facteur sont servis par son entrée (blobs relevés
+//!   aux créneaux, gardés chiffrés jusqu'au déverrouillage).
+//! - Les dépôts dans les files de conversation confiées au facteur sont mis dans sa sortie : il les
+//!   dépose à ses créneaux, à la place des factices (aucune trace de l'heure réelle d'écriture).
+//! - Toute autre commande (création de file, poignées de main, groupes, réveils) est préparée par le
+//!   facteur, **signée ici** avec le nonce de sa session (les clés ne quittent jamais ce processus), puis
+//!   soumise par lui.
+
+use std::collections::HashSet;
+
+pub use pm_courier::{Mode, Table};
+use pm_courier::{RecvEntry, Reply, Request, Seed, SendEntry};
+use pm_proto::pow::MAX_WAKE_POW_BITS;
+use pm_proto::{AuthKey, Blob, Command, RecvId, Response, SendId, SignedCommand};
+
+use crate::error::{Error, Result};
+use crate::messenger::{RelayAddress, RelayLink};
+
+/// Intervalle entre deux signes de vie envoyés à un contact (les factices du facteur, illisibles, ne
+/// prouvent rien au contact).
+pub const SIGN_OF_LIFE_SECS: u64 = 86_400;
+/// Après un changement de file, l'ancienne est encore relevée pendant ce délai (messages en route), puis
+/// détruite.
+pub const RETIRE_GRACE_SECS: u64 = 3 * 86_400;
+/// Une demande de renouvellement d'un contact n'est servie qu'une fois par période au plus.
+pub const RENEW_MIN_INTERVAL_SECS: u64 = 86_400;
+/// Période moyenne de rotation automatique des files, en jours (valeur par défaut).
+pub const DEFAULT_ROTATION_DAYS: u32 = 30;
+/// Période de rotation minimale, en jours.
+pub const MIN_ROTATION_DAYS: u32 = 7;
+/// Période de rotation maximale, en jours.
+pub const MAX_ROTATION_DAYS: u32 = 365;
+
+/// Canal vers le facteur fermé (service arrêté, processus tué).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelClosed;
+
+/// Transport d'octets vers le facteur (une demande, une réponse).
+pub trait Channel {
+    /// Envoie une demande encodée et renvoie la réponse encodée.
+    fn call(&mut self, request: &[u8]) -> std::result::Result<Vec<u8>, ChannelClosed>;
+}
+
+/// [`RelayLink`] du processus principal : tout passe par le facteur.
+pub struct ChannelLink<C: Channel> {
+    channel: C,
+    recv: HashSet<RecvId>,
+    send: HashSet<SendId>,
+}
+
+impl<C: Channel> std::fmt::Debug for ChannelLink<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChannelLink(<masqué>)")
+    }
+}
+
+impl<C: Channel> ChannelLink<C> {
+    /// Lien sans table : tout est préparé et soumis par le facteur, rien n'est différé.
+    pub fn new(channel: C) -> Self {
+        Self {
+            channel,
+            recv: HashSet::new(),
+            send: HashSet::new(),
+        }
+    }
+
+    fn call(&mut self, request: &Request) -> Result<Reply> {
+        // Le tampon peut contenir des graines (table) : effacé après l'envoi.
+        let bytes = zeroize::Zeroizing::new(request.encode().map_err(|_| Error::Malformed)?);
+        let reply = self.channel.call(&bytes).map_err(|_| Error::Network)?;
+        Reply::decode(&reply).map_err(|_| Error::Network)
+    }
+
+    /// Confie au facteur la table des files (à chaque déverrouillage et après chaque changement de
+    /// file ou de contact). Les files retirées perdent leurs blobs en attente dans le facteur.
+    pub fn set_table(&mut self, table: Table) -> Result<()> {
+        let recv = table.recv.iter().map(|e| e.recv_id).collect();
+        let send = table.send.iter().map(|e| e.send_id).collect();
+        match self.call(&Request::SetTable(table))? {
+            Reply::Ok => {
+                self.recv = recv;
+                self.send = send;
+                Ok(())
+            }
+            _ => Err(Error::Network),
+        }
+    }
+
+    /// Commande signée ici, transportée par le facteur sur la session qu'il a préparée.
+    fn direct(
+        &mut self,
+        relay: &RelayAddress,
+        command: Command,
+        key: Option<&AuthKey>,
+    ) -> Result<Response> {
+        // Une session fermée entre la préparation et la soumission : une seule nouvelle tentative.
+        let mut last = Error::Network;
+        for _ in 0..2 {
+            let prepare = Request::Prepare {
+                relay: relay.clone(),
+                command: command.clone(),
+            };
+            let Reply::Prepared {
+                ticket,
+                nonce,
+                pow_bits,
+            } = self.call(&prepare)?
+            else {
+                return Err(Error::Network);
+            };
+            let mut signed = match key {
+                Some(k) => SignedCommand::sign(command.clone(), k, &nonce),
+                None => SignedCommand::unsigned(command.clone()),
+            };
+            // Réveil vers un relais choisi par un contact : difficulté plafonnée (red team RT-04).
+            if matches!(command, Command::Wake { .. }) && pow_bits > MAX_WAKE_POW_BITS {
+                return Err(Error::Network);
+            }
+            if signed.needs_pow() {
+                signed = signed.solve_pow(&nonce, pow_bits).ok_or(Error::Network)?;
+            }
+            match self.call(&Request::Submit { ticket, signed })? {
+                Reply::Response(r) => return Ok(r),
+                Reply::Unreachable => last = Error::Network,
+                _ => return Err(Error::Network),
+            }
+        }
+        Err(last)
+    }
+}
+
+impl<C: Channel> RelayLink for ChannelLink<C> {
+    fn request(
+        &mut self,
+        relay: &RelayAddress,
+        command: Command,
+        key: Option<&AuthKey>,
+    ) -> Result<Response> {
+        match &command {
+            Command::Recv { recv_id } if self.recv.contains(recv_id) => {
+                match self.call(&Request::Recv { recv_id: *recv_id })? {
+                    Reply::Msg { blob_id, blob } => Ok(Response::Msg { blob_id, blob }),
+                    Reply::Empty => Ok(Response::Empty),
+                    // Le relais a refusé la relève du facteur : la file n'existe plus (RT-13).
+                    Reply::Lost => Ok(Response::Err(pm_proto::ErrorCode::Refused)),
+                    _ => Err(Error::Network),
+                }
+            }
+            Command::Ack { recv_id, blob_id } if self.recv.contains(recv_id) => {
+                let ack = Request::Ack {
+                    recv_id: *recv_id,
+                    blob_id: *blob_id,
+                };
+                match self.call(&ack)? {
+                    Reply::Ok => Ok(Response::Ok),
+                    _ => Err(Error::Network),
+                }
+            }
+            Command::Send { send_id, blob } if self.send.contains(send_id) => {
+                let enqueue = Request::Enqueue {
+                    send_id: *send_id,
+                    blob: blob.clone(),
+                };
+                match self.call(&enqueue)? {
+                    // Déposé plus tard, à un créneau du facteur.
+                    Reply::Ok => Ok(Response::Ok),
+                    // Sortie pleine (ou table pas encore à jour) : l'envoi échoue, l'appli réessaie.
+                    _ => Err(Error::Network),
+                }
+            }
+            _ => self.direct(relay, command, key),
+        }
+    }
+
+    fn take_pending(&mut self, send_id: &SendId) -> Result<Vec<Blob>> {
+        let mut all = Vec::new();
+        loop {
+            match self.call(&Request::TakePending { send_id: *send_id })? {
+                Reply::Blobs(b) if b.is_empty() => return Ok(all),
+                Reply::Blobs(b) => all.extend(b),
+                _ => return Err(Error::Network),
+            }
+        }
+    }
+}
+
+/// Entrées de table : graines et identifiants seulement (aucune clé de file).
+pub(crate) fn recv_entry(relay: &RelayAddress, recv_id: RecvId, seed: &[u8; 32]) -> RecvEntry {
+    RecvEntry {
+        relay: relay.clone(),
+        recv_id,
+        seed: Seed::from_bytes(seed),
+    }
+}
+
+pub(crate) fn send_entry(relay: &RelayAddress, send_id: SendId, seed: &[u8; 32]) -> SendEntry {
+    SendEntry {
+        relay: relay.clone(),
+        send_id,
+        seed: Seed::from_bytes(seed),
+    }
+}
+
+/// Délai exponentiel de moyenne `days` jours, borné à dix fois la moyenne (rotation sans rythme
+/// reconnaissable).
+pub(crate) fn rotation_delay(days: u32) -> u64 {
+    use rand::Rng;
+    let mean = f64::from(days) * 86_400.0;
+    let u: f64 = rand::rng().random::<f64>();
+    let x = (-(1.0 - u).ln()).clamp(0.0, 10.0);
+    std::time::Duration::try_from_secs_f64(x * mean)
+        .map(|d| d.as_secs())
+        .unwrap_or(86_400)
+        .max(1)
+}

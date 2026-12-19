@@ -16,6 +16,10 @@ rules:
         - "/relay/"
         - "/scripts/"
         - "**/build.rs"
+        # Tests d'intégration (jamais livrés) qui doivent lancer des processus : le facteur dans un
+        # processus séparé (preuve d'isolation mémoire) et `cargo tree` (dépendances). DECISIONS, Facteur.
+        - "/tests/tests/courier_process.rs"
+        - "/tests/tests/courier_deps.rs"
 
   - id: no-dynamic-code-android
     languages: [regex]
