@@ -181,3 +181,79 @@ mod timing {
         assert!(ratio < 2.0, "file inutilisée {e:?}, file inexistante {m:?}");
     }
 }
+
+/// RT-06 — CONSTAT OUVERT (docs/REDTEAM.md) : quota global de blobs épuisable à coût faible. Ce test
+/// mesure l'attaque telle qu'elle existe aujourd'hui (il affirme qu'elle réussit) ; il devra être
+/// inversé quand le propriétaire aura choisi la correction. Petites limites, même mécanique qu'en
+/// production : une preuve par file, puis des `SEND` signés sans preuve sur sa propre file.
+#[test]
+fn rt06_open_finding_one_attacker_fills_the_global_blob_quota() {
+    use pm_proto::{BLOB_LEN, Blob};
+    use pm_relay::state::{Limits, RelayState};
+    let limits = Limits {
+        max_queues: 100,
+        max_blobs_per_queue: 16,
+        max_total_blobs: 64,
+        blob_ttl_hours: 336,
+        queue_inactivity_hours: Some(2160),
+        pow_bits: 8,
+    };
+    let mut st = RelayState::new(limits).unwrap();
+    let attacker = AuthKey::from_seed(&mut [7; 32]);
+    let blob = Blob::from_bytes(&[0x5a; BLOB_LEN]).unwrap();
+    let mut proofs = 0;
+    for _ in 0..4 {
+        let nonce = st.session_nonce();
+        let new = SignedCommand::sign(
+            Command::New {
+                recipient_pub: attacker.public(),
+                lifetime: QueueLifetime::Relay,
+            },
+            &attacker,
+            &nonce,
+        )
+        .solve_pow(&nonce, 8)
+        .unwrap();
+        proofs += 1;
+        let Response::Ids { recv_id, send_id } = st.handle(&new, &nonce, 1) else {
+            panic!("NEW refusé")
+        };
+        let key = Command::Key {
+            recv_id,
+            sender_pub: attacker.public(),
+        };
+        assert_eq!(
+            st.handle(&SignedCommand::sign(key, &attacker, &nonce), &nonce, 1),
+            Response::Ok
+        );
+        for _ in 0..16 {
+            let send = Command::Send {
+                send_id,
+                blob: blob.clone(),
+            };
+            st.handle(&SignedCommand::sign(send, &attacker, &nonce), &nonce, 1);
+        }
+    }
+    // Quatre preuves suffisent à remplir le relais : un utilisateur légitime reçoit `Quota`.
+    assert_eq!(proofs, 4);
+    assert_eq!(st.total_blobs(), 64);
+    let victim = AuthKey::from_seed(&mut [8; 32]);
+    let nonce = st.session_nonce();
+    let new = SignedCommand::sign(
+        Command::New {
+            recipient_pub: victim.public(),
+            lifetime: QueueLifetime::Relay,
+        },
+        &victim,
+        &nonce,
+    )
+    .solve_pow(&nonce, 8)
+    .unwrap();
+    let Response::Ids { send_id, .. } = st.handle(&new, &nonce, 1) else {
+        panic!("NEW refusé")
+    };
+    let send = SignedCommand::unsigned(Command::Send { send_id, blob })
+        .solve_pow(&nonce, 8)
+        .unwrap();
+    assert_eq!(st.handle(&send, &nonce, 1), Response::Err(ErrorCode::Quota));
+}

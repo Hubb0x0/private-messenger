@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
+import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import android.view.WindowManager
@@ -25,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 // API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
@@ -166,6 +170,55 @@ class AppTest {
         rule.runOnUiThread { model.back() }
         rule.waitForIdle()
         rule.onNodeWithText("Invitations en attente de réponse : 1").assertIsDisplayed()
+    }
+
+    /** Appui simulé au centre d'un élément ; `flags` = drapeaux de fenêtre de l'événement. */
+    private fun touch(tag: String, flags: Int) {
+        val bounds = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
+        val (x, y) = (bounds.center.x) to (bounds.center.y)
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+        val t = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val ev = MotionEvent.obtain(t, t, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, flags)
+            rule.runOnUiThread { rule.activity.dispatchTouchEvent(ev) }
+            ev.recycle()
+        }
+        rule.waitForIdle()
+    }
+
+    /**
+     * Red team RT-08 — Tapjacking : une application qui superpose une fenêtre (Android 9 à 11 la
+     * laissent faire) ne doit pas pouvoir faire appuyer l'utilisateur à son insu. Un appui reçu à travers
+     * une fenêtre qui masque l'application est ignoré ; un appui normal fonctionne.
+     */
+    @Test
+    fun touches_through_an_overlay_are_ignored() {
+        onboard()
+        touch("invite", MotionEvent.FLAG_WINDOW_IS_OBSCURED)
+        assertTrue(rule.onAllNodesWithTagCount("invite-link") == 0)
+        touch("invite", MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
+        assertTrue(rule.onAllNodesWithTagCount("invite-link") == 0)
+        touch("invite", 0)
+        rule.onNodeWithTag("invite-link").assertIsDisplayed()
+    }
+
+    /**
+     * Red team RT-08 — le lien d'invitation copié (il contient la clé de la file de réception) ne reste
+     * pas indéfiniment dans le presse-papiers : effacé après une minute.
+     */
+    @Test
+    fun a_copied_invitation_is_wiped_from_the_clipboard() {
+        onboard()
+        click("invite")
+        click("copy-link")
+        val clipboard = rule.activity.getSystemService(ClipboardManager::class.java)
+        assertTrue(clipboard.hasPrimaryClip())
+        ShadowLooper.idleMainLooper(61, java.util.concurrent.TimeUnit.SECONDS)
+        rule.waitForIdle()
+        assertFalse("lien resté dans le presse-papiers", clipboard.hasPrimaryClip() &&
+            clipboard.primaryClip?.getItemAt(0)?.text?.isNotEmpty() == true)
     }
 
     @Test
@@ -509,6 +562,9 @@ class AppTest {
         assertFalse(text.contains("secrète"))
         assertNotNull(AppModel.describe(uniffi.pm_ffi.MessengerException.Network()))
     }
+
+    private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTagCount(tag: String) =
+        onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes().size
 
     private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTextCount(text: String) =
         onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size

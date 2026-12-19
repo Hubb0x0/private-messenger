@@ -3,6 +3,7 @@ package app.privatemessenger
 
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,7 +11,8 @@ import app.privatemessenger.ui.App
 
 /**
  * Activité unique. `FLAG_SECURE` : pas de capture d'écran, d'enregistrement ni d'aperçu dans le
- * sélecteur d'applications.
+ * sélecteur d'applications. Les appuis reçus à travers une fenêtre qui masque l'application sont
+ * ignorés (tapjacking, red team RT-08).
  */
 class MainActivity : ComponentActivity() {
     private val model: AppModel get() = (application as PmApplication).model
@@ -32,8 +34,20 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) model.onBackground()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        if (isObscured(ev)) true else super.dispatchTouchEvent(ev)
+
     override fun onUserInteraction() {
         super.onUserInteraction()
         model.touch()
+    }
+
+    companion object {
+        /** `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` (API 29), valeur reprise pour l'API 28. */
+        private const val PARTIALLY_OBSCURED = 0x2
+
+        /** Vrai si l'appui a traversé une fenêtre d'une autre application qui masque la nôtre. */
+        fun isObscured(ev: MotionEvent): Boolean =
+            ev.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or PARTIALLY_OBSCURED) != 0
     }
 }

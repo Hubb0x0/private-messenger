@@ -22,6 +22,9 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-03 | Contact supprimé hors ligne : historique resté dans le coffre ; éphémères échus non purgés sans relève réussie | moyenne | corrigé | `vault_attacks::rt03_*` |
 | RT-04 | Relais de réveil choisi par un contact : difficulté 28 ou silence → application gelée | moyenne | corrigé | `contact_attacks::rt04_*`, `wake_attacks::rt04_*` |
 | RT-05 | SSRF : le relais de réveil vise le réseau interne de l'hébergeur | moyenne | corrigé | `wake_attacks::rt05_*` |
+| RT-06 | Épuisement des quotas globaux du relais (blobs, files) à coût faible | haute | **ouvert : décision demandée** | `relay_attacks::rt06_*` |
+| RT-07 | `cargo deny` autorisait toute l'organisation `signalapp` comme source git | basse | corrigé | `deny.toml` (contre-test manuel) |
+| RT-08 | Android : tapjacking (superposition) et invitation laissée dans le presse-papiers | moyenne | corrigé | `AppTest.touches_through_an_overlay_are_ignored`, `AppTest.a_copied_invitation_is_wiped_from_the_clipboard` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -87,3 +90,36 @@ répondait sur le réseau interne.
 HTTPS de `pm-wake` résout lui-même les noms et ne garde que les adresses publiques (`is_public`,
 résolveur `PublicResolver`) : l'adresse vérifiée est celle utilisée, pas de rebinding DNS. Nouvelle
 dépendance directe `tower-service` (déjà dans l'arbre, DECISIONS).
+
+### RT-06 — Épuisement des quotas globaux (haute, ouvert)
+
+**Scénario.** Les quotas du relais sont globaux (`max_total_blobs` = 50 000, `max_queues` = 100 000).
+(1) **Blobs** : un attaquant crée une file (`NEW`, une preuve 20 bits), s'y inscrit lui-même comme
+expéditeur (`KEY` avec sa propre clé), puis envoie des `SEND` signés, qui n'exigent pas de preuve. Avec
+`max_blobs_per_queue` = 256, il faut ~196 files : mesuré ~6 s de calcul sur un cœur. Ensuite tout `SEND`
+légitime reçoit `Quota` pendant la durée de vie des blobs (14 jours), renouvelable à volonté.
+(2) **Files** : 100 000 preuves à 20 bits = ~52 min sur un cœur (~13 min sur 4 cœurs), même sans rejeu.
+
+**Pourquoi ce n'est pas corrigé.** Toutes les corrections sont des choix de protocole ou de politique,
+avec des compromis de sécurité (règle 10) : difficulté adaptative selon l'occupation ; preuve exigée
+pour `SEND` au-delà d'un seuil d'occupation ; quota par file par heure ; éviction des files les plus
+pleines (perte silencieuse de messages légitimes). Présenté au propriétaire pour décision. Le test
+`rt06_*` mesure l'attaque et est documenté comme constat (voir plus bas).
+
+### RT-07 — Sources git trop larges dans `cargo deny` (basse, corrigé)
+
+**Scénario.** `deny.toml` autorisait `allow-org = { github = ["signalapp"] }` : n'importe quel dépôt
+de l'organisation (y compris un dépôt ajouté plus tard ou un fork interne) pouvait entrer dans l'arbre
+sans alerte. **Correction.** Liste fermée des deux dépôts utilisés (`libsignal`,
+`SparsePostQuantumRatchet`). Contre-test : une URL `signalapp` différente fait échouer
+`cargo deny check sources`.
+
+### RT-08 — Tapjacking et presse-papiers (moyenne, corrigé)
+
+**Scénario.** (1) Une autre application dessine une superposition transparente ou trompeuse et fait
+toucher « Supprimer », « Accepter la nouvelle clé » ou « Copier le lien ». `filterTouchesWhenObscured`
+ne couvre pas les superpositions partielles. (2) Le lien d'invitation copié restait indéfiniment dans le
+presse-papiers, lisible par le clavier ou l'application au premier plan.
+**Correction.** `MainActivity.dispatchTouchEvent` ignore tout toucher marqué `FLAG_WINDOW_IS_OBSCURED`
+ou `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` ; le presse-papiers est vidé 60 s après la copie si son contenu
+est toujours l'invitation.

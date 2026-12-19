@@ -259,6 +259,9 @@ private fun InviteScreen(model: AppModel, link: String) {
     }
 }
 
+/** Délai d'effacement d'un lien d'invitation copié (red team RT-08). */
+private const val CLIPBOARD_WIPE_MS = 60_000L
+
 @Composable
 private fun CopyButton(text: String) {
     val context = LocalContext.current
@@ -270,7 +273,13 @@ private fun CopyButton(text: String) {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
         clipboard?.setPrimaryClip(clip)
-    }) { Text("Copier le lien") }
+        // Le lien contient la clé de la file de réception : effacé du presse-papiers après une minute
+        // (red team RT-08), sauf si l'utilisateur a copié autre chose entre-temps (description lisible).
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            val label = clipboard?.primaryClipDescription?.label
+            if (label == null || label == "invitation") clipboard?.clearPrimaryClip()
+        }, CLIPBOARD_WIPE_MS)
+    }, modifier = Modifier.testTag("copy-link")) { Text("Copier le lien") }
 }
 
 @Composable

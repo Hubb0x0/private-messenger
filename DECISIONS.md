@@ -950,3 +950,43 @@ créé localement mais son envoi est refusé par le proxy de l'environnement de 
   `the_app_runs_without_any_google_service` (classes GMS/Firebase/Play Integrity absentes, aucune
   métadonnée `com.google*`, aucune bibliothèque partagée requise).
 
+
+## 2026-12-19 — Campagne red team interne (docs/REDTEAM.md)
+
+**Crate `redteam/` (`pm-redteam`).** Code d'attaque, uniquement sous forme de tests d'intégration contre
+nos composants en local (relais TCP, relais de réveil, cœur, liaison avec relais en mémoire). Aucune
+dépendance normale ; dépendances de développement déjà présentes dans l'arbre (`tokio` 1.48.0,
+`tempfile` 3.27.0, crates du workspace). Jamais livré, `publish = false`.
+
+**Dépendance directe `tower-service` 0.3.3** (MIT, déjà dans l'arbre via `hyper`/`hyper-util`, aucun
+nouveau code compilé). Raison : RT-05 (SSRF) — le connecteur HTTP de `hyper-util` accepte un résolveur
+qui implémente `tower_service::Service<Name>` ; notre `PublicResolver` ne renvoie que des adresses
+publiques, et c'est l'adresse vérifiée qui est utilisée pour se connecter (pas de rebinding DNS).
+Alternatives : résoudre soi-même puis se connecter à l'IP (perd le SNI et la vérification du nom dans
+le certificat) ; proxy sortant filtrant (dépend de l'hébergeur, invérifiable par un test). `cargo deny`
+et `cargo audit` passent.
+
+**Preuve de travail à usage unique par session (`PowLedger`)** — RT-01. Le défi ne dépendant que du
+nonce de session et de la commande, une preuve rejouée dans la même connexion était acceptée. Choix :
+registre des défis consommés par connexion, plafonné à 1 024 preuves (mémoire bornée) ; au-delà, la
+connexion doit être rouverte (nouveau nonce). Alternative écartée : registre global (mémoire non
+bornée côté serveur et lien entre connexions).
+
+**Plafond de difficulté du réveil `MAX_WAKE_POW_BITS` = 22** — RT-04. Le client refuse sans calcul une
+difficulté supérieure (un relais de réveil est choisi par le contact, donc potentiellement hostile) ;
+`pm-wake` refuse une configuration au-delà, pour ne pas devenir inutilisable par les clients. Délai
+total d'un réveil : 15 s.
+
+**Test corrigé (règle 6) : `proto/tests/blocks.rs::push_targets_are_validated`.** Le test considérait
+`https://a` comme une cible valide. C'était un défaut du test, pas du code d'origine : un nom sans
+point ne désigne jamais un service UnifiedPush public et sert justement à viser une machine du réseau
+interne (`https://intranet/…`), ce que RT-05 interdit désormais. `https://a` passe dans la liste des
+refus avec `https://user@push.example/x` (identifiants dans l'URL) ; les cas valides utilisent des noms
+complets (`https://a.example`, port explicite inclus). Aucun cas de refus n'a été retiré.
+
+**`deny.toml` : sources git en liste fermée** — RT-07. `allow-org signalapp` remplacé par les deux
+dépôts réellement utilisés.
+
+**Constat RT-06 (quotas globaux) laissé ouvert** : la correction est un choix de protocole et de
+politique (règle 10), présenté au propriétaire. Le test `rt06_open_finding_*` affirme aujourd'hui que
+l'attaque réussit et sera inversé avec la correction choisie.

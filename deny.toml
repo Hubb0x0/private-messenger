@@ -88,8 +88,9 @@ deny = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# Seul le dépôt officiel de Signal est autorisé comme source git (libsignal).
-allow-git = []
-
-[sources.allow-org]
-github = ["signalapp"]
+# Seuls les deux dépôts officiels de Signal effectivement utilisés sont autorisés comme sources git
+# (libsignal et sa dépendance SparsePostQuantumRatchet) : plus toute l'organisation (red team RT-07).
+allow-git = [
+    "https://github.com/signalapp/libsignal",
+    "https://github.com/signalapp/SparsePostQuantumRatchet.git",
+]
