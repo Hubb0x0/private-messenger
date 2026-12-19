@@ -33,6 +33,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
+| RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **ouvert** (atténuations chiffrées, présentées au propriétaire) | `outage_correlation::rt17_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -308,6 +309,60 @@ que l'heure arrondie (déjà le cas).
 **Limites restantes** : corrélation par les relèves (instants aléatoires eux aussi, non simulée) ;
 volume total par file (constant par construction, mais révèle le nombre de conversations d'un relais
 partagé) ; un relais qui refuse une relève provoque un dépôt (RT-13), qui part au prochain créneau.
+
+### RT-17 — Coupures réseau simultanées (haute, ouvert)
+
+**Scénario (demandé par le propriétaire, extension de RT-15).** Le facteur dépose et relève à des
+instants aléatoires indépendants par file, mais une coupure réseau (tunnel, mode avion, batterie vide,
+redémarrage du téléphone) arrête **toutes** les files de l'appareil au même instant. Un relais qui
+héberge plusieurs de ces files voit des trous qui commencent et finissent ensemble.
+**Simulation** (`redteam/tests/outage_correlation.rs`, graines fixes, 11 s) : 100 appareils, 5 contacts
+chacun (250 conversations, 500 files), rythme Discret (dépôts toutes les 5 min, relèves toutes les
+2 min 30 en moyenne), 7 jours. Chaque appareil subit une coupure par jour de 1 h à 8 h à heure variable,
+et un redémarrage un jour sur trois (sans relance automatique, le facteur reste arrêté jusqu'à
+l'ouverture de l'application, 3 h en moyenne). Le relais découpe le temps en tranches de 30 min et note
+les tranches sans dépôt et sans relève de chaque file. Attaque « appareil » : pour chaque file, la série
+la plus corrélée parmi toutes les autres (dépôts et relèves) désigne-t-elle le même appareil ? Attaque
+« conversation » : la file dont les relèves suivent les trous de dépôt de X et dont les dépôts suivent
+ses trous de relève est-elle bien l'autre sens de la conversation ? Colonnes : l'attaquant est le seul
+relais, ou un relais parmi 5 ou 20 (chaque file sur un relais au hasard), ou un relais parmi 5 avec les
+deux sens d'une conversation toujours sur des relais différents. Valeurs : part des files de
+l'attaquant rattachées à leur appareil / part de **toutes** les conversations reliées.
+
+| Scénario | Un seul relais | 1 relais sur 5 | 1 relais sur 20 | Sens séparés (5) |
+|---|---|---|---|---|
+| Témoin sans coupure | 0,01 / 0,00 | 0,02 / 0,00 | 0,00 / 0,00 | 0,01 / 0,00 |
+| Coupures, facteur actuel | **1,00 / 1,00** | 0,82 / 0,05 | 0,31 / 0,00 | 0,86 / 0,00 |
+| + relance au démarrage | 1,00 / 1,00 | 0,82 / 0,05 | 0,31 / 0,00 | 0,86 / 0,00 |
+| + reprise décalée de 0 à 2 h par file | 1,00 / 1,00 | 0,82 / 0,05 | 0,31 / 0,00 | 0,86 / 0,00 |
+| + 1 pause leurre par file et par jour | 0,94 / 0,90 | 0,67 / 0,05 | 0,29 / 0,00 | 0,71 / 0,00 |
+| + 3 pauses leurres par file et par jour | 0,30 / 0,14 | 0,17 / 0,02 | 0,07 / 0,00 | 0,23 / 0,00 |
+| Coupures, files renouvelées chaque jour | 0,83 / 0,88 | 0,66 / 0,04 | 0,16 / 0,00 | 0,67 / 0,00 |
+| 3 pauses leurres/j + renouvellement quotidien | 0,06 / 0,02 | 0,02 / 0,00 | 0,00 / 0,00 | 0,02 / 0,00 |
+
+**Lecture.**
+- Un seul relais pour tout : en une semaine, toutes les files d'un appareil sont regroupées et toutes
+  les conversations reliées. Le rythme du facteur (RT-15) n'y peut rien : ce n'est pas l'heure des
+  dépôts qui trahit, c'est l'heure où ils **s'arrêtent**.
+- Plusieurs relais : la part des conversations reliées tombe vers 1/n² (les deux sens doivent tomber
+  chez l'attaquant), mais le regroupement des files d'un appareil reste fort chez chaque relais.
+- Sens séparés : aucune conversation reliée par un relais seul ; le regroupement par appareil reste.
+  Des relais de connivence (ou un observateur des deux) reviennent au cas « un seul relais ».
+- Relance au démarrage et reprise décalée : **aucun effet mesurable** sur la discrétion. La reprise
+  décalée brouille la fin des trous, mais leur début reste simultané et suffit. La relance au démarrage
+  reste utile pour la latence (pas d'arrêt de plusieurs heures après un redémarrage).
+- Pauses leurres (une file s'interrompt seule, de 1 h à 8 h, comme une vraie coupure) : efficaces
+  seulement nombreuses, et chères en latence (3 pauses de 4 h 30 en moyenne = une file muette ≈ 13 h par
+  jour, messages retardés d'autant).
+- Renouvellement quotidien des files (le relais ne suit une file que 24 h) : affaiblit l'attaque seul,
+  la neutralise presque combiné aux leurres. À condition que les renouvellements eux-mêmes ne soient
+  pas simultanés (sinon ils forment un nouvel événement commun).
+
+**Limites du modèle.** Coupures indépendantes d'un appareil à l'autre (en vrai, la nuit ou une panne
+d'opérateur touche beaucoup d'appareils à la fois, ce qui aide la défense) ; un relais qui voit aussi le
+volume ou les circuits Tor a plus d'information ; observateur global non simulé (il voit directement la
+coupure de l'appareil : aucune défense côté application ne l'empêche, voir l'étude mixnet de la phase 7).
+**Statut.** Ouvert : atténuations présentées au propriétaire avant tout code (décision attendue).
 
 ### RT-16 — Pushs simultanés non bornés (moyenne, corrigé)
 

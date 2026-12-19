@@ -1081,3 +1081,17 @@ Tests : `rt15_the_courier_rhythm_defeats_deposit_timing_correlation` ; textes v�
 Résultat boucle (RT-06 et RT-15) : voir le commit ; revue §7 : rien de nouveau côté secrets, réseau ou
 code dynamique ; nouvelle métadonnée : aucune (le rythme en retire).
 
+
+## RT-17 — Coupures réseau simultanées (partie A, point 1)
+Statut : simulation et constat terminés ; atténuations présentées au propriétaire (décision attendue).
+Plan : ajouter à la simulation RT-15 des coupures réalistes (1 h à 8 h par jour, heure variable,
+redémarrages), mesurer le regroupement des files par appareil et la liaison des conversations avec un
+relais, plusieurs relais, relais distincts par sens ; chiffrer relance au démarrage, reprise décalée,
+pauses leurres, renouvellement quotidien des files.
+Fichiers : `redteam/tests/outage_correlation.rs`, docs (REDTEAM, THREAT_MODEL, AUDIT).
+Risques sécurité : surestimer une atténuation (→ témoin sans coupure au niveau du hasard, limites du
+modèle écrites).
+Tests : `rt17_simultaneous_outages_group_a_devices_queues` (constat et effet des atténuations).
+Résultat boucle : build ✅ tests ✅ clippy ✅ fmt ✅ (aucun code de production modifié : audit, deny,
+semgrep, fuzz n.a.) revue ✅ démo ✅ (tableau imprimé par le test).
+Revue §7 : test seulement ; aucune primitive, aucun secret, aucune connexion.

@@ -48,7 +48,7 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   pour les conversations à deux en Discret et Équilibré par le rythme du facteur (dépôts à instants
   aléatoires par file, vrai message à la place d'un factice ; red team RT-15 corrigé, simulation au
   niveau du hasard après une semaine), **pas** en mode Rapide ni pour les groupes (envoi immédiat :
-  reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; coupures réseau (tunnel, mode avion, batterie, redémarrage) : elles arrêtent toutes les files d'un appareil au même instant, ce qui permet à un relais qui en héberge plusieurs de les regrouper et, s'il héberge les deux sens, de relier la conversation en une semaine, quel que soit le mode (RT-17, ouvert ; relais distincts par sens et nombreux : conversation non reliée par un relais seul, regroupement par appareil toujours possible) ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 
