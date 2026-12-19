@@ -269,6 +269,10 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   `QueueLost`, `QueueRestored`, `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
   `history(contact)` (messages échus exclus).
 - Vérification : `safety_number` (chiffres et QR), `verify_scanned`, `accept_identity_change`.
+- Scan QR (partie A, point 4) : `scan_qr(octets)` classe sans aucun effet (`ScannedQr::Invitation` avec
+  lien, empreinte de la clé du contact, relais et expiration ; `Verification` ; `Ignored` pour tout le
+  reste, contenu vide ou au-delà de `MAX_QR_BYTES` = 4 096 octets compris) ; `own_fingerprint()` :
+  empreinte de notre clé (16 groupes de 4 caractères hexadécimaux), affichée avec nos invitations.
 - Réglages : `set_ephemeral`, `set_inactivity_limit` / `inactivity_limit`, `postpone_expiry`,
   `set_queue_expiry` ; `set_preference(nom, valeur)` / `preference(nom)` (préférences de l'application
   dans le coffre, tâche 20).
@@ -321,15 +325,21 @@ Tor), dans son propre processus.
   invitations en attente, état du facteur, bouton « Relever » (traite ce que le facteur a relevé),
   bandeau rouge si l'exemption de batterie manque en Discret ou Équilibré. « Inviter » : lien à usage unique et QR code
   (copie du lien marquée sensible dans le presse-papiers, **effacée au bout de 60 s** si elle est toujours
-  là : red team RT-08). « Accepter » : lien collé ou QR scanné
-  (CameraX, décodage local zxing, aucune image conservée).
+  là : red team RT-08) et **empreinte de notre clé**, à faire comparer. « Accepter » : lien collé ou QR
+  scanné, puis **écran de confirmation** obligatoire (empreinte de la clé du contact, relais ; « Accepter »
+  ou « Annuler ») : aucun QR ni lien ne déclenche d'action automatique. Lecteur QR : CameraX limité à
+  l'aperçu et à l'analyse en mémoire (aucune capture, règle semgrep `no-camera-capture-android`),
+  décodage local zxing, chaque image effacée après décodage, contenu borné à 4 096 octets avant le cœur,
+  seuls les QR du type attendu sont retenus (invitation ici, vérification sur l'écran du numéro de
+  sécurité ; tout autre QR est ignoré sans détail et le scan continue), caméra coupée dès le premier QR
+  retenu.
 - **Conversation** : historique, envoi, modification et suppression pour tous (appui long sur ses
   propres messages), pièces jointes (sélecteur de fichiers du système, 1 Mio au plus ; images affichées
   après décodage borné à 2048 px de côté, enregistrement manuel), messages éphémères (5 min à 4 semaines),
   renommer, repousser l'expiration, supprimer le contact (confirmation). Envoi bloqué avec message clair
   si la clé du contact a changé.
-- **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact
-  (`verify_scanned`) ; acceptation explicite d'une nouvelle clé.
+- **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact, puis
+  confirmation « Comparer » avant `verify_scanned` ; acceptation explicite d'une nouvelle clé.
 - **Réglages** (dans le coffre) : relais des invitations, délai de verrouillage, expiration des contacts
   inactifs (désactivée, 30, 90, 180, 365 jours), expiration de l'identité (limite du relais, 7 ou 30
   jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min), rythme du facteur,

@@ -28,6 +28,7 @@ import uniffi.pm_ffi.MessengerException
 import uniffi.pm_ffi.PushService
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.SafetyNumberView
+import uniffi.pm_ffi.ScannedQr
 
 /** Écran affiché. */
 sealed interface Screen {
@@ -40,11 +41,23 @@ sealed interface Screen {
     /** Liste des contacts. */
     data object Contacts : Screen
 
-    /** Invitation publiée (lien et QR). */
-    data class Invite(val link: String) : Screen
+    /** Invitation publiée (lien et QR), avec l'empreinte de notre clé à faire comparer. */
+    data class Invite(val link: String, val fingerprint: String = "") : Screen
 
     /** Saisie ou scan d'une invitation reçue. */
     data object Accept : Screen
+
+    /**
+     * Confirmation avant d'accepter une invitation (collée ou scannée) : empreinte de la clé du contact
+     * et relais. Aucun QR ni lien ne déclenche d'action sans cet écran.
+     */
+    data class ConfirmInvitation(
+        val link: String,
+        val name: String,
+        val fingerprint: String,
+        val relay: String,
+        val expiresAt: Long,
+    ) : Screen
 
     /** Conversation avec un contact. */
     data class Conversation(val contact: String) : Screen
@@ -333,6 +346,7 @@ class AppModel(
     fun back(): Boolean = when (val s = screen) {
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
         is Screen.Invite, Screen.Accept, is Screen.Conversation, Screen.Settings -> show(Screen.Contacts).let { true }
+        is Screen.ConfirmInvitation -> show(Screen.Accept).let { true }
         Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
         is Screen.Rhythm -> show(if (s.first) Screen.Contacts else Screen.Settings).let { true }
         else -> false
@@ -347,17 +361,58 @@ class AppModel(
     // --- Contacts ---
 
     /** Publie une invitation sur le relais choisi. */
-    fun invite() = act({ it.invite(settings.relay) }) { link -> screen = Screen.Invite(link) }
+    fun invite() = act({ it.invite(settings.relay) to it.ownFingerprint() }) { (link, fingerprint) ->
+        screen = Screen.Invite(link, fingerprint)
+    }
 
-    /** Accepte une invitation reçue (collée ou scannée). */
-    fun accept(link: String, name: String) {
-        if (name.isBlank() || link.isBlank()) {
+    /**
+     * Invitation collée ou scannée : classée par le cœur (sans effet), puis montrée pour confirmation
+     * ([Screen.ConfirmInvitation]). Rien n'est accepté ici.
+     */
+    fun reviewInvitation(link: String, name: String) {
+        val bytes = link.trim().toByteArray(Charsets.ISO_8859_1)
+        if (name.isBlank() || bytes.isEmpty()) {
             error = "Indiquez un nom et l'invitation."
             return
         }
-        act({ it.accept(link.trim(), settings.relay, name.trim()) }) { id ->
-            screen = Screen.Conversation(id)
+        if (QrPolicy.kind(bytes) != QrPolicy.Kind.INVITATION) {
+            error = INVALID_INVITATION
+            return
         }
+        act({ it.scanQr(bytes) }) { scanned ->
+            if (scanned is ScannedQr.Invitation) {
+                screen = Screen.ConfirmInvitation(
+                    scanned.link,
+                    name.trim(),
+                    scanned.fingerprint,
+                    scanned.relay,
+                    scanned.expiresAt.toLong(),
+                )
+            } else {
+                error = INVALID_INVITATION
+            }
+        }
+    }
+
+    /** Accepte l'invitation confirmée par l'utilisateur. */
+    fun confirmInvitation(s: Screen.ConfirmInvitation) =
+        act({ it.accept(s.link, settings.relay, s.name) }) { id -> screen = Screen.Conversation(id) }
+
+    /** QR de vérification scanné, en attente de confirmation avant la comparaison. */
+    var pendingVerification by mutableStateOf<ByteArray?>(null)
+        private set
+
+    /** QR scanné sur l'écran du numéro de sécurité : retenu seulement si c'est un QR de vérification. */
+    fun scannedVerification(scanned: ByteArray) {
+        if (QrPolicy.kind(scanned) != QrPolicy.Kind.VERIFICATION) return
+        act({ it.scanQr(scanned) }) { r ->
+            if (r is ScannedQr.Verification) pendingVerification = r.code
+        }
+    }
+
+    /** Abandonne le QR de vérification scanné. */
+    fun cancelVerification() {
+        pendingVerification = null
     }
 
     /** Renomme un contact (nom local). */
@@ -374,9 +429,10 @@ class AppModel(
         notice = "Expiration repoussée."
     }
 
-    /** Compare le QR scanné chez le contact. */
+    /** Compare le QR scanné chez le contact (après confirmation). */
     fun verifyScanned(contact: String, scanned: ByteArray) =
         act({ it.verifyScanned(contact, scanned) to it.safetyNumber(contact) }) { (ok, number) ->
+            pendingVerification = null
             safety = number
             if (ok) {
                 notice = "Contact vérifié."
@@ -829,6 +885,9 @@ class AppModel(
     )
 
     companion object {
+        /** Lien collé qui n'est pas une invitation valide. */
+        const val INVALID_INVITATION = "Ce n'est pas une invitation valide."
+
         /** Longueur minimale de la phrase de passe (octets UTF-8). */
         const val MIN_PASSPHRASE_LEN = 12
 

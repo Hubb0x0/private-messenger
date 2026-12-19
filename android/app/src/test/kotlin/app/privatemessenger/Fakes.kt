@@ -17,6 +17,7 @@ import uniffi.pm_ffi.MessengerException
 import uniffi.pm_ffi.PushService
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.SafetyNumberView
+import uniffi.pm_ffi.ScannedQr
 
 /** État persistant du faux cœur (survit au verrouillage, comme le coffre). */
 class FakeState {
@@ -29,7 +30,8 @@ class FakeState {
     var invitations = 0u
     var noise = 0
     var counter = 0
-    val qr = byteArrayOf(7, 0, -1, 42)
+    /** QR de vérification (forme libsignal : commence par 0x08). */
+    val qr = byteArrayOf(8, 0, -1, 42)
 
     /** Rythme de la dernière table confiée au facteur (`null` : jamais). */
     var courierMode: CourierMode? = null
@@ -75,11 +77,25 @@ class FakeBackend(private val s: FakeState) : Backend {
     override fun invite(relayAddress: String): String {
         if (!relayAddress.endsWith(":5223")) throw MessengerException.InvalidInput()
         open().invitations++
-        return "pm1:invitation-${s.nextId()}"
+        return "pm://invite/fake${s.nextId()}"
+    }
+
+    override fun ownFingerprint(): String = OWN_FINGERPRINT
+
+    override fun scanQr(data: ByteArray): ScannedQr {
+        open().calls += "scanQr"
+        val text = String(data, Charsets.ISO_8859_1)
+        return when {
+            text.startsWith("pm://invite/fake") ->
+                ScannedQr.Invitation(text, CONTACT_FINGERPRINT, CONTACT_RELAY, 1_900_000_000uL)
+            data.isNotEmpty() && data[0] == 8.toByte() -> ScannedQr.Verification(data)
+            else -> ScannedQr.Ignored
+        }
     }
 
     override fun accept(link: String, myRelay: String, name: String): String {
-        if (!link.startsWith("pm1:")) throw MessengerException.Expired()
+        open().calls += "accept"
+        if (!link.startsWith("pm://invite/")) throw MessengerException.Expired()
         val id = open().nextId()
         s.contacts += ContactView(id, name, true, false, false, 0u)
         return id
@@ -335,3 +351,7 @@ class TestApplication : PmApplication() {
     override fun now(): Long = clock
     override fun timing(): Timing = Timing(pollMs = 0, idleCheckMs = 0, noiseMinMs = 0, noiseMaxMs = 0)
 }
+
+const val OWN_FINGERPRINT = "0A1B 2C3D 4E5F 6071 8293 A4B5 C6D7 E8F9 0A1B 2C3D 4E5F 6071 8293 A4B5 C6D7 E8F9"
+const val CONTACT_FINGERPRINT = "F9E8 D7C6 B5A4 9382 7160 5F4E 3D2C 1B0A F9E8 D7C6 B5A4 9382 7160 5F4E 3D2C 1B0A"
+const val CONTACT_RELAY = "contact.onion:5223"

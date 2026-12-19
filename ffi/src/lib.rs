@@ -248,6 +248,60 @@ pub struct ContactView {
     pub ephemeral_secs: u32,
 }
 
+/// Taille maximale du contenu d'un QR transmis au cœur (= longueur maximale d'un lien d'invitation) ;
+/// l'application vérifie la même borne avant l'appel.
+pub const MAX_QR_BYTES: u32 = 4096;
+
+/// QR scanné, classé sans aucun effet : seuls deux types sont reconnus, tout le reste est ignoré sans
+/// détail. Rien n'est accepté ni vérifié avant une confirmation explicite de l'utilisateur.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ScannedQr {
+    /// Invitation valide : à montrer pour confirmation avant [`PrivateMessenger::accept`].
+    Invitation {
+        /// Lien à passer à `accept` après confirmation.
+        link: String,
+        /// Empreinte de la clé d'identité du contact (à comparer avec celle affichée chez lui).
+        fingerprint: String,
+        /// Relais de la file du contact.
+        relay: String,
+        /// Expiration de l'invitation (secondes Unix).
+        expires_at: u64,
+    },
+    /// QR de vérification (numéro de sécurité) : à comparer après confirmation (`verify_scanned`).
+    Verification {
+        /// Contenu à passer à `verify_scanned`.
+        code: Vec<u8>,
+    },
+    /// Tout autre contenu (trop long, autre format, lien quelconque) : ignoré.
+    Ignored,
+}
+
+/// Classe le contenu d'un QR (voir [`ScannedQr`]) ; fonction pure, sans état ni réseau.
+pub fn classify_qr(data: &[u8]) -> ScannedQr {
+    if data.is_empty() || data.len() > usize::try_from(MAX_QR_BYTES).unwrap_or(0) {
+        return ScannedQr::Ignored;
+    }
+    if let Ok(text) = std::str::from_utf8(data)
+        && text.starts_with(pm_core::invitation::LINK_PREFIX)
+    {
+        return match Invitation::from_link(text) {
+            Ok(inv) => ScannedQr::Invitation {
+                link: text.to_owned(),
+                fingerprint: pm_core::bundle::display_fingerprint(inv.identity_fingerprint()),
+                relay: inv.relay().as_str().to_owned(),
+                expires_at: inv.expires_at(),
+            },
+            Err(_) => ScannedQr::Ignored,
+        };
+    }
+    if pm_core::session::Client::is_verification_code(data) {
+        return ScannedQr::Verification {
+            code: data.to_vec(),
+        };
+    }
+    ScannedQr::Ignored
+}
+
 /// Numéro de sécurité d'une conversation.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SafetyNumberView {
@@ -1051,6 +1105,19 @@ impl PrivateMessenger {
             digits: n.displayable().to_owned(),
             qr: n.scannable().to_vec(),
         })
+    }
+
+    /// Classe un QR scanné (invitation, vérification, ou ignoré) sans rien déclencher : voir
+    /// [`ScannedQr`].
+    pub fn scan_qr(&self, data: Vec<u8>) -> ScannedQr {
+        classify_qr(&data)
+    }
+
+    /// Empreinte de notre clé d'identité, affichée avec nos invitations pour comparaison.
+    pub fn own_fingerprint(&self) -> Result<String> {
+        let mut inner = self.lock()?;
+        let fp = inner.messenger.client_mut().own_fingerprint()?;
+        Ok(pm_core::bundle::display_fingerprint(&fp))
     }
 
     /// Compare le QR de vérification scanné chez le contact ; vrai (et contact vérifié) s'il correspond.

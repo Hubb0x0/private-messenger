@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -69,7 +70,8 @@ class AppTest {
     private fun addContact(name: String = "Alice"): String {
         click("accept")
         type("contact-name", name)
-        type("invite-input", "pm1:invitation")
+        type("invite-input", "pm://invite/fake")
+        click("accept-review")
         click("accept-confirm")
         return state.contacts.single { it.name == name }.id
     }
@@ -172,8 +174,9 @@ class AppTest {
     fun invitation_is_shown_as_link_and_qr() {
         onboard()
         click("invite")
-        rule.onNodeWithTag("invite-link").assertTextContains("pm1:invitation", substring = true)
+        rule.onNodeWithTag("invite-link").assertTextContains("pm://invite/", substring = true)
         rule.onNodeWithTag("qr").assertIsDisplayed()
+        rule.onNodeWithTag("own-fingerprint").assertTextEquals(OWN_FINGERPRINT)
         rule.runOnUiThread { model.back() }
         rule.waitForIdle()
         rule.onNodeWithText("Invitations en attente de réponse : 1").assertIsDisplayed()
@@ -266,6 +269,62 @@ class AppTest {
         rule.onNodeWithTag("digits").assertTextContains("01234 56789", substring = true)
         click("accept-key")
         assertFalse(state.contacts.single().identityChanged)
+    }
+
+    /** Durcissement du scan QR (partie A, point 4) : aucune action sans écran de confirmation. */
+    @Test
+    fun an_invitation_is_accepted_only_after_confirming_fingerprint_and_relay() {
+        onboard()
+        click("accept")
+        type("contact-name", "Alice")
+        type("invite-input", "pm://invite/fake")
+        click("accept-review")
+        rule.onNodeWithTag("confirm-fingerprint").assertTextEquals(CONTACT_FINGERPRINT)
+        rule.onNodeWithTag("confirm-relay").assertTextContains(CONTACT_RELAY, substring = true)
+        assertTrue("rien n'est accepté avant confirmation", state.contacts.isEmpty())
+        assertFalse("accept" in state.calls)
+        click("accept-cancel")
+        rule.onNodeWithTag("accept-review").assertIsDisplayed()
+        assertTrue(state.contacts.isEmpty())
+        click("accept-review")
+        click("accept-confirm")
+        assertEquals("Alice", state.contacts.single().name)
+    }
+
+    /** Durcissement du scan QR : un QR qui n'est pas une invitation n'atteint même pas le cœur. */
+    @Test
+    fun only_well_formed_and_bounded_invitations_reach_the_core() {
+        onboard()
+        click("accept")
+        type("contact-name", "Alice")
+        for (junk in listOf("https://exemple.org/", "bonjour", "pm://invite/" + "A".repeat(QrPolicy.MAX_QR_BYTES))) {
+            rule.runOnUiThread { model.reviewInvitation(junk, "Alice") }
+            rule.waitForIdle()
+            rule.onNodeWithTag("error").assertTextContains("pas une invitation", substring = true)
+        }
+        assertFalse("scanQr" in state.calls)
+        assertTrue(state.contacts.isEmpty())
+    }
+
+    /** Durcissement du scan QR : un QR de vérification n'est comparé qu'après confirmation. */
+    @Test
+    fun a_scanned_verification_qr_is_compared_only_after_confirmation() {
+        onboard()
+        val alice = addContact()
+        click("safety")
+        // Une invitation ou un contenu quelconque scanné ici est ignoré sans détail.
+        rule.runOnUiThread {
+            model.scannedVerification("pm://invite/fake".toByteArray())
+            model.scannedVerification(byteArrayOf(1, 2, 3))
+        }
+        rule.waitForIdle()
+        assertNull(model.pendingVerification)
+        rule.runOnUiThread { model.scannedVerification(state.qr.copyOf()) }
+        rule.waitForIdle()
+        assertFalse("aucune comparaison avant confirmation", state.contacts.single().verified)
+        click("verify-confirm")
+        assertTrue(state.contacts.single { it.id == alice }.verified)
+        assertNull(model.pendingVerification)
     }
 
     @Test

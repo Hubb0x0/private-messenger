@@ -34,7 +34,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.privatemessenger.Qr
 import com.google.zxing.PlanarYUVLuminanceSource
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Image du QR de `bytes`. */
 @Composable
@@ -54,11 +53,13 @@ fun QrImage(bytes: ByteArray, modifier: Modifier = Modifier) {
 }
 
 /**
- * Lecteur de QR : caméra arrière (CameraX), décodage local (zxing). Aucune image n'est enregistrée.
- * `onResult` est appelé une seule fois, sur le fil principal.
+ * Lecteur de QR : caméra arrière (CameraX : aperçu et analyse seulement, aucune capture), décodage
+ * local (zxing). Aucune image n'est enregistrée : chaque image est effacée après décodage
+ * ([QrFrameHandler]). Seuls les QR de type `expected` sont retenus ; au premier, la caméra est coupée,
+ * puis `onResult` est appelé une seule fois, sur le fil principal.
  */
 @Composable
-fun QrScanner(onResult: (ByteArray) -> Unit, modifier: Modifier = Modifier) {
+fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -76,11 +77,16 @@ fun QrScanner(onResult: (ByteArray) -> Unit, modifier: Modifier = Modifier) {
     }
     val owner = LocalLifecycleOwner.current
     val callback by rememberUpdatedState(onResult)
-    val done = remember { AtomicBoolean(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewView = remember { PreviewView(context) }
     DisposableEffect(owner) {
         val future = ProcessCameraProvider.getInstance(context)
+        val main = ContextCompat.getMainExecutor(context)
+        val handler = app.privatemessenger.QrFrameHandler(
+            expected,
+            stopCamera = { main.execute { if (future.isDone) future.get().unbindAll() } },
+            deliver = { bytes -> main.execute { callback(bytes) } },
+        )
         future.addListener({
             val provider = future.get()
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
@@ -92,17 +98,13 @@ fun QrScanner(onResult: (ByteArray) -> Unit, modifier: Modifier = Modifier) {
                     val plane = it.planes[0]
                     val buffer = plane.buffer
                     val data = ByteArray(buffer.remaining()).also { d -> buffer.get(d) }
-                    val source = PlanarYUVLuminanceSource(
-                        data, plane.rowStride, it.height, 0, 0, it.width, it.height, false,
-                    )
-                    val bytes = Qr.decode(source)
-                    data.fill(0)
-                    if (bytes != null && done.compareAndSet(false, true)) {
-                        ContextCompat.getMainExecutor(context).execute { callback(bytes) }
+                    handler.onFrame(data) { frame ->
+                        Qr.decode(PlanarYUVLuminanceSource(frame, plane.rowStride, it.height, 0, 0, it.width, it.height, false))
                     }
                 }
             }
             provider.unbindAll()
+            if (handler.finished) return@addListener
             provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
         }, ContextCompat.getMainExecutor(context))
         onDispose {

@@ -31,6 +31,66 @@ class UnitTest {
         assertNull(Qr.decode(RGBLuminanceSource(100, 100, IntArray(100 * 100) { -1 })))
     }
 
+    /** Scan QR : deux formes seulement, taille bornée avant le cœur ; le reste est ignoré. */
+    @Test
+    fun only_two_kinds_of_qr_code_are_recognised_and_their_size_is_bounded() {
+        val invite = "pm://invite/AbC-_09".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(QrPolicy.Kind.INVITATION, QrPolicy.kind(invite))
+        assertEquals(QrPolicy.Kind.VERIFICATION, QrPolicy.kind(byteArrayOf(8, 1, 18, 32)))
+        for (junk in listOf(
+            ByteArray(0),
+            "https://exemple.org/".toByteArray(),
+            "pm://invite/".toByteArray(),
+            "pm://invite/a b".toByteArray(),
+            "pm://invite/é".toByteArray(),
+            "WIFI:S:reseau;P:secret;;".toByteArray(),
+            ByteArray(QrPolicy.MAX_VERIFICATION_BYTES + 1) { 8 },
+            ("pm://invite/" + "A".repeat(QrPolicy.MAX_QR_BYTES)).toByteArray(),
+        )) {
+            assertNull(String(junk, Charsets.ISO_8859_1), QrPolicy.kind(junk))
+        }
+    }
+
+    /**
+     * Scan QR : chaque image est effacée après décodage (même sans QR, même si le décodage échoue) ;
+     * la caméra est coupée au premier QR attendu, avant la remise du résultat ; un QR d'un autre type
+     * ne fait rien ; les images suivantes ne sont plus décodées.
+     */
+    @Test
+    fun camera_frames_are_wiped_and_the_camera_stops_at_the_first_expected_qr() {
+        val events = mutableListOf<String>()
+        val handler = QrFrameHandler(
+            QrPolicy.Kind.INVITATION,
+            stopCamera = { events += "stop" },
+            deliver = { events += "deliver:" + String(it, Charsets.ISO_8859_1) },
+        )
+        var decoded = 0
+        fun frame(content: String?): ByteArray {
+            val f = ByteArray(64) { 0x55 }
+            handler.onFrame(f) { decoded++; content?.toByteArray(Charsets.ISO_8859_1) }
+            assertTrue("image effacée", f.all { it == 0.toByte() })
+            return f
+        }
+        frame(null)
+        frame("https://exemple.org/")
+        frame("\u0008verification")
+        assertTrue("rien avant le QR attendu", events.isEmpty())
+        val failing = ByteArray(64) { 0x55 }
+        try {
+            handler.onFrame(failing) { throw IllegalStateException("décodeur") }
+        } catch (e: IllegalStateException) {
+            // attendu
+        }
+        assertTrue("image effacée même en cas d'erreur", failing.all { it == 0.toByte() })
+        frame("pm://invite/abc")
+        assertEquals(listOf("stop", "deliver:pm://invite/abc"), events)
+        assertTrue(handler.finished)
+        val before = decoded
+        frame("pm://invite/def")
+        assertEquals("plus aucun décodage une fois la caméra coupée", before, decoded)
+        assertEquals(2, events.size)
+    }
+
     @Test
     fun an_old_security_patch_is_reported() {
         val today = LocalDate.of(2026, 12, 18)

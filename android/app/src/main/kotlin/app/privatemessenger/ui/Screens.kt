@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
+import app.privatemessenger.QrPolicy
 import app.privatemessenger.POW_RUNS
 import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.Screen
@@ -90,8 +91,9 @@ fun App(model: AppModel) {
                     Screen.Onboarding -> OnboardingScreen(model)
                     Screen.Unlock -> UnlockScreen(model)
                     Screen.Contacts -> ContactsScreen(model)
-                    is Screen.Invite -> InviteScreen(model, s.link)
+                    is Screen.Invite -> InviteScreen(model, s.link, s.fingerprint)
                     Screen.Accept -> AcceptScreen(model)
+                    is Screen.ConfirmInvitation -> ConfirmInvitationScreen(model, s)
                     is Screen.Conversation -> ConversationScreen(model, s.contact)
                     is Screen.Safety -> SafetyScreen(model, s.contact)
                     Screen.Settings -> SettingsScreen(model)
@@ -250,7 +252,7 @@ private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
 }
 
 @Composable
-private fun InviteScreen(model: AppModel, link: String) {
+private fun InviteScreen(model: AppModel, link: String, fingerprint: String) {
     Column(Modifier.fillMaxSize()) {
         Header("Invitation", onBack = { model.back() })
         Page {
@@ -259,6 +261,10 @@ private fun InviteScreen(model: AppModel, link: String) {
                     "Il ne sert qu'une fois et expire dans 7 jours.",
             )
             QrImage(link.toByteArray(Charsets.ISO_8859_1))
+            if (fingerprint.isNotEmpty()) {
+                Text("Votre empreinte (votre contact doit voir la même avant d'accepter) :")
+                Text(fingerprint, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("own-fingerprint"))
+            }
             Text(link, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("invite-link"))
             CopyButton(link)
         }
@@ -299,18 +305,47 @@ private fun AcceptScreen(model: AppModel) {
             IncognitoField(name, "Nom du contact (sur cet appareil seulement)", "contact-name")
             IncognitoField(link, "Lien d'invitation", "invite-input")
             if (scanning) {
-                QrScanner(onResult = {
-                    link.set(String(it, Charsets.ISO_8859_1))
+                QrScanner(expected = QrPolicy.Kind.INVITATION, onResult = {
                     scanning = false
+                    model.reviewInvitation(String(it, Charsets.ISO_8859_1), name.text())
                 })
             } else {
                 OutlinedButton(onClick = { scanning = true }) { Text("Scanner le QR code") }
             }
             Button(
-                onClick = { model.accept(link.text(), name.text()) },
+                onClick = { model.reviewInvitation(link.text(), name.text()) },
+                enabled = !model.busy,
+                modifier = Modifier.testTag("accept-review"),
+            ) { Text("Continuer") }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmInvitationScreen(model: AppModel, s: Screen.ConfirmInvitation) {
+    Column(Modifier.fillMaxSize()) {
+        Header("Confirmer le contact", onBack = { model.back() })
+        Page {
+            Text(
+                "Avant d'accepter, comparez cette empreinte avec celle affichée sur le téléphone de " +
+                    "${s.name}. Si elles diffèrent, n'acceptez pas.",
+            )
+            Text("Empreinte de la clé du contact :")
+            Text(
+                s.fingerprint,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.testTag("confirm-fingerprint"),
+            )
+            Text("Relais du contact : ${s.relay}", modifier = Modifier.testTag("confirm-relay"))
+            Button(
+                onClick = { model.confirmInvitation(s) },
                 enabled = !model.busy,
                 modifier = Modifier.testTag("accept-confirm"),
             ) { Text("Accepter") }
+            OutlinedButton(onClick = { model.back() }, modifier = Modifier.testTag("accept-cancel")) {
+                Text("Annuler")
+            }
         }
     }
 }
@@ -539,10 +574,17 @@ private fun SafetyScreen(model: AppModel, contactId: String) {
                     else -> "Non vérifié."
                 },
             )
-            if (scanning) {
-                QrScanner(onResult = {
+            val pendingQr = model.pendingVerification
+            if (pendingQr != null) {
+                Text("QR de vérification lu. Le comparer avec la clé de ${contact?.name ?: "ce contact"} ?")
+                Button(onClick = { model.verifyScanned(contactId, pendingQr) }, modifier = Modifier.testTag("verify-confirm")) {
+                    Text("Comparer")
+                }
+                OutlinedButton(onClick = { model.cancelVerification() }) { Text("Annuler") }
+            } else if (scanning) {
+                QrScanner(expected = QrPolicy.Kind.VERIFICATION, onResult = {
                     scanning = false
-                    model.verifyScanned(contactId, it)
+                    model.scannedVerification(it)
                 })
             } else {
                 OutlinedButton(onClick = { scanning = true }) { Text("Scanner le QR du contact") }

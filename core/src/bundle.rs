@@ -43,6 +43,15 @@ pub fn identity_fingerprint(key: &IdentityKey) -> [u8; FINGERPRINT_LEN] {
     h.finalize().into()
 }
 
+/// Empreinte lisible, à comparer à voix haute ou des yeux : hexadécimal majuscule par groupes de 4.
+pub fn display_fingerprint(fp: &[u8; FINGERPRINT_LEN]) -> String {
+    let hex: Vec<String> = fp
+        .chunks(2)
+        .map(|c| c.iter().map(|b| format!("{b:02X}")).collect())
+        .collect();
+    hex.join(" ")
+}
+
 /// Identifiants des pré-clés d'un bundle.
 #[derive(Clone, Copy)]
 pub(crate) struct BundleIds {

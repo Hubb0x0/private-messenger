@@ -1338,3 +1338,14 @@ Les chiffres « Discret ≈ 28 Mio, Équilibré ≈ 135 Mio, Rapide ≈ 90 Mio p
 (entrée RT-15 ci-dessus) oubliaient les `ACK`, la relève finale vide et les `HELLO` des nouvelles
 sessions. Chiffres réels : 53, 230 et 97 Mio (`docs/studies/A2_COUT_DONNEES.md`). Les entrées
 précédentes ne sont pas réécrites (journal) ; la documentation courante est corrigée.
+
+## Durcissement du scan QR : tests Android adaptés (partie A, point 4, règle 6)
+Ce qui change et pourquoi les anciens tests étaient faux pour le nouveau comportement :
+- `Fakes.kt` : le faux cœur rendait des liens `pm1:invitation-N`, format qui n'existe pas dans le vrai
+  cœur (`pm://invite/…`). L'application filtre désormais la forme d'une invitation avant le cœur : le faux
+  rend `pm://invite/fakeN` et accepte ce préfixe. Son QR de vérification commence par `0x08` (forme
+  libsignal), comme le vrai. Il implémente `scanQr` et `ownFingerprint` (nouvelles fonctions du cœur).
+- `AppTest.addContact` : « Accepter » passe désormais par l'écran de confirmation (`accept-review`, puis
+  `accept-confirm`) ; `invitation_is_shown_as_link_and_qr` cherche le préfixe réel et vérifie l'empreinte.
+Aucun test n'est désactivé ; quatre tests Android et un test Rust sont ajoutés.
+Nouvelle règle semgrep `no-camera-capture-android` (aucune capture d'image ou de vidéo dans l'app).

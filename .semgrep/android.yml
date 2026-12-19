@@ -72,3 +72,15 @@ rules:
     paths:
       include: ["android/app/src/main/"]
       exclude: ["android/app/src/main/kotlin/app/privatemessenger/facteur/"]
+
+  - id: no-camera-capture-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Scan QR (partie A, point 4) : la caméra ne sert qu'à l'aperçu et à l'analyse en mémoire ; aucune
+      capture ni enregistrement d'image ou de vidéo (ImageCapture, VideoCapture, MediaStore, takePicture,
+      intention de capture du système).
+    pattern-regex: '\b(ImageCapture|VideoCapture|MediaRecorder\.VideoSource|takePicture|MediaStore\.ACTION_IMAGE_CAPTURE|MediaStore\.ACTION_VIDEO_CAPTURE|MediaStore\.Images|MediaStore\.Video)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "*.kt"]
+      exclude: ["**/src/test/**"]

@@ -418,3 +418,51 @@ fn messages_go_through_the_courier_service() {
         "{got:?}"
     );
 }
+
+/// Durcissement du scan QR (partie A, point 4) : deux types seulement, taille bornée, aucun effet avant
+/// confirmation ; l'aperçu d'une invitation montre l'empreinte et le relais du contact.
+#[test]
+fn scanned_qr_codes_are_classified_without_any_effect() {
+    use pm_ffi::{MAX_QR_BYTES, ScannedQr};
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(&da, &relay), user(&db, &relay));
+    let link = a.invite(RELAY.into()).unwrap();
+    let ScannedQr::Invitation {
+        link: l,
+        fingerprint,
+        relay: r,
+        expires_at,
+    } = b.scan_qr(link.clone().into_bytes())
+    else {
+        panic!("invitation non reconnue")
+    };
+    assert_eq!(l, link);
+    assert_eq!(fingerprint, a.own_fingerprint().unwrap());
+    assert_eq!(fingerprint.len(), 32 * 2 + 15, "16 groupes de 4 caractères");
+    assert_eq!(r, RELAY);
+    assert!(expires_at > 0);
+    // Aucun effet : pas de contact créé, rien déposé chez l'invitant.
+    assert!(b.contacts().unwrap().is_empty());
+    assert!(a.poll().unwrap().is_empty());
+
+    // QR de vérification d'une conversation établie.
+    let (b_for_a, _) = connect(&a, &b);
+    let qr = a.safety_number(b_for_a).unwrap().qr;
+    assert_eq!(b.scan_qr(qr.clone()), ScannedQr::Verification { code: qr });
+
+    // Tout le reste est ignoré, sans détail.
+    let too_long = format!("{link}{}", "A".repeat(usize::try_from(MAX_QR_BYTES).unwrap()));
+    for junk in [
+        Vec::new(),
+        b"https://exemple.org/".to_vec(),
+        b"pm://invite/".to_vec(),
+        b"pm://invite/pas-une-invitation".to_vec(),
+        b"bonjour".to_vec(),
+        vec![0x08; 64],
+        too_long.into_bytes(),
+        vec![0u8; usize::try_from(MAX_QR_BYTES).unwrap() + 1],
+    ] {
+        assert_eq!(b.scan_qr(junk), ScannedQr::Ignored);
+    }
+}

@@ -1111,3 +1111,23 @@ aucun plantage ; bornes du nouveau champ aussi vérifiées par `unsent_messages_
 revue ✅ démo ✅ (test). Format du coffre : version 5.
 Revue §7 : aucune primitive ; entrée bornée ; aucun `unwrap` ; aucun log ; aucune nouvelle connexion ;
 limite documentée (dépôt hors créneau au déverrouillage, événement rare).
+
+## A4 — Durcissement du scan QR
+Statut : **bloquée** (3 échecs consécutifs de la boucle, règle §6) : 2 erreurs de compilation Kotlin
+(constante dans le mauvais objet compagnon, import `assertTextEquals` manquant), puis 2 tests Robolectric
+en échec : `an_invitation_is_accepted_only_after_confirming_fingerprint_and_relay` (après « Annuler », les
+champs de l'écran « Accepter » sont vidés, le test les supposait conservés) et
+`touches_through_an_overlay_are_ignored` (l'empreinte ajoutée sur l'écran d'invitation repousse le lien
+hors de l'écran). En attente des instructions du propriétaire. Tests Rust : verts.
+Plan : classement des QR dans le cœur (`scan_qr`, sans effet : invitation avec empreinte et relais,
+vérification, ignoré) ; filtre de forme et borne de taille côté Android avant le cœur ; écran de
+confirmation obligatoire (invitation : empreinte et relais ; vérification : « Comparer ») ; empreinte de
+notre clé sur l'écran d'invitation ; images effacées après décodage, caméra coupée au premier QR retenu,
+aucune capture (semgrep).
+Fichiers : `core/src/{bundle,session}.rs`, `ffi/src/lib.rs`, `ffi/tests/bindings.rs`, `android/.../{Qr.kt,
+AppModel.kt, ui/QrViews.kt, ui/Screens.kt}`, tests Android, `.semgrep/android.yml`, docs (FEATURES,
+THREAT_MODEL, REDTEAM, DECISIONS).
+Risques sécurité : nouveau parseur exposé à des données hostiles (→ composé de parseurs déjà fuzzés,
+`invitation` et `scanned_fingerprint`, cible relancée) ; action déclenchée par un QR (→ aucune avant
+confirmation, testé).
+Tests : un par point demandé (voir REDTEAM, « QR hostile »).

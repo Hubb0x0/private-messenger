@@ -107,7 +107,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   numéro de sécurité / QR de vérification ; alerte visible à tout changement de clé d'identité d'un contact
   (nouvelle clé refusée tant que l'utilisateur ne l'a pas explicitement acceptée — implémenté, tâche 6 —,
   et aucun envoi vers ce contact pendant ce temps — règle C9) ; empreinte de la clé d'identité dans
-  l'invitation, vérifiée à l'ouverture de session (règle C11).
+  l'invitation, vérifiée à l'ouverture de session (règle C11). Scan d'une invitation : écran de confirmation
+  obligatoire avec l'empreinte de la clé du contact et son relais (à comparer avec l'empreinte affichée
+  sur son téléphone) ; un QR piégé (autre type, contenu géant, lien quelconque) est ignoré sans détail et
+  ne déclenche rien ; aucune image de la caméra n'est conservée (partie A, point 4).
 - **Risques résiduels** : un lien d'invitation intercepté et utilisé en premier par l'attaquant n'est détecté
   que par la vérification du numéro de sécurité (l'invitation étant à usage unique, le vrai contact verra
   toutefois un échec).

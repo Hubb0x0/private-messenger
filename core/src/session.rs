@@ -447,6 +447,12 @@ impl Client {
         self.fingerprint(&remote)
     }
 
+    /// Vrai si `scanned` a la forme d'un QR de vérification (taille bornée, format libsignal) ; ne
+    /// calcule aucune empreinte et ne touche à aucun état.
+    pub fn is_verification_code(scanned: &[u8]) -> bool {
+        scanned.len() <= MAX_SCANNED_LEN && ScannableFingerprint::deserialize(scanned).is_ok()
+    }
+
     /// Compare le QR scanné chez le contact (en temps constant, via libsignal). En cas d'égalité, le
     /// contact devient vérifié et l'alerte de changement est levée.
     pub fn verify_scanned(&mut self, contact: &ContactId, scanned: &[u8]) -> Result<bool> {
@@ -467,6 +473,12 @@ impl Client {
             state.changed = false;
         }
         Ok(same)
+    }
+
+    /// Empreinte de notre propre clé d'identité (affichée avec une invitation, pour comparaison).
+    pub fn own_fingerprint(&self) -> Result<[u8; FINGERPRINT_LEN]> {
+        let local = run(self.identity_store.get_identity_key_pair())?.map_err(map_err)?;
+        Ok(identity_fingerprint(local.identity_key()))
     }
 
     /// Empreinte de la clé d'identité actuellement de confiance pour ce contact (règle C11).
