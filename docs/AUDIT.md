@@ -17,8 +17,8 @@ ci-dessous et de la section « Abandon d'iOS ».
 | Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans l'application Android (tâche 20) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
-| Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9), à usage unique (red team RT-01) ; quotas globaux épuisables à faible coût (RT-06, ouvert) |
-| Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut et **insuffisant contre un relais qui héberge les deux files et observe une semaine** (red team RT-15, ouvert) |
+| Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9), à usage unique (red team RT-01) ; difficulté adaptative 20/21/22 bits, 256 dépôts par file et par heure, partage équitable au-dessus de 80 % (RT-06 corrigé : remplir un relais coûte ×14 ; toujours possible avec une carte graphique) |
+| Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; corrélation des dépôts par un relais qui héberge les deux files : **écartée en Discret et Équilibré** par le rythme du facteur (RT-15 corrigé, simulation au niveau du hasard en une semaine) ; mode Rapide et groupes toujours reliables (signalé dans l'application) |
 | Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel Android (StrongBox / TEE, tâche 20), non vérifié sur appareil réel. (L'ancienne mention « Secure Enclave, compilé en CI macOS » était inexacte : le job iOS n'a jamais réussi ; iOS est abandonné.) |
 | Notifications | **implémenté** : connexion persistante optionnelle (Android, tâche 21) ; réveils groupés UnifiedPush via relais de réveil séparé, désactivés par défaut (tâches 21/22 bis) |
 | Builds reproductibles, mises à jour signées | **implémenté** : relais et APK non signé reproductibles, vérifiés en CI (tâche 23) ; `pm-release` et journal de transparence signé et chaîné (tâche 24). Image Docker non reproductible (documenté) ; clé de release à générer hors ligne par le propriétaire |
@@ -109,7 +109,7 @@ protocole v0, politique de divulgation.
 
 **Risques restants / points d'attention**
 1. Le protocole v0 est une **conception non revue par un tiers** ; plusieurs valeurs sont provisoires
-   (`docs/PROTOCOL.md` §12).
+   (`docs/PROTOCOL.md` §13).
 2. Dépendances majeures à venir (libsignal via git, Arti, OpenMLS) : surface importante, versions multiples
    probables ; chaque ajout sera évalué (licence, advisories, maintenance).
 3. La règle semgrep `no-unwrap-expect-in-production` repose sur la convention « tests dans `mod tests` » ;
@@ -172,7 +172,7 @@ sans plantage.
 4. **Reprise de la poignée de main** : une coupure réseau au milieu d'une étape la laisse inachevée
    (l'invitation expire) ; logique de reprise à ajouter avec le transport réel.
 5. **Déni de service** : la preuve de travail (20 bits ≈ 50 ms) renchérit le spam sans empêcher un
-   adversaire riche en calcul de saturer le quota de files d'un relais (PROTOCOL §12, question 6).
+   adversaire riche en calcul de saturer le quota de files d'un relais (PROTOCOL §13, question 6).
 6. **Métadonnées côté relais** : moment des relevés, enchaînement « dépôt non signé puis `KEY` » sur une
    file neuve (mise en relation), volume par file. Atténuations prévues en Phase 3 (circuits Tor distincts
    par file, décalages aléatoires, bruit de trafic) ; voir le tableau de `THREAT_MODEL.md`.
@@ -202,7 +202,7 @@ avec un test de régression sur un flux tamponné.
 2. **Hébergement du service onion par Tor C** (Debian) : un démon et une image de plus, mis à jour par
    reconstruction de l'image ; Arti à réévaluer pour l'hébergement.
 3. **Bruit désactivé par défaut** : sans lui, un relais commun aux deux interlocuteurs peut relier dépôt et
-   relève par leurs instants ; avec lui, le volume total par file reste visible (PROTOCOL §5.1, §12 q. 5).
+   relève par leurs instants ; avec lui, le volume total par file reste visible (PROTOCOL §5.1, §13 q. 5).
 4. **Empreinte de trafic** : un observateur réseau voit l'usage de Tor ; les ponts (bridges, transports
    enfichables) ne sont pas encore proposés.
 5. **Clé du service onion** : sa copie permet d'usurper l'adresse d'un relais (au pire un relais
@@ -404,7 +404,7 @@ Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 16 constats.
 | Gravité | Corrigés | Ouverts |
 |---|---|---|
 | critique | — | — |
-| haute | RT-01 (rejeu de la preuve de travail) | **RT-06** (quotas globaux épuisables), **RT-15** (corrélation des dépôts malgré le bruit) : décision du propriétaire demandée (règle 10) |
+| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) |
 | moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-16 | — (RT-13 : pas de rétablissement si les deux sens sont sur le même relais) |
 | basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
 
@@ -415,6 +415,8 @@ en CI). Revue indépendante par un relecteur sans historique : 11 points, tous r
 6 n'avaient pas été vus par nous (RT-09, RT-10, RT-11, RT-12, RT-13, RT-16).
 
 **Risques restants ajoutés par la campagne**
-1. RT-06 et RT-15, ouverts en attente de décision (voir REDTEAM.md pour les options chiffrées).
+1. RT-15 corrigé en Discret et Équilibré ; Rapide et groupes restent reliables (choix du propriétaire).
+   RT-06 corrigé ; reste le remplissage par un attaquant équipé d'une carte
+   graphique (jetons anonymes : travail futur) et la mesure du plafond de 22 bits sur téléphone.
 2. Code C compilé et exposé au réseau non couvert par nos outils Rust : zstd/lzma (annuaire Tor), ring.
 3. Pas de compteur monotone pour le coffre (RT-14) ; tombstones et swap du système hors de notre contrôle.

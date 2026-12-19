@@ -14,8 +14,11 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
   destinataire détruites après `queue_inactivity_days`, ou plus tôt si le destinataire a demandé la classe
   d'inactivité 7 ou 30 jours à la création (`NEW`, tâche 17) ; vérification toutes les 10 minutes.
-- Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées.
-- Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, annoncée dans `HELLO`) exigée pour la
+- Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées ;
+  256 dépôts par file et par heure ; au-dessus de 80 % de remplissage, partage équitable (une file de 16
+  blobs ou plus reçoit « quota ») ; aucun blob n'est jamais évincé (red team RT-06).
+- Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, adaptative : +1 bit à 50 % de
+  remplissage, +2 bits à 80 %, annoncée dans `HELLO`) exigée pour la
   création de file et le dépôt non signé de premier contact ; aucune identification des clients. Chaque
   preuve ne sert qu'une fois par connexion, 1 024 preuves au plus par connexion (`PowLedger`, red team
   RT-01).

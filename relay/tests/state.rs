@@ -752,3 +752,199 @@ fn the_global_blob_count_is_tracked() {
     }
     assert_eq!(st.total_blobs(), 3);
 }
+
+// --- Red team RT-06 : quotas globaux (décision du propriétaire) ---
+
+/// File avec clé d'expéditeur `sk()` enregistrée.
+fn keyed_queue(st: &mut RelayState) -> (RecvId, SendId) {
+    let (r, s) = new_queue(st);
+    assert_eq!(
+        run(
+            st,
+            Command::Key {
+                recv_id: r,
+                sender_pub: sk().public()
+            },
+            &rk(),
+            H
+        ),
+        Response::Ok
+    );
+    (r, s)
+}
+
+fn send(st: &mut RelayState, s: SendId, hour: u64) -> Response {
+    run(
+        st,
+        Command::Send {
+            send_id: s,
+            blob: blob(9),
+        },
+        &sk(),
+        hour,
+    )
+}
+
+/// Difficulté adaptative : base sous 50 % de remplissage, +1 bit de 50 à 80 %, +2 bits au-delà
+/// (plafond). Une preuve suffisante pour la difficulté annoncée plus tôt mais plus pour l'actuelle
+/// reçoit « quota » (réessayer), jamais « refusé ».
+#[test]
+fn rt06_difficulty_rises_with_the_relay_fill() {
+    let mut st = RelayState::new(Limits {
+        max_total_blobs: 100,
+        max_blobs_per_queue: 100,
+        pow_bits: 4,
+        ..Limits::default()
+    })
+    .unwrap();
+    let new = |st: &mut RelayState, bits: u8| {
+        let n = st.session_nonce();
+        let cmd = SignedCommand::sign(
+            Command::New {
+                recipient_pub: rk().public(),
+                lifetime: QueueLifetime::Relay,
+            },
+            &rk(),
+            &n,
+        );
+        // Preuve d'exactement `bits` bits, refusée pour bits + 1 (cherchée jusqu'à en trouver une).
+        let proved = (0u64..)
+            .map(|i| cmd.clone().with_pow(i))
+            .find(|c| c.check_pow(&n, bits) && !c.check_pow(&n, bits + 1))
+            .unwrap();
+        st.handle(&proved, &n, H)
+    };
+    assert_eq!(st.pow_bits(), 4);
+    let r = new(&mut st, 4);
+    let Response::Ids { recv_id, send_id } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        run(
+            &mut st,
+            Command::Key {
+                recv_id,
+                sender_pub: sk().public()
+            },
+            &rk(),
+            H
+        ),
+        Response::Ok
+    );
+    for _ in 0..50 {
+        assert_eq!(send(&mut st, send_id, H), Response::Ok);
+    }
+    assert_eq!(st.pow_bits(), 5, "50 % : +1 bit");
+    assert_eq!(new(&mut st, 4), Response::Err(ErrorCode::Quota));
+    assert!(matches!(new(&mut st, 5), Response::Ids { .. }));
+    for _ in 0..30 {
+        assert_eq!(send(&mut st, send_id, H), Response::Ok);
+    }
+    assert_eq!(st.pow_bits(), 6, "80 % : +2 bits (plafond)");
+    assert_eq!(new(&mut st, 5), Response::Err(ErrorCode::Quota));
+    assert!(matches!(new(&mut st, 6), Response::Ids { .. }));
+    // Une preuve absente reste « refusé » (aucun oracle d'existence).
+    let n = st.session_nonce();
+    let bare = SignedCommand::sign(
+        Command::New {
+            recipient_pub: rk().public(),
+            lifetime: QueueLifetime::Relay,
+        },
+        &rk(),
+        &n,
+    );
+    assert_eq!(st.handle(&bare, &n, H), REFUSED);
+}
+
+/// Le nombre de files compte aussi : un relais plein de files vides devient plus cher.
+#[test]
+fn rt06_queue_count_also_raises_the_difficulty() {
+    let mut st = RelayState::new(Limits {
+        max_queues: 10,
+        pow_bits: 0,
+        ..Limits::default()
+    })
+    .unwrap();
+    for _ in 0..8 {
+        new_queue(&mut st);
+    }
+    // pow désactivée par l'opérateur (0) : reste désactivée, quel que soit le remplissage.
+    assert_eq!(st.pow_bits(), 0);
+    let mut st = RelayState::new(Limits {
+        max_queues: 10,
+        pow_bits: 3,
+        ..Limits::default()
+    })
+    .unwrap();
+    for _ in 0..5 {
+        let n = st.session_nonce();
+        let c = SignedCommand::sign(
+            Command::New {
+                recipient_pub: rk().public(),
+                lifetime: QueueLifetime::Relay,
+            },
+            &rk(),
+            &n,
+        )
+        .solve_pow(&n, st.pow_bits())
+        .unwrap();
+        assert!(matches!(st.handle(&c, &n, H), Response::Ids { .. }));
+    }
+    assert_eq!(st.pow_bits(), 4);
+}
+
+/// 256 dépôts par file et par heure ; l'heure suivante, la file accepte de nouveau. Rien n'est supprimé.
+#[test]
+fn rt06_hourly_quota_per_queue() {
+    let mut st = state();
+    let (r, s) = keyed_queue(&mut st);
+    for i in 0..256 {
+        assert_eq!(send(&mut st, s, H), Response::Ok, "dépôt {i}");
+        // Acquitté au fur et à mesure : seul le quota horaire peut refuser.
+        let Response::Msg { blob_id, .. } = run(&mut st, Command::Recv { recv_id: r }, &rk(), H)
+        else {
+            panic!()
+        };
+        run(
+            &mut st,
+            Command::Ack {
+                recv_id: r,
+                blob_id,
+            },
+            &rk(),
+            H,
+        );
+    }
+    assert_eq!(send(&mut st, s, H), Response::Err(ErrorCode::Quota));
+    assert_eq!(send(&mut st, s, H + 1), Response::Ok, "heure suivante");
+}
+
+/// Au-dessus de 80 % de remplissage, une file qui contient déjà 16 blobs reçoit « quota » ; les autres
+/// files continuent de recevoir. Aucun blob n'est supprimé.
+#[test]
+fn rt06_fair_share_near_full_without_deleting_anything() {
+    let mut st = RelayState::new(Limits {
+        max_total_blobs: 100,
+        max_blobs_per_queue: 100,
+        pow_bits: 0,
+        ..Limits::default()
+    })
+    .unwrap();
+    let (_, hog) = keyed_queue(&mut st);
+    for _ in 0..80 {
+        assert_eq!(send(&mut st, hog, H), Response::Ok);
+    }
+    assert_eq!(send(&mut st, hog, H), Response::Err(ErrorCode::Quota));
+    let (_, small) = keyed_queue(&mut st);
+    for i in 0..16 {
+        assert_eq!(send(&mut st, small, H), Response::Ok, "dépôt {i}");
+    }
+    assert_eq!(send(&mut st, small, H), Response::Err(ErrorCode::Quota));
+    assert_eq!(st.total_blobs(), 96, "rien n'a été supprimé");
+    // Sous 80 % (relais peu rempli), une file peut dépasser 16 blobs.
+    let mut st = state();
+    let (_, s) = keyed_queue(&mut st);
+    for _ in 0..40 {
+        assert_eq!(send(&mut st, s, H), Response::Ok);
+    }
+}

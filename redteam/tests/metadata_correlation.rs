@@ -166,3 +166,207 @@ fn rt15_countermeasure_substitution_defeats_timing_correlation() {
         assert!(acc < 0.05, "{level:?} {acc}");
     }
 }
+
+// --- RT-15 corrigé : le facteur réel (`pm_courier::Courier`) ---
+
+mod courier_sim {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, VecDeque};
+
+    use pm_courier::{
+        Courier, Mode, Network, Prepared, Request, Seed, SendEntry, Table, Unreachable,
+    };
+    use pm_proto::{AuthKey, BLOB_LEN, Blob, Command, RelayAddress, Response, SendId};
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+
+    use super::{DAY, PAIRS, exp};
+
+    /// Réseau factice : le relais (attaquant) note l'instant de chaque dépôt, rien d'autre.
+    struct Recorder {
+        now: u64,
+        sends: Vec<(SendId, u64)>,
+    }
+
+    impl Network for Recorder {
+        fn request(
+            &mut self,
+            _relay: &RelayAddress,
+            command: Command,
+            _key: Option<&AuthKey>,
+        ) -> Result<Response, Unreachable> {
+            Ok(match command {
+                Command::Send { send_id, .. } => {
+                    self.sends.push((send_id, self.now));
+                    Response::Ok
+                }
+                Command::Recv { .. } => Response::Empty,
+                _ => Response::Ok,
+            })
+        }
+        fn prepare(&mut self, _: &RelayAddress, _: &Command) -> Result<Prepared, Unreachable> {
+            Err(Unreachable)
+        }
+        fn submit(&mut self, _: u64, _: &pm_proto::SignedCommand) -> Result<Response, Unreachable> {
+            Err(Unreachable)
+        }
+    }
+
+    fn ms(s: f64) -> u64 {
+        // Durées simulées positives et bornées (quelques jours) : conversion sans perte utile.
+        let v = s.max(0.0).round();
+        format!("{v:.0}").parse::<u64>().unwrap() * 1000
+    }
+
+    fn secs(ms: u64) -> f64 {
+        f64::from(u32::try_from(ms / 1000).unwrap())
+    }
+
+    /// Mêmes conversations que `simulate` (rafales toutes les 3 h en moyenne, 2 à 10 messages alternés),
+    /// mais chaque participant a son facteur : un vrai message est remis au facteur (`Enqueue`) et part
+    /// au créneau ; la réponse est écrite après réception (relève de 20 s puis 40 s de saisie, en
+    /// moyenne) du message **effectivement déposé**. Renvoie les instants de dépôt vus par le relais.
+    pub fn simulate(mode: Mode, days: f64, seed: u64) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let end = ms(DAY * days);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let relay = RelayAddress::new("relais.example:5223").unwrap();
+        let blob = Blob::from_bytes(&[0x42; BLOB_LEN]).unwrap();
+        let mut queues = vec![Vec::new(); 2 * PAIRS];
+        let mut latencies = Vec::new();
+        for p in 0..PAIRS {
+            let ids = [2 * p + 1, 2 * p].map(|q| {
+                let mut b = [0u8; 32];
+                b[..8].copy_from_slice(&u64::try_from(q).unwrap().to_be_bytes());
+                SendId::from_bytes(b)
+            });
+            let mut net = Recorder {
+                now: 0,
+                sends: Vec::new(),
+            };
+            let mut couriers = [Courier::new(), Courier::new()];
+            for (side, c) in couriers.iter_mut().enumerate() {
+                let table = Table {
+                    mode,
+                    recv: Vec::new(),
+                    send: vec![SendEntry {
+                        relay: relay.clone(),
+                        send_id: ids[side],
+                        seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 1; 32]),
+                    }],
+                };
+                c.apply(&mut net, Request::SetTable(table), 0);
+            }
+            // Écritures à venir : (instant, auteur, rafale), et messages restants par rafale.
+            let mut writes = BinaryHeap::new();
+            let mut remaining = Vec::new();
+            let mut t = exp(&mut rng, 3.0 * 3600.0);
+            while ms(t) < end {
+                let burst = remaining.len();
+                remaining.push(rng.random_range(2..=10u32) - 1);
+                writes.push(Reverse((ms(t), rng.random_range(0..2usize), burst)));
+                t += exp(&mut rng, 3.0 * 3600.0);
+            }
+            // Messages remis à chaque facteur et pas encore déposés : (rafale, instant d'écriture).
+            let mut queued: [VecDeque<(usize, u64)>; 2] = [VecDeque::new(), VecDeque::new()];
+            let mut now = 0u64;
+            loop {
+                let slot = (0..2)
+                    .filter_map(|i| couriers[i].next_in_ms(now).map(|d| (now + d, i)))
+                    .min();
+                let write = writes.peek().map(|Reverse(w)| *w);
+                let next = match (slot, write) {
+                    (Some(s), Some(w)) if w.0 < s.0 => Err(w),
+                    (Some(s), _) => Ok(s),
+                    (None, Some(w)) => Err(w),
+                    (None, None) => break,
+                };
+                match next {
+                    Err((at, writer, burst)) => {
+                        if at >= end {
+                            break;
+                        }
+                        writes.pop();
+                        now = at;
+                        let enqueue = Request::Enqueue {
+                            send_id: ids[writer],
+                            blob: blob.clone(),
+                        };
+                        couriers[writer].apply(&mut net, enqueue, now);
+                        queued[writer].push_back((burst, now));
+                    }
+                    Ok((at, side)) => {
+                        if at >= end {
+                            break;
+                        }
+                        now = at;
+                        net.now = now;
+                        let before = couriers[side].pending_len();
+                        couriers[side].tick(&mut net, now);
+                        if couriers[side].pending_len() < before {
+                            let (burst, written) = queued[side].pop_front().unwrap();
+                            latencies.push(secs(now - written));
+                            if remaining[burst] > 0 {
+                                remaining[burst] -= 1;
+                                let reply = now + ms(exp(&mut rng, 20.0) + exp(&mut rng, 40.0));
+                                writes.push(Reverse((reply, 1 - side, burst)));
+                            }
+                        }
+                    }
+                }
+            }
+            for (id, at) in net.sends {
+                let q = if id == ids[0] { 2 * p + 1 } else { 2 * p };
+                queues[q].push(secs(at));
+            }
+        }
+        for q in &mut queues {
+            q.sort_by(f64::total_cmp);
+        }
+        (queues, latencies)
+    }
+}
+
+/// Part des files reliées à la bonne partenaire quand les dépôts sont ceux du facteur réel.
+fn courier_linking(mode: pm_courier::Mode, days: f64, seeds: u64) -> (f64, f64) {
+    let (mut right, mut total, mut lat) = (0usize, 0usize, Vec::new());
+    let span = DAY * days;
+    for seed in 0..seeds {
+        let (q, l) = courier_sim::simulate(mode, days, seed);
+        lat.extend(l);
+        for x in 0..q.len() {
+            // Chaque score calculé une seule fois (même classement que `linking_accuracy`).
+            let scores: Vec<(usize, f64)> = (0..q.len())
+                .filter(|&y| y != x)
+                .map(|y| (y, score(&q[x], &q[y], span)))
+                .collect();
+            let best = scores.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+            right += usize::from(best == x ^ 1);
+            total += 1;
+        }
+    }
+    lat.sort_by(f64::total_cmp);
+    let median = lat.get(lat.len() / 2).copied().unwrap_or(0.0);
+    (f64_of(right) / f64_of(total), median)
+}
+
+/// RT-15 — CORRIGÉ (décisions du propriétaire) : avec le facteur, chaque file dépose à son propre
+/// rythme (loi exponentielle de moyenne 5 min en Discret, 1 min en Équilibré), un vrai message
+/// remplaçant un factice. Le relais qui voit les deux files pendant une semaine ne relie plus les
+/// conversations (hasard : 1/99 ≈ 0,01). En Rapide (envoi immédiat, sans factices), elles restent
+/// reliées : c'est l'avertissement affiché par l'application.
+#[test]
+fn rt15_the_courier_rhythm_defeats_deposit_timing_correlation() {
+    use pm_courier::Mode;
+    let (discreet, lat_d) = courier_linking(Mode::Discreet, 7.0, 2);
+    let (balanced, lat_b) = courier_linking(Mode::Balanced, 1.0, 2);
+    let (fast, lat_f) = courier_linking(Mode::Fast, 7.0, 2);
+    println!(
+        "RT-15 facteur : Discret 7 j {discreet:.3} (latence médiane {lat_d:.0} s), Équilibré 1 j \
+         {balanced:.3} ({lat_b:.0} s), Rapide 7 j {fast:.3} ({lat_f:.0} s)"
+    );
+    assert!(discreet < 0.05, "Discret {discreet}");
+    assert!(balanced < 0.05, "Équilibré {balanced}");
+    assert!(fast > 0.95, "Rapide : reliées (avertissement) {fast}");
+    // Latence médiane de l'ordre de l'intervalle moyen (la file d'attente d'une rafale l'allonge).
+    assert!(lat_d < 900.0 && lat_b < 180.0 && lat_f < 1.0);
+}

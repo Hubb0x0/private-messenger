@@ -421,6 +421,8 @@ class AppTest {
         rule.onNodeWithTag("rhythm-explanation").assertTextContains("estimés", substring = true)
         rule.onNodeWithText("Données : environ 28 Mio par jour et par conversation", substring = true).assertExists()
         rule.onNodeWithText("moins discrets que les conversations à deux", substring = true).assertExists()
+        rule.onNodeWithText("Attention, moins discret : envoi immédiat", substring = true).assertExists()
+        rule.onNodeWithText("relais d'opérateurs différents dans chaque sens", substring = true).assertExists()
         rule.onNodeWithTag("battery-required").performScrollTo().assertIsDisplayed()
         click("battery-request")
         assertEquals(1, app.battery.requests)

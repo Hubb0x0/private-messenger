@@ -22,7 +22,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-03 | Contact supprimé hors ligne : historique resté dans le coffre ; éphémères échus non purgés sans relève réussie | moyenne | corrigé | `vault_attacks::rt03_*` |
 | RT-04 | Relais de réveil choisi par un contact : difficulté 28 ou silence → application gelée | moyenne | corrigé | `contact_attacks::rt04_*`, `wake_attacks::rt04_*` |
 | RT-05 | SSRF : le relais de réveil vise le réseau interne de l'hébergeur | moyenne | corrigé | `wake_attacks::rt05_*` |
-| RT-06 | Épuisement des quotas globaux du relais (blobs, files) à coût faible | haute | **ouvert : décision demandée** | `relay_attacks::rt06_*` |
+| RT-06 | Épuisement des quotas globaux du relais (blobs, files) à coût faible | haute | **corrigé** (décision du propriétaire) : coût ×14 | `relay_attacks::rt06_*`, `relay/tests/state.rs::rt06_*` |
 | RT-07 | `cargo deny` autorisait toute l'organisation `signalapp` comme source git | basse | corrigé | `deny.toml` (contre-test manuel) |
 | RT-08 | Android : tapjacking (superposition) et invitation laissée dans le presse-papiers | moyenne | corrigé | `AppTest.touches_through_an_overlay_are_ignored`, `AppTest.a_copied_invitation_is_wiped_from_the_clipboard` |
 | RT-09 | Fausse alerte « clé changée » injectée par un message PreKey forgé (bundle déjà consommé) | moyenne | corrigé | `session_attacks::rt09_*`, `hostile_relay::replayed_invitation_with_another_key_is_dropped_without_false_alert` |
@@ -31,7 +31,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **corrigé** (clé d'envoi par époque MLS) | `core/src/group.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` |
 | RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement, puis rétablissement automatique si l’autre sens a tenu) | `restart_attacks::rt13_*` |
 | RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
-| RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **ouvert : décision demandée** | `metadata_correlation::rt15_*` |
+| RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -99,7 +99,7 @@ HTTPS de `pm-wake` résout lui-même les noms et ne garde que les adresses publi
 résolveur `PublicResolver`) : l'adresse vérifiée est celle utilisée, pas de rebinding DNS. Nouvelle
 dépendance directe `tower-service` (déjà dans l'arbre, DECISIONS).
 
-### RT-06 — Épuisement des quotas globaux (haute, ouvert)
+### RT-06 — Épuisement des quotas globaux (haute, corrigé)
 
 **Scénario.** Les quotas du relais sont globaux (`max_total_blobs` = 50 000, `max_queues` = 100 000).
 (1) **Blobs** : un attaquant crée une file (`NEW`, une preuve 20 bits), s'y inscrit lui-même comme
@@ -111,8 +111,26 @@ légitime reçoit `Quota` pendant la durée de vie des blobs (14 jours), renouve
 **Pourquoi ce n'est pas corrigé.** Toutes les corrections sont des choix de protocole ou de politique,
 avec des compromis de sécurité (règle 10) : difficulté adaptative selon l'occupation ; preuve exigée
 pour `SEND` au-delà d'un seuil d'occupation ; quota par file par heure ; éviction des files les plus
-pleines (perte silencieuse de messages légitimes). Présenté au propriétaire pour décision. Le test
-`rt06_*` mesure l'attaque et est documenté comme constat (voir plus bas).
+pleines (perte silencieuse de messages légitimes). Présenté au propriétaire pour décision.
+
+**Correction (variante validée par le propriétaire, aucune suppression).** (a) Difficulté adaptative
+selon le remplissage (blobs ou files) : 20 bits sous 50 %, 21 de 50 à 80 %, 22 au-delà (plafond) ; une
+preuve devenue insuffisante en cours de connexion reçoit « quota », pas « refusé ». (b) 256 dépôts par
+file et par heure. (c) Partage équitable au-dessus de 80 % : une file qui contient déjà 16 blobs reçoit
+« quota ». Les options appliquées seules ne changeaient presque rien (l'attaquant crée ses files quand
+le relais est vide ; le quota horaire doit laisser passer une pièce jointe de 256 blocs) : c'est le
+partage équitable qui oblige à créer des centaines de petites files au plafond.
+**Mesure** (`rt06_filling_the_relay_now_costs_an_order_of_magnitude_more_work`, proportions de
+production divisées par 50) : avant, 4 preuves (1 024 hachages) ; après, 17 preuves dont 13 au plafond
+(14 848 hachages), **×14**. À l'échelle de production : environ 98 preuves à 20 bits, 59 à 21 et 625 à
+22, soit ≈ 2,8 milliards de hachages (≈ 2,6 min sur un cœur de serveur, contre ≈ 11 s avant).
+`rt06_near_full_a_legitimate_queue_still_receives_while_a_hog_is_held` : près du plein, une file
+légitime reçoit encore pendant que la file gonflée est bloquée.
+**Risque résiduel** : un attaquant équipé d'une carte graphique remplit toujours un relais en quelques
+secondes ; seuls des jetons anonymes (type Privacy Pass) l'empêcheraient (travail futur). Le
+remplissage du relais devient visible par la difficulté annoncée (trois paliers, THREAT_MODEL). Le temps
+de calcul au plafond sur téléphone se mesure avec l'écran « Mesures (debug) » (docs/DEVICE_TESTING.md
+§2).
 
 ### RT-07 — Sources git trop larges dans `cargo deny` (basse, corrigé)
 
@@ -238,7 +256,7 @@ contacts, pas de réutilisation de clé côté pair) ; la copie automatique est 
 (`allowBackup=false`). Une protection réelle exige un compteur monotone matériel (pas d'API Android
 portable sans Play Services) : noté pour l'audit externe.
 
-### RT-15 — Corrélation des dépôts par l'heure (haute, ouvert)
+### RT-15 — Corrélation des dépôts par l'heure (haute, corrigé en Discret et Équilibré)
 
 **Scénario.** Alice et Bob utilisent le même relais (cas courant : relais par défaut). Le relais ne voit
 ni qui dépose (Tor, une connexion et un circuit par file) ni le contenu, mais il voit l'instant de chaque
@@ -268,6 +286,29 @@ options : délai aléatoire avant dépôt (affaiblit sans éliminer), conseiller
 sens. Choix de produit présenté au propriétaire (règle 10) ; PROTOCOL.md et THREAT_MODEL.md corrigés pour
 ne plus surestimer le bruit.
 
+**Correction (décisions du propriétaire).** Substitution **par file** et non par utilisateur : le
+facteur (`pm-courier`, processus séparé sans coffre, DECISIONS « Facteur ») donne à chaque file de dépôt
+son propre rythme (loi exponentielle de moyenne 5 min en Discret, par défaut, 1 min en Équilibré), en
+continu, application verrouillée comprise ; un vrai message attend le prochain créneau de sa file et
+remplace le factice. La latence ne dépend donc plus du nombre de contacts. Rapide : envoi immédiat sans
+factice, signalé comme moins discret dans l'application ; groupes : envoi immédiat, signalés moins
+discrets (à réexaminer avec l'étude d'un mixnet).
+**Vérification** (`rt15_the_courier_rhythm_defeats_deposit_timing_correlation`, le **vrai**
+`pm_courier::Courier` piloté sur une horloge virtuelle, mêmes conversations, réponses écrites après
+réception du message réellement déposé, même attaque) : Discret, 7 jours : 0,01 (hasard : 0,01), latence médiane 3 min 45 ; Équilibré, 1 jour : 0,01,
+latence médiane 43 s ; Rapide, 7 jours : 1,00 (reliées). Le relais ne voit plus que des
+processus de Poisson indépendants de l'activité.
+**Coût, recalculé** (blocs de 16 Kio, commande + réponse = 32 Kio par échange, relèves comprises), par
+conversation et par jour : Discret ≈ 28 Mio, Équilibré ≈ 135 Mio, Rapide ≈ 90 Mio (relèves toutes les
+30 s). Batterie : estimée, à mesurer sur téléphone (docs/DEVICE_TESTING.md). Les chiffres de la
+première proposition (≈ 10 et 50 Mo) ne comptaient pas les relèves ni la réponse du relais.
+**Recommandation aux opérateurs et aux utilisateurs** : des relais d'opérateurs différents dans chaque
+sens d'une conversation (l'application le conseille) ; un relais n'a pas à conserver d'heure plus fine
+que l'heure arrondie (déjà le cas).
+**Limites restantes** : corrélation par les relèves (instants aléatoires eux aussi, non simulée) ;
+volume total par file (constant par construction, mais révèle le nombre de conversations d'un relais
+partagé) ; un relais qui refuse une relève provoque un dépôt (RT-13), qui part au prochain créneau.
+
 ### RT-16 — Pushs simultanés non bornés (moyenne, corrigé)
 
 **Scénario (relecteur indépendant).** Chaque push dû partait dans sa propre tâche. Un attaquant inscrit
@@ -287,7 +328,7 @@ le plafond **et** que tous les pushs finissent par partir.
 | Contournement de la preuve de travail | solution fausse, difficulté au-delà du plafond, rejeu (→ RT-01) | refusé | `pow.rs`, `relay_attacks::rt01_*` |
 | Deviner / énumérer des identifiants de file | identifiants aléatoires de 32 octets ; réponses identiques file inconnue / mauvaise clé / mauvaise session | aucune différence de contenu ; différence de temps → RT-02 corrigée | `state::wrong_key_wrong_session_and_unknown_queue_are_indistinguishable`, `relay_attacks::timing::*` |
 | Lire ou effacer la file d'un autre | `RECV`/`ACK`/`DEL`/`KEY` signés par une autre clé, rejeu d'une signature d'une autre session | refusé | `state.rs`, fuzz `relay_sessions` (invariant « une file n'obéit qu'à son propriétaire ») |
-| Épuisement mémoire / CPU / connexions | blocs bornés à 16 Kio, quotas par file, 1 024 preuves par connexion, délai d'inactivité | borné ; quotas globaux → RT-06 ; connexions : risque résiduel, atténué par les défenses DoS des services onion (PoW Tor) | `relay_attacks::*` |
+| Épuisement mémoire / CPU / connexions | blocs bornés à 16 Kio, quotas par file, 1 024 preuves par connexion, délai d'inactivité | borné ; quotas globaux : RT-06 corrigé (coût ×14) ; connexions : risque résiduel, atténué par les défenses DoS des services onion (PoW Tor) | `relay_attacks::*` |
 | Rejeu, double usage en parallèle, expiration d'invitation | même invitation acceptée deux fois (séquentiel et concurrent sur le réseau), invitation échue | une seule session ; échue refusée sans aucune requête | `core/tests/contacts.rs::invitation_is_single_use`, e2e `invitation_cannot_be_used_twice_over_the_network`, propriété `expired_invitation_is_refused_without_any_request` |
 | Invitation modifiée | chaque octet de l'empreinte, de l'identité et des clés signées modifié, troncatures | refusée (décodage ou ouverture de session) ; les champs non signés (identifiants, pré-clé à usage unique) peuvent être changés sans détection, comme dans Signal : au pire la session échoue, jamais une autre identité | propriété `tampered_or_truncated_invitations_are_refused` |
 | Rétrogradation | version de bloc / de message / de suite MLS différente | refusée (version stricte, liste fermée) | `proto/tests/blocks.rs`, `core/tests/message.rs`, cibles `app_message`, `app_message_structured` |

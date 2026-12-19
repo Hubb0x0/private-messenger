@@ -38,3 +38,16 @@ lto = true
 panic = "abort"
 strip = "symbols"
 debug = false
+
+# Tests seulement (profil de développement ; la release n'est pas concernée) : générateur aléatoire
+# optimisé, sinon la simulation RT-15 (facteur réel, 16 Kio aléatoires par dépôt factice) dure 8 min.
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package.ppv-lite86]
+opt-level = 3
+[profile.dev.package.rand]
+opt-level = 3
+[profile.dev.package.rand_core]
+opt-level = 3
+[profile.dev.package.pm-courier]
+opt-level = 3

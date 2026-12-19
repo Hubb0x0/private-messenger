@@ -44,10 +44,11 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   - Intégrité : AEAD + ratchet ; un blob modifié ou rejoué est rejeté par le destinataire.
   - Horodatages arrondis et TTL maximal (14 jours) : historique limité même en cas de saisie.
 - **Risques résiduels** : déni de service (suppression ou rétention des blobs) ; corrélation temporelle
-  entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (le bruit de
-  trafic, PROTOCOL §5.1, désactivé par défaut, ne fait que la diluer : une semaine d'observation suffit
-  à relier les deux files d'une conversation, red team RT-15 ; seuls des relais d'opérateurs différents
-  pour chaque sens l'empêchent aujourd'hui) ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais : écartée
+  pour les conversations à deux en Discret et Équilibré par le rythme du facteur (dépôts à instants
+  aléatoires par file, vrai message à la place d'un factice ; red team RT-15 corrigé, simulation au
+  niveau du hasard après une semaine), **pas** en mode Rapide ni pour les groupes (envoi immédiat :
+  reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 
@@ -153,9 +154,11 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   captures est une gêne, pas une garantie.
 - **Adversaire global** capable d'observer tout Internet : la corrélation de trafic de bout en bout reste
   possible. Tor et le bruit de trafic l'atténuent partiellement, sans l'éliminer.
-- **Déni de service** ciblé contre les relais ou contre Tor (y compris l'épuisement du quota de files d'un
-  relais malgré la preuve de travail, tâche 9) : l'application peut être rendue inutilisable,
-  sans perte de confidentialité.
+- **Déni de service** ciblé contre les relais ou contre Tor (y compris l'épuisement des quotas d'un
+  relais malgré la preuve de travail, tâche 9 ; la difficulté adaptative et le partage équitable de
+  RT-06 en multiplient le coût par 14, sans l'empêcher pour un attaquant équipé d'une carte graphique) :
+  l'application peut être rendue temporairement inutilisable, sans perte de confidentialité ni de
+  message déjà déposé (aucune éviction).
 - **Coercition** de l'utilisateur (obligation de déverrouiller).
 
 ## 5. Fuites de métadonnées connues et justifiées
@@ -174,13 +177,14 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Dépôt non signé suivi d'un `KEY` (poignée de main) sur une file neuve | Opérateur du relais | Révèle qu'une file vient d'être utilisée pour une mise en relation, pas par qui ; les deux files d'un même contact sont sur des relais potentiellement différents, sans identifiant commun | Tâche 8 |
 | Date d'expiration d'une invitation | Quiconque voit l'invitation (QR, lien) | À transmettre uniquement par un canal de confiance ; elle ne révèle que l'heure de création | Tâche 8 |
 | Difficulté de preuve de travail réussie (temps de calcul) | Opérateur du relais | Aucune : seule la validité est vérifiée, pas la durée | Tâche 9 |
+| Palier de remplissage du relais (difficulté annoncée dans `HELLO` : base, +1, +2 bits) | Tout client du relais | Trois paliers seulement (sous 50 %, 50–80 %, au-delà) ; ne concerne aucun utilisateur en particulier ; un relais saturé est de toute façon visible par les réponses « quota » | RT-06 |
 | Ordre de grandeur de la taille d'une pièce jointe (rafale de dépôts dans une file) | Opérateur du relais | Nombre de dépôts arrondi à la puissance de deux supérieure par des messages factices ; bruit de trafic optionnel ; contenu, type et nom chiffrés | Tâche 15 |
 | Classe d'inactivité d'une file (limite du relais, 7 ou 30 jours) | Opérateur du relais | Trois valeurs seulement, la plupart des files ayant la valeur par défaut : partitionne grossièrement les utilisateurs d'un relais, ne relie pas deux files entre elles de façon fiable | Tâche 17 |
 | Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
 | Nombre de dépôts identiques au même moment dans plusieurs files (diffusion de groupe) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Révèle qu'elles appartiennent probablement à un même groupe et un ordre de grandeur de sa taille sur ce relais ; atténué par des boîtes sur des relais différents, Tor et le bruit de trafic ; le relais ne voit ni la liste complète ni la taille globale | Tâche 18 |
 | `KEY` signés sur plusieurs files peu après un même instant (ré-inscription des boîtes de groupe à chaque époque MLS) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Même information que la ligne précédente (boîtes d'un même groupe, changement de composition) ; les ré-inscriptions suivent la relève de chaque membre, pas le commit lui-même ; atténué par Tor et des boîtes sur des relais différents | RT-12 |
 | Après un redémarrage, `RECV` refusé puis `NEW` et `KEY` dans la même session (rétablissement automatique d'une file) | Opérateur du relais redémarré (qui garderait ses anciens journaux) | Relie l'ancienne file à la nouvelle (même destinataire, ce qu'il savait déjà pour l'ancienne) ; ne révèle pas le contact, dont la file est sur un autre relais ; un opérateur qui redémarre exprès n'apprend rien de plus qu'en gardant les files | RT-13 |
-| Un relais qui répond « refusé » à une relève provoque un dépôt (annonce de file déplacée) dans la file du contact, sur un autre relais, à l'instant de son choix | Opérateur du relais, de connivence avec celui du contact | Relie la file de l'utilisateur à celle du contact (une fois par contact et par lancement, test `forged_and_replayed_traffic_triggers_nothing`) ; sans connivence, rien ; n'ajoute rien à ce que révèle l'heure des dépôts tant que la substitution du bruit (RT-15) n'est pas en place | RT-13 |
+| Un relais qui répond « refusé » à une relève provoque un dépôt (annonce de file déplacée) dans la file du contact, sur un autre relais, à l'instant de son choix | Opérateur du relais, de connivence avec celui du contact | Relie la file de l'utilisateur à celle du contact (une fois par contact et par lancement, test `forged_and_replayed_traffic_triggers_nothing`) ; sans connivence, rien ; avec le facteur (RT-15), le dépôt provoqué part au prochain créneau de la file, comme un factice : l'instant choisi par le relais n'est plus visible (risque accepté par le propriétaire) | RT-13 |
 | Rafale de blocs arrondie (taille d'un commit ou d'un Welcome) | Opérateur du relais | Puissance de deux de blocs : distingue grossièrement un changement de membres d'un message | Tâche 18 |
 | Instants de réveil d'un appareil (si réveils activés) | Le distributeur et le serveur UnifiedPush ; opérateur du relais de réveil | Aucun contenu, aucune conversation, aucun compteur ; délai aléatoire, regroupement, plafond horaire, réveils factices optionnels ; désactivé par défaut (voir « Réveils ») | Tâches 21/22 bis |
 | Nombre de contacts qui réveillent une inscription (en volume) | Opérateur du relais de réveil | Les `WAKE` passent par Tor, sans signature ni identité ; le relais voit un volume, pas qui | Tâches 21/22 bis |

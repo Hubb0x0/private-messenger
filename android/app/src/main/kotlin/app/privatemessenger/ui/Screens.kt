@@ -690,7 +690,9 @@ internal fun modeCost(mode: CourierMode): String = when (mode) {
             "relève toutes les 30 secondes. Données : environ 135 Mio par jour et par conversation. " +
             "Batterie : estimée moyenne à élevée."
     CourierMode.FAST ->
-        "Envoi immédiat, sans message factice : le relais voit à quels moments vous écrivez. Relève " +
+        "Attention, moins discret : envoi immédiat, sans message factice. Le relais voit à quels moments " +
+            "vous écrivez ; s'il héberge aussi les files de votre contact, il peut relier vos deux files, " +
+            "donc savoir que vous vous parlez (vérifié par simulation). Relève " +
             "toutes les 30 secondes. Données : environ 90 Mio par jour et par conversation. Batterie : " +
             "estimée moyenne. Notification « Nouveau message possible » quand l'application est verrouillée."
 }
@@ -702,7 +704,9 @@ internal const val RHYTHM_NOTES =
         "En Discret et Équilibré, l'exemption d'optimisation de la batterie est obligatoire : sans elle, " +
         "Android endort le facteur écran éteint et vos messages ne partent plus. Aucune notification de " +
         "message n'est affichée tant que l'application est verrouillée (le facteur ne sait pas distinguer " +
-        "un vrai message d'un factice)."
+        "un vrai message d'un factice).\n\n" +
+        "Conseil : pour une conversation, des relais d'opérateurs différents dans chaque sens empêchent un " +
+        "seul opérateur de voir les deux côtés."
 
 /** Bouton « renouveler toutes mes files ». */
 internal const val RENEW_EXPLANATION =

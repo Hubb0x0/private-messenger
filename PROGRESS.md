@@ -1051,3 +1051,33 @@ Notes : écran « Mesures (debug) » et artefact CI `apk-debug-mesures` pour le 
 (docs/DEVICE_TESTING.md) ; restent à mesurer sur téléphone : batterie, données, tenue 24 h. Limites
 documentées : pas de relance du facteur après redémarrage du téléphone avant ouverture de l'app ;
 ré-scellement des envois en attente au mieux ; groupes non renouvelés par « renouveler toutes mes files ».
+
+## RT-06 — Quotas globaux du relais (décision du propriétaire)
+Statut : terminée.
+Plan : difficulté adaptative (base / +1 bit à 50 % / +2 bits à 80 % de remplissage, blobs ou files),
+256 dépôts par file et par heure, partage équitable au-dessus de 80 % (16 blobs par file), aucune
+suppression ; écran de mesure du temps de preuve sur téléphone (APK de debug, fait avec le facteur).
+Fichiers : `relay/src/state.rs`, `relay/tests/state.rs`, `redteam/tests/relay_attacks.rs`, docs
+(PROTOCOL §9, FEATURES, THREAT_MODEL, REDTEAM, AUDIT, DECISIONS).
+Risques sécurité : oracle d'existence par la réponse (→ preuve absente toujours « refusé », vérifiée
+avant toute recherche) ; perte de messages légitimes (→ aucune éviction, « quota » seulement) ;
+nouvelle métadonnée (palier de remplissage annoncé, → THREAT_MODEL).
+Tests : `relay/tests/state.rs::rt06_*` (4, échouaient avant le code), `relay_attacks::rt06_*` (attaque
+refaite : coût ×14 ; file légitime servie près du plein).
+Résultat boucle : voir l'entrée suivante (boucle commune avec RT-15).
+Revue §7 : aucune primitive ; entrées déjà bornées ; arithmétique saturante ; aucun log ; pas de
+nouvelle connexion ; nouvelle métadonnée documentée.
+
+## RT-15 — Corrélation des dépôts (décisions du propriétaire)
+Statut : terminée.
+Plan : rythme par file du facteur (fait avec le facteur), avertissement du mode Rapide, conseil de relais
+distincts par sens, simulation avec le facteur réel, coûts recalculés dans la documentation.
+Fichiers : `redteam/tests/metadata_correlation.rs`, `redteam/Cargo.toml`, `Cargo.toml` (profil de dév.),
+`android/.../ui/Screens.kt`, `AppTest.kt`, docs (PROTOCOL §5.1 et §13, THREAT_MODEL, REDTEAM, AUDIT,
+DECISIONS).
+Risques sécurité : surestimer la protection (→ simulation avec le vrai facteur, limites écrites :
+Rapide, groupes, relèves non simulées).
+Tests : `rt15_the_courier_rhythm_defeats_deposit_timing_correlation` ; textes vérifiés dans `AppTest`.
+Résultat boucle (RT-06 et RT-15) : voir le commit ; revue §7 : rien de nouveau côté secrets, réseau ou
+code dynamique ; nouvelle métadonnée : aucune (le rythme en retire).
+

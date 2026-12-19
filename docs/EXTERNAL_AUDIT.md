@@ -50,7 +50,7 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 
 ## 3. Questions ouvertes pour l'audit
 
-1. **Corrélation sur un relais commun** (PROTOCOL §12 q. 5) : avec le bruit désactivé (par défaut), un
+1. **Corrélation sur un relais commun** (PROTOCOL §13 q. 5) : avec le bruit désactivé (par défaut), un
    relais qui voit un dépôt puis une relève peut les relier par leurs instants. Les niveaux de bruit
    proposés suffisent-ils ? Faut-il l'activer par défaut ?
 2. **Réveils** : la combinaison délai aléatoire / regroupement / réveils factices est-elle suffisante
@@ -66,11 +66,11 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 6. **Suite MLS hybride** issue d'un brouillon IETF : risque d'incompatibilité ou de faiblesse avant
    stabilisation ; faut-il une suite classique de repli ?
 7. **Anti-spam** : preuve de travail fixe ; difficulté adaptative ou jetons anonymes (Privacy Pass)
-   nécessaires (PROTOCOL §9, §12 q. 6) ? Déni de service par calcul sur le client.
+   nécessaires (PROTOCOL §9, §13 q. 6) ? Déni de service par calcul sur le client.
 8. **Poignée de main interrompue** : pas de reprise ; impact sur la sécurité (états partiels, pré-clés
    consommées) et sur l'utilisabilité.
 9. **Paramètres** : taille des blocs, TTL des relais, délais d'expiration, paramètres Argon2id par défaut
-   sur des téléphones d'entrée de gamme (PROTOCOL §12 q. 4).
+   sur des téléphones d'entrée de gamme (PROTOCOL §13 q. 4).
 10. **Groupes** : pas de mise à jour périodique des feuilles, administrateur unique non transférable,
     lien entre boîtes d'un même groupe par simultanéité des dépôts, aucun réveil pour les messages de
     groupe.

@@ -3990,6 +3990,7 @@ name = "pm-redteam"
 version = "0.0.1"
 dependencies = [
  "pm-core",
+ "pm-courier",
  "pm-ffi",
  "pm-proto",
  "pm-relay",

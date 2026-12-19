@@ -79,6 +79,9 @@ struct Queue {
     send_id: SendId,
     unsigned_used: bool,
     blobs: VecDeque<StoredBlob>,
+    /// Dépôts acceptés pendant l'heure `sends_hour` (quota horaire, RT-06).
+    sends_in_hour: usize,
+    sends_hour: u64,
     /// Dernière activité du **destinataire** (heure arrondie).
     last_activity_hour: u64,
     /// Inactivité maximale : la plus courte de la classe demandée et de la limite du relais.
@@ -96,6 +99,18 @@ pub struct RelayState {
     /// le temps de réponse ne révèle pas l'existence d'une file.
     dummy_pub: [u8; PUB_LEN],
 }
+
+/// Dépôts acceptés au plus par file et par heure (red team RT-06, décision du propriétaire). Laisse
+/// passer une pièce jointe de 256 blocs en une heure.
+pub const MAX_SENDS_PER_QUEUE_HOUR: usize = 256;
+/// Au-dessus de [`FAIR_SHARE_FILL_PCT`] % de remplissage, une file qui contient déjà ce nombre de blobs
+/// reçoit « quota » (partage équitable, RT-06) : rien n'est supprimé, l'expéditeur réessaie plus tard.
+pub const FAIR_SHARE_BLOBS: usize = 16;
+/// Remplissage (en %) au-delà duquel le partage équitable s'applique et la difficulté atteint son
+/// plafond (base + 2 bits).
+pub const FAIR_SHARE_FILL_PCT: usize = 80;
+/// Remplissage (en %) au-delà duquel la difficulté passe à base + 1 bit.
+pub const POW_STEP_FILL_PCT: usize = 50;
 
 const REFUSED: Response = Response::Err(ErrorCode::Refused);
 const QUOTA: Response = Response::Err(ErrorCode::Quota);
@@ -126,9 +141,30 @@ impl RelayState {
         self.total_blobs
     }
 
-    /// Difficulté de preuve de travail annoncée aux clients.
+    /// Difficulté de preuve de travail exigée maintenant, annoncée aux clients (red team RT-06) : la
+    /// difficulté configurée sous 50 % de remplissage, +1 bit de 50 à 80 %, +2 bits au-delà (plafond,
+    /// sans dépasser [`pm_proto::pow::MAX_POW_BITS`]). Une difficulté configurée à 0 reste à 0.
     pub fn pow_bits(&self) -> u8 {
-        self.limits.pow_bits
+        let base = self.limits.pow_bits;
+        if base == 0 {
+            return 0;
+        }
+        let fill = self.fill_pct();
+        let extra = if fill >= FAIR_SHARE_FILL_PCT {
+            2
+        } else if fill >= POW_STEP_FILL_PCT {
+            1
+        } else {
+            0
+        };
+        base.saturating_add(extra).min(pm_proto::pow::MAX_POW_BITS)
+    }
+
+    /// Remplissage du relais en pourcentage : le plus élevé des blobs et des files.
+    fn fill_pct(&self) -> usize {
+        let pct = |n: usize, max: usize| n.saturating_mul(100).checked_div(max).unwrap_or(100);
+        pct(self.total_blobs, self.limits.max_total_blobs)
+            .max(pct(self.queues.len(), self.limits.max_queues))
     }
 
     /// Tire un nonce de session.
@@ -140,8 +176,15 @@ impl RelayState {
     pub fn handle(&mut self, cmd: &SignedCommand, nonce: &SessionNonce, hour: u64) -> Response {
         // Preuve de travail vérifiée en premier, avant toute recherche de file : son absence donne la
         // même réponse qu'une file inexistante (aucun oracle d'existence).
-        if cmd.needs_pow() && !cmd.check_pow(nonce, self.limits.pow_bits) {
-            return REFUSED;
+        if cmd.needs_pow() && !cmd.check_pow(nonce, self.pow_bits()) {
+            // Preuve valable pour la difficulté de base mais plus pour l'actuelle (le relais s'est
+            // rempli depuis l'annonce) : « quota », à réessayer sur une nouvelle connexion. Ne révèle
+            // que le remplissage, déjà annoncé à chaque connexion.
+            return if cmd.check_pow(nonce, self.limits.pow_bits) {
+                QUOTA
+            } else {
+                REFUSED
+            };
         }
         match cmd.command() {
             Command::New {
@@ -163,6 +206,8 @@ impl RelayState {
                         send_id,
                         unsigned_used: false,
                         blobs: VecDeque::new(),
+                        sends_in_hour: 0,
+                        sends_hour: hour,
                         last_activity_hour: hour,
                         max_idle_hours: match (lifetime.hours(), self.limits.queue_inactivity_hours)
                         {
@@ -261,6 +306,7 @@ impl RelayState {
     ) -> Response {
         let recv_id = self.by_send.get(&send_id).copied();
         let dummy_pub = self.dummy_pub;
+        let near_full = self.fill_pct() >= FAIR_SHARE_FILL_PCT;
         let Some(q) = recv_id.and_then(|r| self.queues.get_mut(&r)) else {
             let _ = cmd.verify(&dummy_pub, nonce);
             return REFUSED;
@@ -278,11 +324,20 @@ impl RelayState {
         if !allowed {
             return REFUSED;
         }
+        if q.sends_hour != hour {
+            q.sends_hour = hour;
+            q.sends_in_hour = 0;
+        }
+        // Quotas (RT-06) : par file, global, par heure, et partage équitable près du plein. Aucun ne
+        // supprime de blob : l'expéditeur réessaie plus tard.
         if q.blobs.len() >= self.limits.max_blobs_per_queue
             || self.total_blobs >= self.limits.max_total_blobs
+            || q.sends_in_hour >= MAX_SENDS_PER_QUEUE_HOUR
+            || (near_full && q.blobs.len() >= FAIR_SHARE_BLOBS)
         {
             return QUOTA;
         }
+        q.sends_in_hour = q.sends_in_hour.saturating_add(1);
         if q.sender_pub.is_none() {
             q.unsigned_used = true;
         }

@@ -1262,3 +1262,72 @@ la règle ; tout autre fichier Rust reste couvert.
 | `pm-courier` → `zeroize` | 1.9 (verrou) | MIT OR Apache-2.0 | Effacement des graines et de l'état enregistré | — |
 | `pm-e2e` → `pm-courier`, `pm-relay`, `tokio` (dépendances normales) | espace de travail / 1.48 | AGPL-3.0-only / MIT | Binaires de test `pm-courier-child` et `pm-test-relay` (processus séparés) | relais dans le processus de test (rendrait le test « aucune socket » impossible) |
 | `pm-e2e` (dév.) → `libsignal-protocol`, `rand` | tag v0.109.3 / 0.9 | AGPL-3.0-only / MIT OR Apache-2.0 | Le test mémoire doit connaître la clé privée d'identité cherchée | exposer la clé depuis le cœur (interdit, A1) |
+
+## 2026-12-19 — RT-06 : difficulté adaptative, quota horaire, partage équitable (décision du propriétaire)
+
+**Décision du propriétaire** : variante validée, « difficulté adaptative 20/21/22 bits, 256 dépôts par
+file et par heure, partage équitable au-dessus de 80 %, aucune suppression ».
+
+**Mise en œuvre** (`relay/src/state.rs`) :
+- `RelayState::pow_bits()` devient la difficulté du moment : `pow_bits` configuré sous 50 % de
+  remplissage, +1 bit de 50 à 80 %, +2 bits au-delà, plafonné à `MAX_POW_BITS` ; 0 reste 0. Le
+  remplissage est le plus élevé de « blobs / `max_total_blobs` » et « files / `max_queues` » (sinon un
+  attaquant remplirait les files vides au tarif de base). `HELLO` l'annonce à chaque connexion.
+- Preuve valable pour la base mais plus pour la difficulté actuelle (relais rempli pendant la
+  connexion) : `quota`, pas `refusé`, pour que le client réessaie sur une nouvelle connexion au lieu de
+  croire la commande invalide. Ne révèle que le palier, déjà annoncé dans `HELLO`. Preuve absente :
+  toujours `refusé` (aucun oracle d'existence).
+- 256 dépôts acceptés par file et par heure arrondie (`MAX_SENDS_PER_QUEUE_HOUR`).
+- Au-dessus de 80 %, une file qui contient déjà 16 blobs reçoit `quota` (`FAIR_SHARE_BLOBS`).
+- Aucun blob n'est jamais évincé. Constantes fixes, non configurables : ce sont les valeurs validées ;
+  l'opérateur garde la difficulté de base et les quotas existants.
+
+**Test inversé (règle 6)** : `redteam/tests/relay_attacks.rs::rt06_open_finding_one_attacker_fills_the_global_blob_quota`
+affirmait que l'attaque réussissait à faible coût (constat ouvert, voir l'entrée « Campagne red team »).
+Il est remplacé par `rt06_filling_the_relay_now_costs_an_order_of_magnitude_more_work` (même attaque,
+coût mesuré : ×14, au moins 12 preuves au plafond) et
+`rt06_near_full_a_legitimate_queue_still_receives_while_a_hog_is_held`. L'ancienne version de ce test
+échoue sur le nouveau code (preuves au plafond exigées), la nouvelle échouait sur l'ancien (coût ×1).
+
+**Plafond sur téléphone** : 22 bits, à confirmer par l'écran « Mesures (debug) » (temps moyen et
+maximal à 20, 21 et 22 bits). Si le maximum au plafond dépasse ce que le propriétaire juge acceptable,
+le plafond se règle par `pow_bits` de base chez l'opérateur, pas dans le code client.
+
+**Alternatives écartées** : éviction des files les plus pleines (perte silencieuse de messages
+légitimes, refusée par le propriétaire) ; preuve de travail sur chaque `SEND` près du plein (coût sur
+chaque message légitime, batterie) ; jetons anonymes (Privacy Pass) : seule vraie parade contre un
+attaquant équipé d'une carte graphique, travail futur (EXTERNAL_AUDIT).
+
+Aucune dépendance ajoutée.
+
+## 2026-12-19 — RT-15 : rythme par file du facteur, modes Discret, Équilibré, Rapide (décision du propriétaire)
+
+**Décisions du propriétaire** : rythme continu en arrière-plan (facteur, entrée « Facteur »), Discret
+5 min par défaut, Équilibré 1 min, Rapide (envoi immédiat) avec avertissement ; explication au premier
+lancement avec le coût en clair ; batterie marquée « estimée » jusqu'aux mesures ; groupes envoyés
+immédiatement dans un premier temps, signalés moins discrets.
+
+**Vérification** : `redteam/tests/metadata_correlation.rs::rt15_the_courier_rhythm_defeats_deposit_timing_correlation`
+pilote le vrai `pm_courier::Courier` (pas un modèle) et refait l'attaque : Discret 7 jours 0,01, Équilibré
+1 jour 0,01 (hasard 0,01), Rapide 1,00. Les tests `rt15_open_finding_*` (bruit actuel insuffisant) et
+`rt15_countermeasure_*` sont conservés : ils décrivent toujours, respectivement, le bruit de trafic du
+cœur (encore utilisé en complément) et le principe retenu.
+
+**Profil de développement** : `rand_chacha`, `ppv-lite86`, `rand`, `rand_core` et `pm-courier` sont
+compilés optimisés **dans le profil de développement seulement** (tests) : la simulation tire 16 Kio
+aléatoires par dépôt factice (≈ 400 000 dépôts) et durait 8 min non optimisée, 1 min 30 ainsi. Le
+profil de release (builds reproductibles) n'est pas modifié ; les vérifications de débordement restent
+actives (réglage distinct).
+
+**Textes de l'application** : Rapide porte un avertissement explicite (« Attention, moins discret… le
+relais peut relier vos deux files ») et l'écran du rythme conseille des relais d'opérateurs différents
+dans chaque sens (testés dans `AppTest`).
+
+**Coût recalculé** (corrige la proposition initiale, qui omettait les relèves et les réponses du
+relais) : par conversation et par jour, Discret ≈ 28 Mio, Équilibré ≈ 135 Mio, Rapide ≈ 90 Mio. Pistes
+pour le réduire, non retenues sans décision : relève à l'intervalle T au lieu de T/2 (latence de relève
+doublée), acquittement fusionné dans la relève suivante (changement de protocole).
+
+Aucune dépendance ajoutée (`pm-courier` est une crate de l'espace de travail, ajoutée aux dépendances de
+test de `pm-redteam`).
+

@@ -309,8 +309,12 @@ applicatifs ont tous la même taille avant chiffrement (§6), donc tous les blob
   relève. Le bruit s'**ajoute** aux vrais dépôts : il dilue la corrélation entre deux files d'une même
   conversation sans la supprimer. Mesure (red team RT-15) : un relais qui héberge les deux files d'une
   conversation et observe une semaine la retrouve dans 100 % des cas, quel que soit le niveau ; en un
-  jour, avec un seul contact et le niveau `High`, il échoue. Contre-mesure étudiée (dépôts uniquement
-  aux instants du bruit) : décision en attente.
+  jour, avec un seul contact et le niveau `High`, il échoue. **Remplacé pour les conversations à deux par
+  le rythme du facteur (§12, red team RT-15 corrigé)** : chaque file dépose à ses propres instants
+  aléatoires, un vrai message prenant la place d'un factice ; simulation avec le facteur réel
+  (`metadata_correlation::rt15_the_courier_rhythm_defeats_deposit_timing_correlation`) : Discret, 7 jours : 0,01 (hasard : 0,01), latence médiane 3 min 45 ; Équilibré, 1 jour : 0,01,
+  latence médiane 43 s ; Rapide, 7 jours : 1,00 (reliées). Le réglage « bruit de trafic » ne
+  sert plus qu'en complément (groupes, mode Rapide).
 
 ## 6. Message applicatif (implémenté, tâches 5 et 15)
 
@@ -442,10 +446,21 @@ valide ⇔ SHA-256(défi ‖ solution u64 big-endian) commence par `pow_bits` bi
   processeur de bureau, quelques centaines de ms sur téléphone ; vérification ≈ 1 µs), plafond 28.
 - Le relais vérifie la preuve **avant** toute recherche de file ; un échec donne la réponse « refusé »
   commune (aucun oracle d'existence).
+- **Difficulté adaptative (red team RT-06)** : la difficulté exigée suit le remplissage du relais (le plus
+  élevé de « blobs / `max_total_blobs` » et « files / `max_queues` ») : `pow_bits` configuré sous 50 %,
+  +1 bit de 50 à 80 %, +2 bits au-delà (plafond ; défaut 20/21/22). `HELLO` annonce la difficulté du
+  moment ; si le relais se remplit pendant la connexion, une preuve valable pour la difficulté de base
+  mais insuffisante pour l'actuelle reçoit `ERR quota` (réessayer sur une nouvelle connexion), une preuve
+  absente ou invalide `ERR refusé`. Une difficulté configurée à 0 reste à 0.
+- **Quotas de dépôt (RT-06)**, tous sans suppression (l'expéditeur réessaie ; un blob déposé n'est
+  jamais évincé) : au plus 256 dépôts acceptés par file et par heure (arrondie) ; au-dessus de 80 % de
+  remplissage, **partage équitable** : une file qui contient déjà 16 blobs ou plus reçoit `ERR quota`.
+  Remplir un relais impose donc des centaines de petites files au plafond de difficulté (coût ×14 par
+  rapport aux quotas seuls, test `relay_attacks::rt06_*`).
 - **Limite** : une preuve de travail renchérit le spam sans l'empêcher ; un adversaire disposant de
-  beaucoup de calcul peut épuiser le quota de files d'un relais (déni de service, pas d'atteinte à la
-  confidentialité). Parades : difficulté réglable par l'opérateur, plusieurs relais, jetons anonymes à
-  étudier (question ouverte §12).
+  beaucoup de calcul (carte graphique) peut encore remplir un relais (déni de service temporaire, pas
+  d'atteinte à la confidentialité). Parades : difficulté adaptative et quotas ci-dessus, plusieurs relais,
+  jetons anonymes à étudier (question ouverte §13).
 
 ## 10. Expiration (tâches 16, 17)
 
@@ -591,10 +606,10 @@ vérifie en plus l'UID appelant ; deux autres transactions (hors format IPC) por
    officielle figée sur un tag stable (autorisée par `deny.toml`). API interne susceptible de changer.
 3. **OpenMLS post-quantique** : disponibilité d'une ciphersuite hybride (X-Wing) stable.
 4. **Valeurs** : `BLOCK_SIZE`, taille du message applicatif, TTL, délais d'expiration par défaut.
-5. **Corrélation dépôt/retrait** sur un même relais : bruit de trafic implémenté (§5.1), mais
-   insuffisant face à un relais patient (red team RT-15, chiffré : une semaine d'observation suffit à
-   relier chaque conversation). Contre-mesure par substitution (dépôts aux seuls instants du bruit) en
-   attente de décision ; d'ici là, des relais d'opérateurs différents pour chaque sens sont la seule
-   protection efficace.
+5. **Corrélation dépôt/retrait** sur un même relais : réglée pour les conversations à deux en Discret
+   et Équilibré par le rythme du facteur (RT-15 corrigé, §5.1, §12). Restent exposés : le mode Rapide,
+   les groupes (envoi immédiat, à réexaminer avec l'étude d'un mixnet) et la corrélation par les
+   relèves (instants aléatoires eux aussi, non simulés). Des relais d'opérateurs différents pour chaque
+   sens restent conseillés.
 6. **Anti-spam** : difficulté adaptative au remplissage du relais ou jetons anonymes (Privacy Pass) pour
    résister à un adversaire riche en calcul (§9).
