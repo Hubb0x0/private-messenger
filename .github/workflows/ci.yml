@@ -124,6 +124,10 @@ jobs:
             echo "dépendance de services Google embarquée" >&2
             exit 1
           fi
+      # Campagne red team : analyse statique hors ligne de l'APK (manifeste, composants exportés,
+      # durcissement des bibliothèques natives, code dynamique, secrets).
+      - name: Analyse statique de l'APK
+        run: python3 scripts/apk-audit.py android/app/build/outputs/apk/release/app-release-unsigned.apk
 
   # Tâche 23 : builds reproductibles. Le même commit est construit deux fois, depuis deux dossiers
   # différents, et les empreintes du relais, de la bibliothèque Android et de l'APK doivent être égales.
@@ -184,6 +188,10 @@ jobs:
         run: cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
       - run: cargo audit --deny warnings
       - run: cargo deny check
+      # Campagne red team : inventaire du code exécuté à la compilation (build.rs, proc-macros) ;
+      # échoue si un script de construction contient un motif d'accès réseau.
+      - name: Code exécuté à la compilation
+        run: python3 scripts/build-time-code.py
 
   semgrep:
     name: semgrep

@@ -105,3 +105,81 @@ fn only_unauthenticated_commands_need_a_proof() {
     assert!(!SignedCommand::sign(Command::Recv { recv_id: r }, &k, &n).needs_pow());
     assert!(!SignedCommand::sign(Command::Del { recv_id: r }, &k, &n).needs_pow());
 }
+
+// ---- Campagne red team : tests ajoutés pour les mutations survivantes (cargo-mutants, REDTEAM.md).
+
+/// Commande et solution précalculées : SHA-256(défi ‖ solution) commence par 31 bits nuls (recherche
+/// hors ligne, ~2^31 hachages) ; permet de tester la difficulté maximale sans calcul.
+fn hard_cmd() -> Command {
+    Command::Recv {
+        recv_id: pm_proto::RecvId::from_bytes([7; 32]),
+    }
+}
+const HARD_SOLUTION: u64 = 68_356_176;
+
+#[test]
+fn the_maximum_difficulty_is_usable_and_nothing_above() {
+    assert!(pow::check(
+        &nonce(9),
+        &hard_cmd(),
+        HARD_SOLUTION,
+        MAX_POW_BITS
+    ));
+    assert!(pow::check(&nonce(9), &hard_cmd(), HARD_SOLUTION, 20));
+    // Au-delà du plafond : toujours faux, même pour une solution qui aurait assez de bits nuls.
+    assert!(!pow::check(
+        &nonce(9),
+        &hard_cmd(),
+        HARD_SOLUTION,
+        MAX_POW_BITS + 1
+    ));
+    assert!(!pow::check(&nonce(9), &hard_cmd(), HARD_SOLUTION, u8::MAX));
+    assert!(pow::solve(&nonce(9), &hard_cmd(), MAX_POW_BITS + 1).is_none());
+}
+
+#[test]
+fn a_proof_is_admitted_once_per_session() {
+    let k = AuthKey::from_seed(&mut [5; 32]);
+    let n = nonce(1);
+    let new = SignedCommand::sign(new_cmd(), &k, &n);
+    let mut ledger = pow::PowLedger::new();
+    assert!(ledger.admit(&n, &new));
+    assert!(!ledger.admit(&n, &new), "rejeu admis");
+    // Nouvelle session : nouveau registre (et nouveau nonce côté relais).
+    assert!(pow::PowLedger::new().admit(&n, &new));
+    // Les commandes sans preuve sont toujours admises, autant de fois qu'elles arrivent.
+    let recv = SignedCommand::sign(hard_cmd(), &k, &n);
+    for _ in 0..3 {
+        assert!(ledger.admit(&n, &recv));
+    }
+}
+
+#[test]
+fn a_session_admits_a_bounded_number_of_proofs() {
+    let n = nonce(1);
+    let mut ledger = pow::PowLedger::new();
+    let distinct = |i: usize| {
+        let mut pk = [0u8; 32];
+        pk[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+        SignedCommand::unsigned(Command::New {
+            recipient_pub: pk,
+            lifetime: QueueLifetime::Relay,
+        })
+    };
+    for i in 0..pow::MAX_POW_PER_SESSION {
+        assert!(ledger.admit(&n, &distinct(i)), "preuve {i} refusée");
+    }
+    assert!(!ledger.admit(&n, &distinct(pow::MAX_POW_PER_SESSION)));
+}
+
+/// Le client sait résoudre à la difficulté maximale : identifiant choisi hors ligne pour que la première
+/// solution à 28 bits soit petite (1020), donc trouvée instantanément.
+#[test]
+fn the_client_solves_at_the_maximum_difficulty() {
+    let mut id = [7u8; 32];
+    id[..8].copy_from_slice(&72_160u64.to_be_bytes());
+    let cmd = Command::Recv {
+        recv_id: pm_proto::RecvId::from_bytes(id),
+    };
+    assert_eq!(pow::solve(&nonce(9), &cmd, MAX_POW_BITS), Some(1020));
+}

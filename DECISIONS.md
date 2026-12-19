@@ -1004,3 +1004,58 @@ Correction : une identité proposée n'est retenue que si le message vise des pr
 vrai changement) reste couverte par `core/tests/verify.rs`
 (`identity_change_via_incoming_message_is_refused`, `sending_is_blocked_until_identity_change_is_accepted`,
 bundle encore valide) et par `redteam/tests/session_attacks.rs::rt09_a_genuine_identity_change_*`.
+
+**Outils de la campagne (non livrés, hors `Cargo.toml`).** `cargo-mutants` 27.1.0 (MIT) et
+`cargo-geiger` 0.14.0 (Apache-2.0/MIT) sont des outils installés sur le poste d'audit, pas des
+dépendances du projet : ils ne figurent dans aucun `Cargo.lock`. Résultats dans docs/REDTEAM.md.
+Alternatives : `cargo-llvm-cov` (couverture : dit ce qui est exécuté, pas ce qui est vérifié, d'où les
+mutants) ; `cargo-unsafe-count` (moins complet que geiger).
+
+**Dépendance de développement `proptest` 1.12.0** (MIT OR Apache-2.0), crate `pm-redteam` uniquement,
+sans les options par défaut (`fork`, `timeout`, `bit-set`…) : seule `std`. Nouvelles crates dans
+l'arbre de test : `rand_xorshift`, `unarray`, `core_detect` (MIT/Apache). Raison : tests de propriétés
+demandés par la campagne (crypto des files, expiration, ratchet, invitations), avec réduction
+automatique des contre-exemples. Alternatives : `quickcheck` (réduction moins fine, entrées moins
+contrôlables), boucles maison sur `rand` (pas de réduction). `rand` 0.9.4 (déjà dans l'arbre via
+`pm-core`) est ajouté en dépendance de développement de `pm-redteam` pour la graine fixe de la
+simulation de métadonnées (RT-15). `cargo deny` et `cargo audit` passent.
+
+**Fuzzing structuré : option `arbitrary-derive` de `libfuzzer-sys` 0.4.13** dans `core/fuzz` et
+`relay/fuzz` (hors workspace), qui ajoute `derive_arbitrary` 1.5.0 (MIT OR Apache-2.0, même auteur
+qu'`arbitrary`, déjà présent). Raison : cibles `app_message_structured` et `relay_sessions` qui
+génèrent des valeurs et des suites d'opérations typées au lieu d'octets bruts (atteignent les états
+profonds du relais : quotas, propriété des files, rejeu). AddressSanitizer : activé par défaut par
+`cargo fuzz` (`-Zsanitizer=address`). Alternative : implémenter `Arbitrary` à la main (plus de code,
+même résultat).
+
+**Scripts d'analyse ajoutés à la CI.** `scripts/build-time-code.py` inventorie les `build.rs` et
+macros procédurales du graphe livré (cibles Linux et Android) et échoue si l'un d'eux contient du code
+réseau ; `scripts/apk-audit.py` est l'analyse statique hors ligne de l'APK (manifeste, permissions,
+composants exportés, durcissement des bibliothèques natives, appels de chargement de code dynamique et
+de WebView dans le DEX). Alternative écartée pour l'APK : MobSF (service web + base de données,
+nombreuses dépendances, envoie des requêtes réseau pour certaines analyses) ; nos vérifications sont
+celles de MobSF qui s'appliquent à notre manifeste, et elles bloquent la CI.
+
+**Tests ajoutés pour les mutations survivantes (pas de test modifié).** `proto/tests/{pow,blocks}.rs`,
+`relay/tests/state.rs`, `wake/tests/state.rs` : difficulté maximale, registre des preuves, octets en
+trop, tailles du format, bornes des limites, expiration après un toucher. Le test
+`wake/tests/state.rs::registrations_expire_unless_touched_by_their_owner` est **prolongé** (on vérifie
+en plus que l'inscription touchée expire 48 h après le toucher) ; aucune assertion existante n'est
+changée.
+
+**Plafond des pushs simultanés `MAX_CONCURRENT_PUSHES` = 256 (`pm-wake`)** — RT-16. Valeur fixe plutôt
+que réglable : 256 connexions HTTPS de 15 s au plus suffisent largement au débit attendu (12 pushs par
+heure et par inscription, regroupés) ; une file d'attente plutôt qu'un refus, pour ne perdre aucun
+réveil légitime. Le test client envoie ses demandes par paquets de 32 (voir le commentaire du test).
+
+**Test corrigé (règle 6) : `redteam/tests/properties.rs::expiry_is_relative_monotonic_and_survives_encoding`.**
+La propriété tirait la durée dans 1 s à 4 semaines, alors que le format refuse volontairement 1 à 299 s
+(`MIN_EXPIRY_SECS` = 5 min, PROTOCOL §6) : environ un passage sur seize échouait (contre-exemple
+minimal `secs = 1`). C'était le générateur qui était faux, pas le code : il tire désormais 0 ou
+5 min à 4 semaines, et la plage 1 à 299 s s'ajoute aux durées que `out_of_range_expiry_is_refused` doit
+voir refusées (la vérification est donc élargie, pas affaiblie).
+
+**Constat RT-15 (corrélation des dépôts) laissé ouvert** : le bruit de trafic actuel ne protège pas
+contre un relais qui observe une semaine (simulation chiffrée dans REDTEAM.md). La contre-mesure
+(dépôts uniquement aux instants du bruit, latence en contrepartie) est un choix de produit présenté au
+propriétaire (règle 10).

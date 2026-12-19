@@ -30,6 +30,9 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
 | RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **ouvert** (changement de protocole) | analyse du code (voir section) |
 | RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement) ; rétablissement automatique ouvert | `restart_attacks::rt13_*` |
+| RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
+| RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **ouvert : décision demandée** | `metadata_correlation::rt15_*` |
+| RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -199,3 +202,164 @@ liaison et affiché par l'application (« échangez une nouvelle invitation ») 
 **Reste ouvert.** Rétablissement automatique (nouvelle file annoncée au contact par sa propre file
 encore valide sur un autre relais) : changement de protocole, à décider. Les boîtes de groupe ne sont pas
 couvertes par le signalement.
+
+### RT-14 — Retour en arrière du coffre (basse, ouvert)
+
+**Scénario.** Un attaquant qui a copié le fichier du coffre (sauvegarde de l'appareil, accès physique
+déverrouillé) le remet plus tard à la place du fichier courant. Le coffre chiffré et authentifié par
+SQLCipher s'ouvre : c'est un état légitime, simplement ancien.
+**Résultat.** Un contact supprimé réapparaît, avec son historique (test `rt14_open_finding_*`, qui
+affirme que l'attaque réussit aujourd'hui). Modifier ou tronquer le fichier, en revanche, ne donne
+jamais un état différent : erreur, ou état identique quand l'octet touché est dans une page libre
+(test `tampered_or_truncated_vault_never_yields_a_different_state`, toutes les pages, troncatures).
+**Pourquoi c'est bas et ouvert.** Il faut déjà le fichier **et** la phrase de passe **et** le secret du
+keystore matériel de l'appareil (clé du coffre = Argon2id + secret du keystore) ; le ratchet libsignal
+d'une ancienne copie est désynchronisé (les messages chiffrés avec d'anciennes clés sont refusés par les
+contacts, pas de réutilisation de clé côté pair) ; la copie automatique est désactivée
+(`allowBackup=false`). Une protection réelle exige un compteur monotone matériel (pas d'API Android
+portable sans Play Services) : noté pour l'audit externe.
+
+### RT-15 — Corrélation des dépôts par l'heure (haute, ouvert)
+
+**Scénario.** Alice et Bob utilisent le même relais (cas courant : relais par défaut). Le relais ne voit
+ni qui dépose (Tor, une connexion et un circuit par file) ni le contenu, mais il voit l'instant de chaque
+`SEND` sur chaque file. Les réponses suivant les messages, la file « Bob → Alice » reçoit des dépôts peu
+après ceux de la file « Alice → Bob ». Simulation (`redteam/tests/metadata_correlation.rs`, graine fixe,
+50 conversations, rafales de 2 à 10 messages toutes les 3 h en moyenne, bruit exactement tel que le cœur
+le tire) ; pour chaque file, le relais désigne la file qui dépose le plus souvent dans les 3 minutes qui
+suivent (au-delà du hasard). Part des conversations correctement reliées (hasard : 0,01) :
+
+| Observation | sans bruit | `Low` (30 min) | `Normal` (5 min) | `High` (1 min) |
+|---|---|---|---|---|
+| 1 jour, 1 contact par personne | 0,99 | 0,88 | 0,13 | 0,01 |
+| 1 jour, 10 contacts | 0,99 | 0,99 | 0,94 | 0,38 |
+| 7 jours, 10 contacts | 1,00 | 1,00 | 1,00 | 1,00 |
+
+**Résultat.** Le bruit actuel (ajouté **en plus** des vrais messages) ne fait que diluer le signal ; il
+se répartit entre les contacts, et le signal s'accumule avec le temps. PROTOCOL.md §5.1 disait qu'il
+« masque les instants » : faux face à un relais patient. C'est un contournement d'une protection
+annoncée, d'où « haute ». L'attaque ne s'applique pas si les deux files sont sur des relais d'opérateurs
+différents (qui ne coopèrent pas).
+**Contre-mesure candidate, chiffrée** (`rt15_countermeasure_*`, non implémentée) : ne déposer qu'aux
+instants du processus de bruit, un vrai message attendant le prochain créneau et remplaçant le message
+factice. Les instants vus par le relais ne dépendent alors plus de l'activité : 0,01 à 0,02 même après
+7 jours. Coût : latence moyenne d'un intervalle **par contact** (le créneau est tiré parmi les
+contacts : 5 min × nombre de contacts en `Normal`), dépôts permanents (batterie, données). Autres
+options : délai aléatoire avant dépôt (affaiblit sans éliminer), conseiller des relais distincts par
+sens. Choix de produit présenté au propriétaire (règle 10) ; PROTOCOL.md et THREAT_MODEL.md corrigés pour
+ne plus surestimer le bruit.
+
+### RT-16 — Pushs simultanés non bornés (moyenne, corrigé)
+
+**Scénario (relecteur indépendant).** Chaque push dû partait dans sa propre tâche. Un attaquant inscrit
+des milliers d'adresses (une preuve de 20 bits chacune, jusqu'à 100 000 inscriptions) puis les réveille
+dans la même seconde : le relais ouvre autant de connexions HTTPS sortantes simultanées (mémoire, rafale
+vers les services de push, donc relais utilisé comme amplificateur).
+**Résultat avant correction.** 296 inscriptions réveillées ensemble : 296 pushs en cours en même temps.
+**Correction.** `MAX_CONCURRENT_PUSHES` = 256 : l'ordonnanceur attend une place libre avant de lancer
+un push ; les suivants partent dès qu'un envoi se termine (délai d'envoi borné à 15 s). Le test vérifie
+le plafond **et** que tous les pushs finissent par partir.
+
+## Scénarios essayés sans faille trouvée
+
+| Scénario | Ce qui a été tenté | Résultat | Test |
+|---|---|---|---|
+| Blocs malformés, tronqués, géants, version inconnue | fuzzing des décodeurs (octets bruts et structuré), blocs de 0 à 64 Kio, version ≠ 1, longueur annoncée +1 | rejetés sans réponse, pas de plantage ; octet en trop dans le corps refusé | cibles `blocks`, `relay_state`, `relay_sessions` ; `blocks::trailing_bytes_in_a_body_are_refused` |
+| Contournement de la preuve de travail | solution fausse, difficulté au-delà du plafond, rejeu (→ RT-01) | refusé | `pow.rs`, `relay_attacks::rt01_*` |
+| Deviner / énumérer des identifiants de file | identifiants aléatoires de 32 octets ; réponses identiques file inconnue / mauvaise clé / mauvaise session | aucune différence de contenu ; différence de temps → RT-02 corrigée | `state::wrong_key_wrong_session_and_unknown_queue_are_indistinguishable`, `relay_attacks::timing::*` |
+| Lire ou effacer la file d'un autre | `RECV`/`ACK`/`DEL`/`KEY` signés par une autre clé, rejeu d'une signature d'une autre session | refusé | `state.rs`, fuzz `relay_sessions` (invariant « une file n'obéit qu'à son propriétaire ») |
+| Épuisement mémoire / CPU / connexions | blocs bornés à 16 Kio, quotas par file, 1 024 preuves par connexion, délai d'inactivité | borné ; quotas globaux → RT-06 ; connexions : risque résiduel, atténué par les défenses DoS des services onion (PoW Tor) | `relay_attacks::*` |
+| Rejeu, double usage en parallèle, expiration d'invitation | même invitation acceptée deux fois (séquentiel et concurrent sur le réseau), invitation échue | une seule session ; échue refusée sans aucune requête | `core/tests/contacts.rs::invitation_is_single_use`, e2e `invitation_cannot_be_used_twice_over_the_network`, propriété `expired_invitation_is_refused_without_any_request` |
+| Invitation modifiée | chaque octet de l'empreinte, de l'identité et des clés signées modifié, troncatures | refusée (décodage ou ouverture de session) ; les champs non signés (identifiants, pré-clé à usage unique) peuvent être changés sans détection, comme dans Signal : au pire la session échoue, jamais une autre identité | propriété `tampered_or_truncated_invitations_are_refused` |
+| Rétrogradation | version de bloc / de message / de suite MLS différente | refusée (version stricte, liste fermée) | `proto/tests/blocks.rs`, `core/tests/message.rs`, cibles `app_message`, `app_message_structured` |
+| Confusion de clés ou de contextes | blob d'une file déchiffré avec la clé d'une autre file ; message d'une conversation rejoué dans une autre | refusé (AEAD lié à la file) | propriété `queue_blob_is_bound_to_its_queue_and_key`, `hostile_relay.rs` |
+| Désordre, doublons, saut de compteur géant | ordre aléatoire avec doublons ; saut au-delà de la limite libsignal | chaque message délivré exactement une fois ; avance de 25 001 refusée (24 000 acceptée), session intacte | propriété `ratchet_delivers_each_message_exactly_once_whatever_the_order`, `core/tests/session.rs::replay_is_rejected`, `session_attacks::a_giant_counter_jump_is_refused_and_the_session_survives` |
+| MLS : commit forgé, membre retiré, ancienne époque | le relais resert à Bob, après un retrait, tout ce qu'il a déjà relevé (Welcome, commits, messages) et des copies falsifiées ; membre retiré qui lit ; non-administrateur qui modifie le groupe | aucun événement, époque et membres inchangés, la conversation continue ; le membre retiré ne lit plus ; dépôts parasites possibles → RT-12 | `core/tests/groups.rs` (`removal_rotates_the_keys_and_shuts_the_member_out`, `only_the_administrator_changes_the_membership`), `group_attacks::replayed_blobs_from_older_epochs_change_nothing` |
+| Éphémères : réapparition, horloge | redémarrage, horloge de l'expéditeur décalée | durées relatives à la réception locale, purge au démarrage ; décalage sans effet | `core/tests/ephemeral.rs`, `vault_attacks::rt03_*`, propriété `expiry_is_relative_monotonic_and_survives_encoding` |
+| Coffre modifié ou tronqué | chaque page modifiée, troncatures | erreur ou état identique, jamais un autre état | `vault_attacks::tampered_or_truncated_vault_never_yields_a_different_state` |
+| Force brute de la phrase de passe | paramètres réels Argon2id (64 Mio, t = 3, p = 1) mesurés sur ce poste | 113 ms par essai et par cœur (19 Mio/t = 2 OWASP : 18 ms ; 256 Mio : 532 ms) ; ≥ recommandations OWASP, deuxième profil de la RFC 9106 (64 Mio, t = 3) ; un GPU fait de l'ordre de quelques milliers d'essais par seconde. Hors appareil, l'attaquant doit **aussi** extraire le secret du keystore matériel. Phrase de 12 caractères minimum, sans politique de robustesse : une phrase faible reste le point faible si le keystore tombe | `vault_attacks::argon2id_defaults_meet_the_recommendations` |
+| Secrets en mémoire, swap, fichiers temporaires | types secrets `Zeroize` sans `Debug`/`Serialize` ; SQLCipher `cipher_memory_security`, `secure_delete`, pas de fichier temporaire hors du coffre | conforme ; swap et rapports de plantage du système (tombstones) : hors de notre contrôle, GrapheneOS recommandé | `core/tests/secrets.rs`, `proto/tests/secrets.rs` |
+| Android : composants exportés, intents forgés, liens | récepteur UnifiedPush (jeton aléatoire de 122 bits comparé en temps constant), activité de lancement qui ne lit pas l'intent, aucun lien `pm://`, `ProfileInstallReceiver` protégé par `DUMP` | rien à déclencher ; seule action possible : une relève normale | `AppTest.a_unified_push_wake_triggers_only_a_normal_poll_*`, `apk-audit.py` |
+| Android : logcat, notifications, aperçu des apps récentes | aucun `Log` dans le code ; notifications sans contenu ; `FLAG_SECURE` | conforme | semgrep `android.yml`, `AppTest` |
+| Chaîne logicielle | voir « Outils » : code exécuté à la compilation | aucun accès réseau ; compilation de C (SQLCipher, OpenSSL, ring, zstd, lzma) et `protoc` système | `scripts/build-time-code.py` (CI) |
+
+## Outils
+
+**cargo-mutants** (relais, preuve de travail, format filaire, relais de réveil : 254 mutants).
+Première passe : 187 détectés, 29 survivants, 25 non compilables, 13 délais dépassés (boucles de tirage
+d'identifiants rendues infinies : détection par délai). Chaque survivant du code de sécurité a reçu un
+test (`proto/tests/pow.rs`, `blocks.rs`, `relay/tests/state.rs`, `wake/tests/state.rs`) : difficulté
+maximale acceptée et rien au-delà (solution précalculée à 31 bits nuls, aucun calcul au test), registre
+des preuves (rejeu, plafond par session), octets en trop dans un corps, tailles du format figées, bornes
+des limites, expiration après un toucher, affichages masqués. Survivants **équivalents** (aucun test ne
+peut les distinguer) : `MAX_BODY_LEN` `-`→`+` et `len > MAX_BODY_LEN` → `>=`/`==` (un corps
+ne peut pas atteindre cette taille dans un bloc de 16 Kio), `fresh_ids` `&&`→`||` (collision aléatoire
+de 256 bits). Deuxième passe (`--iterate`, 42 mutants
+restants) : 27 détectés, 11 délais dépassés (le test de résolution à la difficulté maximale ne termine
+plus quand la vérification est faussée : détection par délai), **4 survivants, tous équivalents**
+(les trois ci-dessus et `MAX_BODY_LEN`).
+
+**Fuzzing avec AddressSanitizer et fuzzing structuré.** Nouvelles cibles `app_message_structured`
+(valeurs générées par `arbitrary` : encodage de taille fixe, aller-retour exact) et `relay_sessions`
+(suites d'opérations typées sur l'état du relais avec vraies preuves de travail et registre :
+invariants de quotas, de propriété des files et de non-rejeu), à partir des corpus existants, ASan
+actif (option par défaut de `cargo fuzz`). Résultats : `relay_sessions` 109 509 exécutions en 332 s,
+`app_message_structured` 8 124 989 exécutions en 332 s, aucun plantage ni erreur ASan.
+
+**proptest** (`redteam/tests/properties.rs`, 10 propriétés) : crypto des files (aller-retour,
+altération toujours détectée, liaison à la file et à la clé, taille refusée), expiration (relative,
+monotone, encodage, bornes), ratchet (désordre et doublons), invitations (aller-retour, altération,
+troncature, expiration sans requête). Un contre-exemple trouvé : les champs non signés de l'invitation
+(voir tableau ci-dessus), comportement voulu, propriété reformulée.
+
+**cargo-geiger** (graphe de `pm-ffi`, `pm-relay`, `pm-wake`) : 523 crates, 200 avec du code `unsafe`
+utilisé, 41 338 éléments `unsafe` au total ; nos crates : 0 (`unsafe_code = "forbid"` dans le
+workspace). Plus gros contributeurs : tokio (2 539), memchr (2 138), hashbrown (~1 400 par version),
+bitvec (1 220), poly1305 (~985), time (967), parking_lot_core (936), bytes (881), hashlink (847), rustix
+(820), zerovec (811), aes (783), socket2 (694), rusqlite (670), zerocopy (669), chacha20 (611), ring (448).
+**Zones à risque**, par exposition :
+1. **Code C natif non compté par geiger** : SQLCipher + OpenSSL (fichier du coffre, local) ; ring
+   (C/assembleur, TLS vers le nœud d'entrée Tor) ; zstd et lzma (décompression des documents de
+   l'annuaire Tor, **données venant du réseau**).
+2. Entrées/sorties réseau : tokio, bytes, socket2 (tampons et appels système).
+3. Primitives RustCrypto avec SIMD : poly1305, aes, chacha20, curve25519-dalek.
+4. FFI SQLite : rusqlite.
+5. libsignal et libcrux (ML-KEM) : code cryptographique avec `unsafe` d'optimisation.
+
+**Analyse statique de l'APK** (`scripts/apk-audit.py`, hors ligne, en CI après la construction) :
+non débogable, `allowBackup=false`, pas de trafic en clair, permissions et composants exportés en liste
+fermée, aucun fournisseur exporté ni lien profond ; bibliothèques natives PIE, RELRO complet, pile non
+exécutable, pas de TEXTREL, alignement 16 Kio ; aucun appel à `DexClassLoader`/`InMemoryDexClassLoader`/
+`PathClassLoader` ni à WebView (`loadUrl`, `evaluateJavascript`, `addJavascriptInterface`) dans le DEX ;
+recherche de secrets. APK actuel conforme. Contre-tests : un APK débogable, avec une permission ou un
+récepteur exporté en plus, un lien profond, ou une bibliothèque sans RELRO ou alignée à 4 Kio est
+refusé. Seule occurrence WebView relevée : `LinkifyCompat` appelle la méthode statique
+`WebView.findAddress` (aucune WebView créée).
+
+**Code exécuté à la compilation** (`scripts/build-time-code.py`, en CI) : 114 crates avec `build.rs`
+ou macro procédurale dans le graphe livré (Linux et Android). Aucun motif réseau. Commandes externes :
+détection du compilateur (`rustc -V`) pour la plupart ; compilation de C : ring, libsqlite3-sys
+(SQLCipher), openssl-sys, zstd-sys, liblzma-sys ; `prost-build` (libsignal) exécute le `protoc` du
+système (paquet de la distribution en CI). Liste complète produite par le script.
+
+## Comparaison avec le relecteur indépendant
+
+Le relecteur (sous-agent sans nos notes ni notre historique, avec le dépôt au commit e95f85f et
+`THREAT_MODEL.md`) a remonté 11 points.
+
+| Point du relecteur | Notre constat | Commentaire |
+|---|---|---|
+| Rejeu de la preuve de travail | RT-01 | trouvé des deux côtés ; nous avons aussi mesuré l'aggravation (difficulté payée une fois pour des milliers de `NEW`) |
+| Redémarrage du relais | RT-13 | **vu par lui seul** ; AUDIT.md était faux |
+| Groupes : membre retiré, `Quota` ignoré, tampon des messages précoces | RT-10 (corrigé), RT-12 (ouvert) | **vus par lui seul** |
+| Purge du coffre | RT-03 | trouvé des deux côtés |
+| SSRF du relais de réveil | RT-05, RT-16 | SSRF trouvée des deux côtés ; plafond des pushs simultanés **vu par lui seul**, corrigé (RT-16) |
+| Relais de réveil hostile | RT-04 | trouvé des deux côtés |
+| Injection d'alerte « clé changée » | RT-09 | **vu par lui seul** |
+| Ordre plantage / acquittement | RT-11 (envoi) | **côté envoi vu par lui seul** ; côté réception : perte possible d'un message (disponibilité), documentée |
+| Oracle de temps | RT-02 | trouvé des deux côtés |
+| Android : tapjacking, presse-papiers | RT-08 | trouvé des deux côtés ; il jugeait le récepteur UnifiedPush correct, comme nous ; rapports de plantage système non traités |
+| `cargo deny` : organisation entière autorisée | RT-07 | trouvé des deux côtés ; scripts C compilés couverts par l'inventaire |
+
+**Vus par nous seuls** : RT-06 (quotas globaux), RT-14 (retour en arrière du coffre, démontré),
+RT-15 (corrélation des dépôts, chiffrée), et les survivants de mutation.

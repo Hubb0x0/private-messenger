@@ -241,6 +241,22 @@ fn registrations_expire_unless_touched_by_their_owner() {
     assert_eq!(st.registration_count(), 1);
     wake(&mut st, kept, T0 + 49 * 3600);
     assert_eq!(run(&mut st, T0 + 49 * 3600, T0 + 50 * 3600).len(), 1);
+    // Le toucher repousse l'échéance de la durée configurée, pas davantage : sans nouveau toucher,
+    // l'inscription expire 48 h après le dernier (red team, mutation survivante).
+    st.sweep(T0 + 87 * 3600);
+    assert_eq!(st.registration_count(), 1);
+    st.sweep(T0 + 88 * 3600);
+    assert_eq!(st.registration_count(), 0);
+}
+
+#[test]
+fn invalid_limits_have_a_readable_error() {
+    let l = WakeLimits {
+        max_pushes_per_hour: 0,
+        ..limits()
+    };
+    let err = WakeState::new(l).err().unwrap();
+    assert_eq!(err.to_string(), "limites invalides");
 }
 
 #[test]

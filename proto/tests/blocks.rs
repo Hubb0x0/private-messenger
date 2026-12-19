@@ -413,3 +413,100 @@ fn wake_fuzz_seeds_are_valid_blocks() {
     }
     assert_eq!(seen, 4);
 }
+
+// ---- Campagne red team : tests ajoutés pour les mutations survivantes (cargo-mutants, REDTEAM.md).
+
+/// Tailles du format filaire figées par PROTOCOL.md (§3) : une modification silencieuse casserait
+/// l'interopérabilité et l'indiscernabilité des blobs.
+#[test]
+fn wire_sizes_are_those_of_the_protocol() {
+    assert_eq!(BLOCK_LEN, 16_384);
+    assert_eq!(pm_proto::PADDED_LEN, 12 * 1024);
+    assert_eq!(BLOB_LEN, 24 + 12 * 1024 + 16);
+}
+
+/// Un corps plus long que ce que la commande ou la réponse consomme est refusé (pas d'octets en
+/// trop cachés dans le corps, même nuls).
+#[test]
+fn trailing_bytes_in_a_body_are_refused() {
+    let n = SessionNonce::from_bytes([1; 32]);
+    let cmd = SignedCommand::sign(
+        Command::Recv {
+            recv_id: RecvId::from_bytes([2; 32]),
+        },
+        &key(3),
+        &n,
+    );
+    let resp = Response::Ids {
+        recv_id: RecvId::from_bytes([4; 32]),
+        send_id: SendId::from_bytes([5; 32]),
+    };
+    for (bytes, is_cmd) in [
+        (cmd.encode().to_vec(), true),
+        (resp.encode().to_vec(), false),
+    ] {
+        let len = u16::from_be_bytes([bytes[2], bytes[3]]);
+        let mut longer = bytes.clone();
+        longer[2..4].copy_from_slice(&(len + 1).to_be_bytes());
+        if is_cmd {
+            assert!(SignedCommand::decode(&bytes).is_ok());
+            assert!(SignedCommand::decode(&longer).is_err());
+        } else {
+            assert!(Response::decode(&bytes).is_ok());
+            assert!(Response::decode(&longer).is_err());
+        }
+    }
+}
+
+#[test]
+fn hello_accepts_the_maximum_difficulty_and_nothing_above() {
+    let n = SessionNonce::from_bytes([1; 32]);
+    let max = pm_proto::pow::MAX_POW_BITS;
+    let hello = Response::Hello {
+        nonce: n,
+        pow_bits: max,
+    }
+    .encode()
+    .to_vec();
+    assert_eq!(
+        Response::decode(&hello).unwrap(),
+        Response::Hello {
+            nonce: n,
+            pow_bits: max
+        }
+    );
+    let mut above = hello.clone();
+    assert_eq!(above[4 + 32], max);
+    above[4 + 32] = max + 1;
+    assert!(Response::decode(&above).is_err());
+}
+
+#[test]
+fn accessors_return_the_real_bytes_and_debug_output_is_masked() {
+    let raw = [0x5au8; BLOB_LEN];
+    let blob = Blob::from_bytes(&raw).unwrap();
+    assert_eq!(blob.as_bytes(), &raw);
+    assert_eq!(format!("{blob:?}"), "Blob(<masqué>)");
+    assert_eq!(ProtoError::Malformed.to_string(), "bloc mal formé");
+    let n = SessionNonce::from_bytes([1; 32]);
+    let a = SignedCommand::sign(
+        Command::Recv {
+            recv_id: RecvId::from_bytes([2; 32]),
+        },
+        &key(3),
+        &n,
+    );
+    let b = SignedCommand::sign(
+        Command::Recv {
+            recv_id: RecvId::from_bytes([3; 32]),
+        },
+        &key(3),
+        &n,
+    );
+    assert_ne!(a.signature(), &[0u8; 64]);
+    assert_ne!(a.signature(), &[1u8; 64]);
+    assert_ne!(a.signature(), b.signature());
+    // La signature est celle qui circule dans le bloc.
+    let block = a.encode();
+    assert!(block.windows(64).any(|w| w == a.signature()));
+}

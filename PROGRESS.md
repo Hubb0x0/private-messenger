@@ -968,3 +968,17 @@ nouveau test, remplacé par une simple recherche de fichier `.class`).
 Notes : tests Robolectric sur l'API 36 (Robolectric 4.18.1 ne gère pas l'API 37, DECISIONS) ; tag
 `ios-archive` à pousser par le propriétaire.
 
+
+## Campagne red team interne (docs/REDTEAM.md)
+Statut : terminée pour les corrections possibles sans décision ; **RT-06 et RT-15 (hautes) en attente de
+décision du propriétaire** (règle 10).
+Plan : attaques sous forme de tests (`redteam/`) contre relais, relais de réveil, cœur, liaison, coffre,
+application ; un test qui échoue, la correction, le test reste. Outils : cargo-mutants, fuzzing ASan et
+structuré, proptest, cargo-geiger, analyse de l'APK, inventaire du code exécuté à la compilation.
+Revue indépendante par un sous-agent (dépôt + THREAT_MODEL seulement), comparée à la fin.
+Risques sécurité : correction qui affaiblit un contrôle (→ chaque correction a son test et un témoin
+positif) ; test « faux » modifié (→ deux cas, justifiés dans DECISIONS avant correction).
+Résultat boucle : voir le dernier commit de la branche `claude/redteam` (build, tests, clippy, fmt,
+audit, deny, semgrep, fuzz, APK, CI).
+Notes : 16 constats (1 haute corrigée, 2 hautes ouvertes, 9 moyennes corrigées dont une partiellement,
+1 moyenne ouverte, 2 basses corrigées, 1 basse ouverte).

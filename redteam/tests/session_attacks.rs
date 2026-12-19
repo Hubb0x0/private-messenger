@@ -83,3 +83,37 @@ fn rt09_a_genuine_identity_change_on_a_live_bundle_is_still_reported() {
     ));
     assert!(bob.identity_changed(&alice_at_bob).unwrap());
 }
+
+/// Saut de compteur géant : un message dont le compteur est très en avance obligerait le destinataire à
+/// dériver et stocker une clé par message sauté (mémoire, CPU). libsignal borne l'avance (25 000) ; on
+/// vérifie que le message est refusé, que l'état n'est pas corrompu et que la conversation continue.
+#[test]
+fn a_giant_counter_jump_is_refused_and_the_session_survives() {
+    let mut alice = client();
+    let mut bob = client();
+    let b = ContactId::random().unwrap();
+    let a = ContactId::random().unwrap();
+    alice
+        .start_session(&b, &bob.prekey_bundle().unwrap())
+        .unwrap();
+    let hello = alice.encrypt(&b, b"bonjour").unwrap();
+    bob.decrypt(&a, &hello).unwrap();
+    let reply = bob.encrypt(&a, b"salut").unwrap();
+    alice.decrypt(&b, &reply).unwrap();
+
+    // Alice chiffre 25 002 messages ; seuls deux arrivent.
+    let mut kept = Vec::new();
+    for i in 0..=25_001u32 {
+        let c = alice.encrypt(&b, format!("{i}").as_bytes()).unwrap();
+        if i == 24_000 || i == 25_001 {
+            kept.push(c);
+        }
+    }
+    // Compteur 25 001 : avance au-delà de la borne, refusé.
+    assert!(matches!(bob.decrypt(&a, &kept[1]), Err(Error::Decryption)));
+    // Témoin : une avance de 24 000 est acceptée, donc le refus vient bien de la borne.
+    assert_eq!(bob.decrypt(&a, &kept[0]).unwrap(), b"24000");
+    // L'état de Bob est intact : il répond et Alice le lit.
+    let again = bob.encrypt(&a, b"toujours la").unwrap();
+    assert_eq!(alice.decrypt(&b, &again).unwrap(), b"toujours la");
+}

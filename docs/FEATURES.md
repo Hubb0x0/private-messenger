@@ -40,7 +40,7 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   commande de file (et le relais de messages refuse ses commandes).
 - Envoi des pushs : UnifiedPush uniquement (corps RFC 8291 chiffrant un octet constant,
   sans VAPID, HTTP/1.1) ; cibles de type APNs (anciens types 2 et 3) refusées ; délai aléatoire,
-  regroupement, réveils factices selon la classe choisie par l'appareil, plafond horaire par inscription ; inscription oubliée sur 404/410 du service de push,
+  regroupement, réveils factices selon la classe choisie par l'appareil, plafond horaire par inscription ; au plus `MAX_CONCURRENT_PUSHES` (256) pushs en cours, les suivants attendent (red team RT-16) ; inscription oubliée sur 404/410 du service de push,
   effacée après `registration_ttl_days` sans prolongation.
 - Connexions sortantes : HTTPS direct vers les seuls points de terminaison inscrits (rustls, racines du système, `https` uniquement).
   Hôte obligatoirement un nom de domaine complet (ni IP littérale sous aucune forme, ni `localhost`, ni
@@ -388,6 +388,13 @@ aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe
 - Crate `redteam/` : code d'attaque **uniquement sous forme de tests**, contre nos composants en local
   (relais TCP, relais de réveil, cœur, liaison avec relais en mémoire). Chaque test démontrait une faille
   avant sa correction et reste comme test de non-régression ; voir `docs/REDTEAM.md`.
+- Tests de propriétés (`proptest`, `properties.rs`), attaques par rejeu MLS (`group_attacks.rs`),
+  saut de compteur (`session_attacks.rs`), coffre modifié, tronqué ou restauré (`vault_attacks.rs`),
+  simulation de corrélation des dépôts avec et sans bruit (`metadata_correlation.rs`, graine fixe).
+- Cibles de fuzzing structuré : `core/fuzz` `app_message_structured`, `relay/fuzz` `relay_sessions`.
+- Scripts exécutés en CI : `scripts/build-time-code.py` (inventaire du code exécuté à la compilation,
+  échec si un `build.rs` contient du code réseau) et `scripts/apk-audit.py` (analyse statique hors ligne
+  de l'APK de release : manifeste, permissions, composants exportés, bibliothèques natives, DEX).
 
 ## Tests de bout en bout (`pm-e2e`, outil de test, jamais livré)
 

@@ -17,8 +17,8 @@ ci-dessous et de la section « Abandon d'iOS ».
 | Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans l'application Android (tâche 20) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
-| Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9) |
-| Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut |
+| Anti-spam anonyme | **implémenté** : preuve de travail (tâche 9), à usage unique (red team RT-01) ; quotas globaux épuisables à faible coût (RT-06, ouvert) |
+| Tor (client Arti, relais en service onion), padding, bruit de trafic | **implémenté** (tâches 11–13), testé sur le vrai réseau Tor en CI (tâche 14) ; bruit désactivé par défaut et **insuffisant contre un relais qui héberge les deux files et observe une semaine** (red team RT-15, ouvert) |
 | Stockage local chiffré (SQLCipher, Argon2id + secret d'appareil) | **implémenté** (tâche 3) ; secret d'appareil en keystore matériel Android (StrongBox / TEE, tâche 20), non vérifié sur appareil réel. (L'ancienne mention « Secure Enclave, compilé en CI macOS » était inexacte : le job iOS n'a jamais réussi ; iOS est abandonné.) |
 | Notifications | **implémenté** : connexion persistante optionnelle (Android, tâche 21) ; réveils groupés UnifiedPush via relais de réveil séparé, désactivés par défaut (tâches 21/22 bis) |
 | Builds reproductibles, mises à jour signées | **implémenté** : relais et APK non signé reproductibles, vérifiés en CI (tâche 23) ; `pm-release` et journal de transparence signé et chaîné (tâche 24). Image Docker non reproductible (documenté) ; clé de release à générer hors ligne par le propriétaire |
@@ -392,3 +392,24 @@ de dépendances de l'APK, test Robolectric `the_app_runs_without_any_google_serv
 3. **AGP 9** : saut de version majeure de la chaîne d'outils ; dépendances revérifiées par empreinte
    (`verification-metadata.xml` régénéré, 455 composants) et contre OSV (aucune vulnérabilité livrée).
 
+## Campagne red team interne (2026-12-19)
+
+Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 16 constats.
+
+| Gravité | Corrigés | Ouverts |
+|---|---|---|
+| critique | — | — |
+| haute | RT-01 (rejeu de la preuve de travail) | **RT-06** (quotas globaux épuisables), **RT-15** (corrélation des dépôts malgré le bruit) : décision du propriétaire demandée (règle 10) |
+| moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-13 (signalement), RT-16 | RT-12 (membre retiré qui dépose encore), RT-13 (rétablissement automatique) |
+| basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
+
+Outils ajoutés : cargo-mutants (survivants du code de sécurité couverts par des tests), fuzzing avec
+AddressSanitizer et cibles structurées (`arbitrary`), proptest (10 propriétés), cargo-geiger (inventaire
+et zones à risque), analyse statique de l'APK et inventaire du code exécuté à la compilation (les deux
+en CI). Revue indépendante par un relecteur sans historique : 11 points, tous rattachés à un constat ;
+6 n'avaient pas été vus par nous (RT-09, RT-10, RT-11, RT-12, RT-13, RT-16).
+
+**Risques restants ajoutés par la campagne**
+1. RT-06 et RT-15, ouverts en attente de décision (voir REDTEAM.md pour les options chiffrées).
+2. Code C compilé et exposé au réseau non couvert par nos outils Rust : zstd/lzma (annuaire Tor), ring.
+3. Pas de compteur monotone pour le coffre (RT-14) ; tombstones et swap du système hors de notre contrôle.

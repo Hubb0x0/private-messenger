@@ -25,9 +25,15 @@ const R1: &str = "un.test:5223";
 const R2: &str = "deux.test:5223";
 
 /// Relais locaux ; `full` simule une boîte pleine (`Quota`) sur tout dépôt vers ce relais.
+///
+/// Relais malveillant : `recorded` garde chaque blob relevé sur R2 (la boîte de groupe de Bob) ;
+/// `replay` est servi en priorité aux relèves suivantes sur R2, comme si ces blobs venaient d'arriver.
 struct Net {
     relays: HashMap<String, RelayState>,
     full: HashSet<String>,
+    recorded: Vec<Response>,
+    replay: Vec<Response>,
+    acks_to_fake: usize,
 }
 
 impl RelayLink for Net {
@@ -40,6 +46,16 @@ impl RelayLink for Net {
         if self.full.contains(relay.as_str()) && matches!(command, Command::Send { .. }) {
             return Ok(Response::Err(ErrorCode::Quota));
         }
+        let on_r2_recv = relay.as_str() == R2 && matches!(command, Command::Recv { .. });
+        if on_r2_recv && let Some(old) = self.replay.pop() {
+            self.acks_to_fake += 1;
+            return Ok(old);
+        }
+        // Le relais malveillant accepte l'acquittement des blobs rejoués, pour ne rien laisser voir.
+        if relay.as_str() == R2 && matches!(command, Command::Ack { .. }) && self.acks_to_fake > 0 {
+            self.acks_to_fake -= 1;
+            return Ok(Response::Ok);
+        }
         let state = self.relays.get_mut(relay.as_str()).ok_or(Error::Network)?;
         let nonce = state.session_nonce();
         let mut signed = match key {
@@ -49,7 +65,11 @@ impl RelayLink for Net {
         if signed.needs_pow() {
             signed = signed.solve_pow(&nonce, state.pow_bits()).unwrap();
         }
-        Ok(state.handle(&signed, &nonce, NOW / 3600))
+        let response = state.handle(&signed, &nonce, NOW / 3600);
+        if on_r2_recv && matches!(response, Response::Msg { .. }) {
+            self.recorded.push(response.clone());
+        }
+        Ok(response)
     }
 }
 
@@ -64,6 +84,9 @@ fn net() -> Net {
     Net {
         relays: HashMap::from([(R1.to_owned(), relay()), (R2.to_owned(), relay())]),
         full: HashSet::new(),
+        recorded: Vec::new(),
+        replay: Vec::new(),
+        acks_to_fake: 0,
     }
 }
 
@@ -155,4 +178,74 @@ fn rt10_a_commit_refused_by_a_full_inbox_is_retried_not_dropped() {
         e,
         Event::GroupMessage { message, .. } if matches!(message.body(), Body::Text(t) if t == "sans Carol")
     )));
+}
+
+/// Rejeu d'anciennes époques et commits forgés par le relais : après le retrait de Carol, le relais de Bob lui resert
+/// tout ce qu'il a déjà relevé (Welcome, commit d'ajout de Carol, message de l'époque précédente).
+/// Rien ne doit être réaffiché ni changer l'état du groupe, et la conversation doit continuer.
+#[test]
+fn replayed_blobs_from_older_epochs_change_nothing() {
+    let mut net = net();
+    let (mut alice, mut bob, carol, group) = world(&mut net);
+    alice
+        .send_group(&mut net, &group, &text("ancienne époque"))
+        .unwrap();
+    assert_eq!(
+        group_texts(&bob.poll(&mut net, NOW).unwrap()),
+        ["ancienne époque"]
+    );
+    let carol_index = carol.group_members(&group).unwrap()[2].index;
+    alice.remove_member(&mut net, &group, carol_index).unwrap();
+    bob.poll(&mut net, NOW).unwrap();
+    let epoch = bob.group_epoch(&group).unwrap();
+    let members = bob.group_members(&group).unwrap().len();
+    assert_eq!(members, 2);
+    assert!(net.recorded.len() >= 4, "{}", net.recorded.len());
+
+    // Rejeu à l'identique, plus des copies falsifiées (commits et messages forgés par le relais : un
+    // octet modifié à plusieurs positions du blob chiffré).
+    let mut served = net.recorded.clone();
+    for old in &net.recorded {
+        let Response::Msg { blob_id, blob } = old else {
+            unreachable!()
+        };
+        for at in [0usize, 30, 500, 5000] {
+            let mut bytes = blob.as_bytes().to_vec();
+            bytes[at] ^= 0x40;
+            served.push(Response::Msg {
+                blob_id: *blob_id,
+                blob: pm_proto::Blob::from_bytes(&bytes).unwrap(),
+            });
+        }
+    }
+    net.replay = served;
+    let events = bob.poll(&mut net, NOW).unwrap();
+    assert!(
+        net.replay.is_empty(),
+        "tous les blobs rejoués ont été servis"
+    );
+    assert_eq!(events, vec![], "un rejeu ne produit aucun événement");
+    assert_eq!(bob.group_epoch(&group).unwrap(), epoch);
+    assert_eq!(bob.group_members(&group).unwrap().len(), members);
+
+    alice
+        .send_group(&mut net, &group, &text("après le rejeu"))
+        .unwrap();
+    assert_eq!(
+        group_texts(&bob.poll(&mut net, NOW).unwrap()),
+        ["après le rejeu"]
+    );
+}
+
+fn group_texts(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::GroupMessage { message, .. } => match message.body() {
+                Body::Text(t) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }

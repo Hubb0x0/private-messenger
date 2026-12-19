@@ -121,3 +121,86 @@ fn real_target(url: &str) -> PushTarget {
         .unwrap();
     PushTarget::unified_push(url, p256dh, [9; 16]).unwrap()
 }
+
+/// Red team (relecteur indépendant) : chaque push dû partait dans sa propre tâche, sans plafond. Un
+/// attaquant qui inscrit des milliers d'adresses et les réveille ensemble faisait ouvrir autant de
+/// connexions HTTPS simultanées (mémoire du relais, rafale vers le service de push). Le nombre de pushs
+/// en cours est plafonné ; les autres attendent leur tour et partent quand même.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_pushes_are_capped() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct Slow {
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        done: Arc<AtomicUsize>,
+    }
+    impl PushSink for Slow {
+        async fn push(&self, _due: &DuePush, _now: u64) -> PushOutcome {
+            let n = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(n, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.done.fetch_add(1, Ordering::SeqCst);
+            PushOutcome::Delivered
+        }
+    }
+
+    let cap = pm_wake::server::MAX_CONCURRENT_PUSHES;
+    let count = cap + 40;
+    let config = Config::parse(
+        "listen = \"127.0.0.1:0\"\npow_bits = 1\nmin_delay_secs = 1\nmax_delay_secs = 1\nmax_connections = 1024\n",
+    )
+    .unwrap();
+    let sink = Slow::default();
+    let (addr, server) = bind(config, sink.clone()).await.unwrap();
+    tokio::spawn(server);
+    let addr = addr.to_string();
+    let owner = AuthKey::from_seed(&mut [3; 32]);
+    let mut ids = Vec::new();
+    for i in 0..count {
+        let target = real_target(&format!("https://push.example/up/{i}"));
+        let cmd = Command::WakeRegister {
+            owner_pub: owner.public(),
+            target,
+            cover: CoverRate::Off,
+        };
+        let Response::WakeId { wake_id } = request(&addr, cmd, Some(&owner)).await else {
+            panic!()
+        };
+        ids.push(wake_id);
+    }
+    // Demandes de réveil par paquets de 32 : des centaines de connexions ouvertes d'un coup débordent
+    // la file d'écoute du noyau et les SYN perdus sont réémis après des délais croissants (test lent
+    // et instable, sans rapport avec le serveur). Les pushs restent dus dans la même seconde.
+    for chunk in ids.chunks(32) {
+        let wakes: Vec<_> = chunk
+            .iter()
+            .map(|&wake_id| {
+                let addr = addr.clone();
+                tokio::spawn(async move { request(&addr, Command::Wake { wake_id }, None).await })
+            })
+            .collect();
+        for w in wakes {
+            assert_eq!(w.await.unwrap(), Response::Ok);
+        }
+    }
+    for _ in 0..200 {
+        if sink.done.load(Ordering::SeqCst) == count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        sink.done.load(Ordering::SeqCst),
+        count,
+        "tous les pushs partent"
+    );
+    let peak = sink.peak.load(Ordering::SeqCst);
+    assert!(
+        peak <= cap,
+        "{peak} pushs simultanés pour un plafond de {cap}"
+    );
+}

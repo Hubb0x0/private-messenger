@@ -274,7 +274,11 @@ applicatifs ont tous la même taille avant chiffrement (§6), donc tous les blob
   (`High`), bornée à [1 s, 10 × moyenne]. **Désactivé par défaut** (`Off`) : coût en batterie et en données ;
   l'application propose le réglage. L'application planifie les envois ; le cœur tire les délais.
 - Limites : le relais voit toujours le nombre total de dépôts par file (bruit compris) et l'activité de
-  relève ; le bruit masque les instants et le volume des vrais messages, pas l'existence de la file.
+  relève. Le bruit s'**ajoute** aux vrais dépôts : il dilue la corrélation entre deux files d'une même
+  conversation sans la supprimer. Mesure (red team RT-15) : un relais qui héberge les deux files d'une
+  conversation et observe une semaine la retrouve dans 100 % des cas, quel que soit le niveau ; en un
+  jour, avec un seul contact et le niveau `High`, il échoue. Contre-mesure étudiée (dépôts uniquement
+  aux instants du bruit) : décision en attente.
 
 ## 6. Message applicatif (implémenté, tâches 5 et 15)
 
@@ -492,8 +496,10 @@ Les messages de groupe ne déclenchent pas de réveil (limite, THREAT_MODEL « R
    officielle figée sur un tag stable (autorisée par `deny.toml`). API interne susceptible de changer.
 3. **OpenMLS post-quantique** : disponibilité d'une ciphersuite hybride (X-Wing) stable.
 4. **Valeurs** : `BLOCK_SIZE`, taille du message applicatif, TTL, délais d'expiration par défaut.
-5. **Corrélation dépôt/retrait** sur un même relais : bruit de trafic implémenté (§5.1) ; il masque les
-   instants des vrais dépôts, mais un relais qui voit un dépôt puis une relève peut encore les relier
-   statistiquement quand le bruit est désactivé. Évaluation à poursuivre (audit externe).
+5. **Corrélation dépôt/retrait** sur un même relais : bruit de trafic implémenté (§5.1), mais
+   insuffisant face à un relais patient (red team RT-15, chiffré : une semaine d'observation suffit à
+   relier chaque conversation). Contre-mesure par substitution (dépôts aux seuls instants du bruit) en
+   attente de décision ; d'ici là, des relais d'opérateurs différents pour chaque sens sont la seule
+   protection efficace.
 6. **Anti-spam** : difficulté adaptative au remplissage du relais ou jetons anonymes (Privacy Pass) pour
    résister à un adversaire riche en calcul (§9).

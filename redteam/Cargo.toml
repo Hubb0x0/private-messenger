@@ -20,3 +20,8 @@ pm-transport = { path = "../transport" }
 pm-ffi = { path = "../ffi", features = ["in-process-relay"] }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "net", "time", "io-util", "macros"] }
 tempfile = "3.27.0"
+# Tests de propriétés (DECISIONS, campagne red team) ; sans les options `fork`/`timeout` (moins de
+# dépendances).
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Graine fixe pour la simulation de corrélation des métadonnées (déjà dans le graphe : pm-core).
+rand = { version = "0.9.4", default-features = false, features = ["std", "std_rng"] }

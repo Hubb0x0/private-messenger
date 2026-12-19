@@ -1,0 +1,88 @@
+//! Fuzzing **structuré** (arbitrary) du format de message applicatif, dans le sens « construction →
+//! encodage → décodage » : tout message que l'application peut construire se décode à l'identique
+//! (aucune perte, aucun champ réinterprété), et l'encodage est de taille fixe. Complète `app_message`
+//! (sens « octets → décodage → ré-encodage »). Campagne red team, docs/REDTEAM.md.
+#![no_main]
+
+use libfuzzer_sys::arbitrary::{self, Arbitrary};
+use libfuzzer_sys::fuzz_target;
+use pm_core::message::{
+    APP_MESSAGE_LEN, AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId,
+};
+
+#[derive(Arbitrary, Debug)]
+enum Kind {
+    Image,
+    File,
+    Voice,
+}
+
+#[derive(Arbitrary, Debug)]
+enum In {
+    Text(String),
+    Edit([u8; 16], String),
+    Delete([u8; 16]),
+    Receipt([u8; 16]),
+    SetEphemeral(u32),
+    Noise,
+    Attachment(Kind, u32, String, Option<String>),
+    Chunk([u8; 16], u16, Vec<u8>),
+    GroupKey(Vec<u8>),
+    WakeClear,
+}
+
+#[derive(Arbitrary, Debug)]
+struct Input {
+    id: [u8; 16],
+    reply_to: Option<[u8; 16]>,
+    expire: u32,
+    body: In,
+}
+
+fuzz_target!(|input: Input| {
+    let body = match input.body {
+        In::Text(t) => Body::Text(t),
+        In::Edit(target, text) => Body::Edit {
+            target: MessageId::from_bytes(target),
+            text,
+        },
+        In::Delete(t) => Body::Delete {
+            target: MessageId::from_bytes(t),
+        },
+        In::Receipt(t) => Body::Receipt {
+            target: MessageId::from_bytes(t),
+        },
+        In::SetEphemeral(seconds) => Body::SetEphemeral { seconds },
+        In::Noise => Body::Noise,
+        In::Attachment(kind, size, mime, name) => {
+            let kind = match kind {
+                Kind::Image => AttachmentKind::Image,
+                Kind::File => AttachmentKind::File,
+                Kind::Voice => AttachmentKind::Voice,
+            };
+            let Ok(info) = AttachmentInfo::new(kind, size, &mime, name.as_deref()) else {
+                return;
+            };
+            Body::Attachment(info)
+        }
+        In::Chunk(attachment, index, data) => Body::Chunk {
+            attachment: MessageId::from_bytes(attachment),
+            index,
+            data,
+        },
+        In::GroupKey(k) => Body::GroupKey(k),
+        In::WakeClear => Body::WakeClear,
+    };
+    let Ok(m) = AppMessage::new(
+        MessageId::from_bytes(input.id),
+        input.reply_to.map(MessageId::from_bytes),
+        input.expire,
+        body,
+    ) else {
+        return;
+    };
+    let bytes = m.encode().expect("tout message construit s'encode");
+    assert_eq!(bytes.len(), APP_MESSAGE_LEN);
+    let back = AppMessage::decode(&bytes).expect("tout message encodé se décode");
+    assert_eq!(back, m);
+});

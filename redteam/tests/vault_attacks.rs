@@ -168,3 +168,95 @@ fn rt11_a_crash_after_sending_never_reuses_a_message_key() {
         .collect();
     assert_eq!(texts, ["premier", "second"]);
 }
+
+/// Coffre altéré hors ligne (adversaire qui a accès aux fichiers, A3) : un octet modifié n'importe où
+/// dans la base, ou une base tronquée, ne donne jamais un état **différent** accepté (ni panique) :
+/// SQLCipher authentifie chaque page lue, l'instantané a sa propre empreinte. Une page jamais lue (page
+/// libre) peut être altérée sans effet : l'état chargé est alors strictement identique.
+#[test]
+fn tampered_or_truncated_vault_never_yields_a_different_state() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, _) = connect(&a, &b);
+    a.send_text(bob.clone(), "secret".into(), None).unwrap();
+    let expected = (a.contacts().unwrap(), a.history(bob.clone()).unwrap());
+    drop(a);
+    let path = da.path().join(pm_core::store::DB_FILE);
+    let original = std::fs::read(&path).unwrap();
+    let observe = || {
+        PrivateMessenger::open_in_process(
+            da.path().to_str().unwrap().to_owned(),
+            b"phrase".to_vec(),
+            DEVICE.to_vec(),
+            Arc::clone(&relay),
+        )
+        .and_then(|m| Ok((m.contacts()?, m.history(bob.clone())?)))
+    };
+    let page = 4096;
+    // Deux octets par page (en-tête de page, milieu), plus le dernier octet.
+    let mut positions: Vec<usize> = (0..original.len())
+        .step_by(page)
+        .flat_map(|p| [p + 17, p + page / 2])
+        .collect();
+    positions.push(original.len() - 1);
+    let mut refused = 0;
+    for pos in positions.into_iter().filter(|&p| p < original.len()) {
+        let mut bytes = original.clone();
+        bytes[pos] ^= 0x40;
+        std::fs::write(&path, &bytes).unwrap();
+        match observe() {
+            Err(_) => refused += 1,
+            Ok(state) => assert_eq!(
+                state, expected,
+                "octet {pos} modifié : état différent accepté"
+            ),
+        }
+    }
+    assert!(refused > 0);
+    for len in [0, 100, page, original.len() / 2, original.len() - page] {
+        std::fs::write(&path, &original[..len]).unwrap();
+        match observe() {
+            Err(_) => {}
+            Ok(state) => assert_eq!(state, expected, "coffre tronqué à {len} : état différent"),
+        }
+    }
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(observe().unwrap(), expected);
+}
+
+/// Retour arrière du coffre (copie ancienne remise en place) : **accepté** — aucune protection contre le
+/// retour arrière (pas de compteur monotone matériel). Constat documenté (REDTEAM.md, RT-14, basse) :
+/// l'attaquant doit pouvoir écrire dans le dossier privé de l'application (root) et l'effet se limite
+/// à faire réapparaître un état ancien chiffré par les mêmes clés ; ce test fixe le comportement actuel.
+#[test]
+fn rt14_open_finding_vault_rollback_is_not_detected() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, _) = connect(&a, &b);
+    drop(a);
+    let path = da.path().join(pm_core::store::DB_FILE);
+    let old = std::fs::read(&path).unwrap();
+    let a = reopen(da.path(), &relay);
+    a.delete_contact(bob).unwrap();
+    drop(a);
+    std::fs::write(&path, &old).unwrap();
+    let a = reopen(da.path(), &relay);
+    assert_eq!(
+        a.contacts().unwrap().len(),
+        1,
+        "le contact supprimé réapparaît"
+    );
+}
+
+/// Coût de la force brute sur la phrase de passe : paramètres Argon2id par défaut au moins égaux à la
+/// deuxième recommandation de la RFC 9106 (64 Mio, 3 passes) et au-delà du minimum OWASP (19 Mio,
+/// 2 passes). Estimations chiffrées dans REDTEAM.md.
+#[test]
+fn argon2id_defaults_meet_the_recommendations() {
+    let p = pm_core::keys::KdfParams::default();
+    assert!(p.m_cost_kib() >= 64 * 1024);
+    assert!(p.t_cost() >= 3);
+    assert!(u64::from(p.m_cost_kib()) * u64::from(p.t_cost()) >= 19 * 1024 * 2);
+}

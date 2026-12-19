@@ -53,6 +53,11 @@ impl PushSink for Pusher {
     }
 }
 
+/// Nombre maximal de pushs en cours d'envoi en même temps ; les suivants attendent leur tour (red team,
+/// relecteur indépendant : sans plafond, des milliers d'inscriptions réveillées ensemble ouvraient
+/// autant de connexions HTTPS simultanées).
+pub const MAX_CONCURRENT_PUSHES: usize = 256;
+
 /// Ouvre l'écoute ; renvoie l'adresse effective et la future du serveur (à exécuter).
 pub async fn bind<P: PushSink>(
     config: Config,
@@ -98,6 +103,7 @@ async fn serve<P: PushSink>(
 /// Envoie les pushs dus, dort jusqu'à la prochaine échéance (ou une nouvelle demande), efface les
 /// inscriptions expirées.
 async fn scheduler<P: PushSink>(state: Arc<Mutex<WakeState>>, wakeup: Arc<Notify>, sink: P) {
+    let pushes = Arc::new(Semaphore::new(MAX_CONCURRENT_PUSHES));
     loop {
         let now = now_secs();
         let (due, next) = match state.lock() {
@@ -109,6 +115,10 @@ async fn scheduler<P: PushSink>(state: Arc<Mutex<WakeState>>, wakeup: Arc<Notify
             Err(_) => return,
         };
         for push in due {
+            // Attend une place libre : les pushs en trop partent dès qu'un envoi se termine.
+            let Ok(permit) = Arc::clone(&pushes).acquire_owned().await else {
+                return;
+            };
             let sink = sink.clone();
             let state = Arc::clone(&state);
             tokio::spawn(async move {
@@ -117,6 +127,7 @@ async fn scheduler<P: PushSink>(state: Arc<Mutex<WakeState>>, wakeup: Arc<Notify
                 {
                     st.forget(&push.wake_id);
                 }
+                drop(permit);
             });
         }
         let wait = next

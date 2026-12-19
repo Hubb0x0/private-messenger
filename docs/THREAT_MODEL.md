@@ -44,8 +44,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   - Intégrité : AEAD + ratchet ; un blob modifié ou rejoué est rejeté par le destinataire.
   - Horodatages arrondis et TTL maximal (14 jours) : historique limité même en cas de saisie.
 - **Risques résiduels** : déni de service (suppression ou rétention des blobs) ; corrélation temporelle
-  entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (atténuée par
-  le bruit de trafic, PROTOCOL §5.1, qui est désactivé par défaut) ; comptage du nombre de files actives sur le relais. Vol de la clé du
+  entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais (le bruit de
+  trafic, PROTOCOL §5.1, désactivé par défaut, ne fait que la diluer : une semaine d'observation suffit
+  à relier les deux files d'une conversation, red team RT-15 ; seuls des relais d'opérateurs différents
+  pour chaque sens l'empêchent aujourd'hui) ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.
 

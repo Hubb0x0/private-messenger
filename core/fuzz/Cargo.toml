@@ -9,7 +9,8 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4.13"
+# `arbitrary-derive` : fuzzing structuré (campagne red team, DECISIONS).
+libfuzzer-sys = { version = "0.4.13", features = ["arbitrary-derive"] }
 pm-core = { path = ".." }
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
 rand = "0.9.4"
@@ -20,6 +21,13 @@ openmls_basic_credential = { version = "=0.6.0", features = ["draft-ietf-mls-pq-
 [[bin]]
 name = "vault_params"
 path = "fuzz_targets/vault_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_message_structured"
+path = "fuzz_targets/app_message_structured.rs"
 test = false
 doc = false
 bench = false

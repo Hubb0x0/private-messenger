@@ -673,3 +673,76 @@ fn message_relay_refuses_every_wake_command() {
     }
     assert_eq!(st.queue_count(), 0);
 }
+
+// ---- Campagne red team : tests ajoutés pour les mutations survivantes (cargo-mutants, REDTEAM.md).
+
+#[test]
+fn degenerate_limits_are_refused() {
+    let bad = [
+        Limits {
+            max_queues: 0,
+            ..limits()
+        },
+        Limits {
+            max_blobs_per_queue: 0,
+            ..limits()
+        },
+        Limits {
+            max_total_blobs: 0,
+            ..limits()
+        },
+        Limits {
+            queue_inactivity_hours: Some(0),
+            ..limits()
+        },
+        Limits {
+            blob_ttl_hours: pm_relay::state::MAX_BLOB_TTL_HOURS + 1,
+            ..limits()
+        },
+    ];
+    for l in bad {
+        assert!(RelayState::new(l).is_err());
+    }
+    assert_eq!(
+        pm_relay::state::MAX_BLOB_TTL_HOURS,
+        336,
+        "14 jours (PROTOCOL.md)"
+    );
+    assert!(
+        RelayState::new(Limits {
+            blob_ttl_hours: 336,
+            ..limits()
+        })
+        .is_ok()
+    );
+    assert!(
+        RelayState::new(Limits {
+            queue_inactivity_hours: Some(1),
+            ..limits()
+        })
+        .is_ok()
+    );
+    let err = RelayState::new(Limits {
+        max_queues: 0,
+        ..limits()
+    })
+    .err()
+    .unwrap();
+    assert_eq!(err.to_string(), "limites invalides");
+}
+
+#[test]
+fn the_global_blob_count_is_tracked() {
+    let mut st = state();
+    // Un premier dépôt non signé par file (prise de contact) : trois files, trois blobs.
+    let ids: Vec<SendId> = (0..3).map(|_| new_queue(&mut st).1).collect();
+    assert_eq!(st.total_blobs(), 0);
+    for (b, send_id) in (1u8..).zip(ids) {
+        let cmd = SignedCommand::unsigned(Command::Send {
+            send_id,
+            blob: blob(b),
+        });
+        assert_eq!(st.handle(&cmd, &nonce(), H), Response::Ok);
+    }
+    assert_eq!(st.total_blobs(), 3);
+}

@@ -9,7 +9,8 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4.13"
+# `arbitrary-derive` : fuzzing structuré (campagne red team, DECISIONS).
+libfuzzer-sys = { version = "0.4.13", features = ["arbitrary-derive"] }
 pm-proto = { path = "../../proto" }
 pm-relay = { path = ".." }
 
@@ -23,6 +24,13 @@ bench = false
 [[bin]]
 name = "relay_state"
 path = "fuzz_targets/relay_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_sessions"
+path = "fuzz_targets/relay_sessions.rs"
 test = false
 doc = false
 bench = false

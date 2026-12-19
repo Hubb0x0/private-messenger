@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ce98b4803fe98b2ca4c57f6b267dad30d7b6559e3e03b94628fabbf06f1fb75f # shrinks to relay = "relais.test:5223", at = Index(419471170057282712), flip = 1, cut = Index(0)
