@@ -203,19 +203,25 @@ fn only_one_unsigned_deposit_and_none_after_key() {
         Response::Ok
     );
     assert_eq!(st.handle(&unsigned(3), &nonce(), H), REFUSED);
-    // La clé d'envoi ne peut être enregistrée qu'une fois.
-    assert_eq!(
-        run(
-            &mut st,
-            Command::Key {
-                recv_id: r,
-                sender_pub: rk().public()
-            },
-            &rk(),
-            H
-        ),
-        REFUSED
-    );
+    // Le destinataire peut remplacer la clé d'envoi (boîtes de groupe, RT-12) : l'ancienne clé ne vaut
+    // plus rien, la nouvelle est acceptée ; personne d'autre ne peut la remplacer.
+    let other = AuthKey::from_seed(&mut [9; 32]);
+    let send = |b: u8| Command::Send {
+        send_id: s,
+        blob: blob(b),
+    };
+    assert_eq!(run(&mut st, send(4), &sk(), H), Response::Ok);
+    let rekey = |k: &AuthKey| Command::Key {
+        recv_id: r,
+        sender_pub: k.public(),
+    };
+    assert_eq!(run(&mut st, rekey(&other), &sk(), H), REFUSED);
+    assert_eq!(run(&mut st, rekey(&other), &other, H), REFUSED);
+    assert_eq!(run(&mut st, send(5), &sk(), H), Response::Ok);
+    assert_eq!(run(&mut st, rekey(&other), &rk(), H), Response::Ok);
+    assert_eq!(run(&mut st, send(6), &sk(), H), REFUSED);
+    assert_eq!(run(&mut st, send(7), &other, H), Response::Ok);
+    assert_eq!(st.handle(&unsigned(8), &nonce(), H), REFUSED);
 }
 
 #[test]

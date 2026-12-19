@@ -50,11 +50,12 @@ Chaque installation génère localement, au premier lancement :
 - **État persisté** (implémenté, tâche 19 : `Messenger::save` / `load`) : table `state` du coffre
   (schéma v3, migration automatique depuis v2 ; v4 ajoute la table `prefs` des réglages de
   l'application, sans effet sur le protocole), une ligne remplacée à chaque enregistrement
-  (`secure_delete`). Instantané `PMST ‖ version 1 ‖ SHA-256(corps) ‖ corps` ; corps : état libsignal
+  (`secure_delete`). Instantané `PMST ‖ version 3 ‖ SHA-256(corps) ‖ corps` (aucune migration : une autre version est refusée) ; corps : état libsignal
   (identifiant d'enregistrement, sessions et clés d'identité des contacts, pré-clés restantes, états de
   confiance), contacts (nom, bundle publié, étape, files avec graines d'authentification et clés de
   file, pièces jointes en cours, réglage éphémère, dernier signe de vie), réglages, état MLS (magasin
-  OpenMLS, groupes, boîtes, réassemblages, files d'attente, clés en attente et reçues). Entiers
+  OpenMLS, groupes, boîtes, époque ré-enregistrée et graines de l'époque précédente, réassemblages, files
+  d'attente avec graine et nombre d'essais, clés en attente et reçues). Entiers
   big-endian, octets préfixés par une longueur `u32`, lecture stricte (empreinte vérifiée d'abord, aucun
   octet en trop, nombres d'éléments bornés). L'instantané ne quitte jamais le coffre chiffré ; la paire
   d'identité reste dans sa table.
@@ -112,7 +113,7 @@ pour une connexion (pas de rejeu d'une connexion à l'autre). Toute commande se 
 | Cmd | Corps (client → relais) | Signée par | Réponse | Effet |
 |---|---|---|---|---|
 | `NEW` 0x01 | `recipient_pub`(32) ‖ classe d'inactivité(1) ‖ sig(64) ‖ pow(8) | clé du destinataire (preuve de possession) + preuve de travail | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
-| `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre la clé d'envoi (une seule fois) |
+| `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre ou remplace la clé d'envoi (seul le destinataire le peut ; l'ancienne clé est aussitôt refusée) |
 | `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig ‖ pow | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé, avec preuve de travail) | `OK` | dépose un blob |
 | `RECV` 0x04 | `recv_id` ‖ sig | destinataire | `MSG` ou `EMPTY` | renvoie le plus ancien blob non acquitté : `blob_id`(16) ‖ blob |
 | `ACK` 0x05 | `recv_id` ‖ `blob_id`(16) ‖ sig | destinataire | `OK` | supprime ce blob |
@@ -212,6 +213,7 @@ en-tête : version u8 (= 1) | type u8 | réservé (2 octets nuls) | charge utile
 type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) | clé publique d'envoi (32)
 type 9  acceptation  : clé publique d'envoi (32)
 type 10 prêt         : (vide)
+type 15 file déplacée: relay_len u8 | relay | send_id (32) | clé de file (32) | graine d'envoi (32)
 ```
 
 1. Bob lit l'invitation, vérifie version, bornes et expiration, ouvre la session libsignal (PQXDH) avec le
@@ -228,13 +230,26 @@ type 10 prêt         : (vide)
 5. Alice reçoit **prêt** : `ContactConnected`. Les messages applicatifs ne sont acceptés et envoyés qu'à
    partir de cet état (`NotReady` sinon).
 
+**File déplacée** (type 15, red team RT-13). Le relais est sans état durable : un redémarrage efface
+toutes ses files. Quand la relève signée de notre file de réception d'un contact **établi** reçoit
+`refusé`, le client crée une nouvelle file sur le même relais, tire une graine d'envoi neuve, en enregistre
+la clé publique (`KEY`) et dépose l'annonce `file déplacée`, chiffrée par la session libsignal, dans la
+file **du contact** (dépôt signé ordinaire). À réception (conversation établie uniquement), le contact
+remplace sa file d'envoi ; rien d'autre. Si l'annonce ne peut pas être déposée (la file du contact a
+disparu elle aussi : même relais redémarré), la nouvelle file est détruite et la perte est signalée
+(`QueueLost`) : une nouvelle invitation est nécessaire. Après une annonce déposée, l'ancienne file est
+détruite (`DEL`, au mieux : utile si le relais avait menti). Une tentative par contact et par lancement,
+réussie ou non (un relais qui répondrait « refusé » à volonté n'obtient qu'un rétablissement) ; erreur
+réseau → nouvelle tentative à la relève suivante. D'où la recommandation de relais d'opérateurs
+différents pour chaque sens. Les boîtes de groupe ne sont pas rétablies (la perte n'y est pas signalée).
+
 La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
 local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
 inattendu à cette étape, type inconnu, mauvaise version, champ en trop) est acquitté et ignoré, sans
 réponse (règle A3).
 
 **Aucune commande à distance** (règle A4) : hors des trois étapes ci-dessus, dans l'ordre et une seule
-fois, un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
+fois, et de l'annonce de file déplacée (qui ne change que l'adresse de nos envois à ce contact), un message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
 réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
 sécurité (le réglage éphémère est une préférence partagée de la conversation, §6, affichée dans
 l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
@@ -360,9 +375,19 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
   L'administrateur garde au plus le dernier key package de chaque contact ; un key package sert une fois.
 - **Carte de membre** (extension de feuille `0xF0A1`, lecture stricte) :
   `version(1)=1 ‖ len(1) ‖ relais ‖ send_id(32) ‖ clé de file(32) ‖ graine d'envoi(32) ‖ len(1) ‖ nom ≤ 64`.
-  Chaque membre a une **boîte de groupe** dédiée (file neuve, éventuellement sur un autre relais) ; la
-  graine d'envoi est enregistrée par `KEY` pour que les membres puissent signer leurs dépôts. La carte est
-  connue des seuls membres (chiffrée dans l'arbre MLS).
+  Chaque membre a une **boîte de groupe** dédiée (file neuve, éventuellement sur un autre relais). La
+  graine d'envoi de la carte ne sert qu'au **Welcome** (le nouveau venu n'a pas encore l'époque). La carte
+  est connue des seuls membres (chiffrée dans l'arbre MLS).
+- **Clé d'envoi des boîtes par époque** (red team RT-12) : à chaque époque MLS, la graine d'envoi de la
+  boîte d'un membre est `MLS-Exporter("pm-inbox-sender-v1", send_id de la boîte, 32)` (exportateur MLS,
+  RFC 9420 §8.5 ; aucune construction maison). Chaque membre ré-enregistre par `KEY` la clé publique
+  correspondante dès qu'il change d'époque (création, arrivée, commit fusionné, et à chaque relève tant que
+  ce n'est pas fait). Un membre retiré ne connaît pas les nouvelles époques : ses dépôts sont refusés par
+  le relais dès que la boîte a été ré-enregistrée. Les commits sont déposés avec les graines de l'époque
+  qui se ferme ; les messages applicatifs avec celles de l'époque courante, puis, en cas de refus (boîte
+  pas encore ré-enregistrée par un membre hors ligne), avec celles de l'époque précédente (une seule
+  conservée). Un dépôt refusé reste dans la file d'attente locale avec sa graine et est retenté au plus
+  32 fois (graine mémorisée, puis courante, puis précédente).
 - **Rôles** : l'administrateur est le créateur (feuille 0), seul autorisé à valider un commit
   (ajout, retrait). Tout commit d'un autre membre est ignoré sans réponse. L'administrateur ne peut pas se
   retirer lui-même ; un membre peut quitter (effacement local de l'état et de sa boîte).

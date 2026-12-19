@@ -162,7 +162,9 @@ sans plantage.
    état de confiance étaient en mémoire ; un redémarrage du client perdait les conversations. Le relais aussi est en mémoire (choix assumé) :
    un redémarrage perd **toutes les files**, pas seulement les blobs en attente (correction de la red team,
    constat RT-13) : chaque conversation hébergée sur ce relais est rompue et doit être rétablie par une
-   nouvelle invitation. Le client le signale désormais (`Event::QueueLost`) au lieu de croire la file vide.
+   nouvelle invitation. Le client le signale désormais (`Event::QueueLost`) au lieu de croire la file vide,
+   et rétablit seul la file quand celle du contact est sur un autre relais qui a tenu (`Handshake::Move`,
+   `Event::QueueRestored`).
 3. **Effacement des clés à la suppression d'un contact** : *corrigé en tâche 17* — magasins propres
    (`pm_core::contact_keys`) : sessions sérialisées dans des tampons `Zeroizing` (écrasées à chaque pas du
    ratchet et à la suppression), clé d'identité du contact réellement supprimée (test unitaire). Reste :
@@ -400,7 +402,7 @@ Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 16 constats.
 |---|---|---|
 | critique | — | — |
 | haute | RT-01 (rejeu de la preuve de travail) | **RT-06** (quotas globaux épuisables), **RT-15** (corrélation des dépôts malgré le bruit) : décision du propriétaire demandée (règle 10) |
-| moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-13 (signalement), RT-16 | RT-12 (membre retiré qui dépose encore), RT-13 (rétablissement automatique) |
+| moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-16 | — (RT-13 : pas de rétablissement si les deux sens sont sur le même relais) |
 | basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
 
 Outils ajoutés : cargo-mutants (survivants du code de sécurité couverts par des tests), fuzzing avec

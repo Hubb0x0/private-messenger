@@ -148,6 +148,13 @@ pub enum Event {
         /// Contact.
         contact: ContactId,
     },
+    /// Notre file de réception pour ce contact avait disparu : une nouvelle file a été créée sur le
+    /// même relais et annoncée au contact par sa propre file (red team RT-13). La conversation
+    /// continue ; les messages déposés pendant la panne sont perdus.
+    QueueRestored {
+        /// Contact.
+        contact: ContactId,
+    },
     /// Un contact a partagé une clé de groupe : il peut être ajouté à un groupe
     /// ([`Messenger::add_member`]).
     KeyPackageReceived {
@@ -475,6 +482,10 @@ pub struct Messenger {
     wake: Option<WakeRegistration>,
     /// Contacts dont la perte de file a déjà été signalée (en mémoire seulement).
     lost: HashSet<ContactId>,
+    /// Contacts dont la file a déjà fait l'objet d'une tentative de rétablissement pendant ce lancement
+    /// (en mémoire seulement) : un relais qui répondrait « refusé » à volonté ne peut déclencher qu'un
+    /// seul rétablissement par contact et par lancement (RT-13).
+    restored: HashSet<ContactId>,
 }
 
 impl std::fmt::Debug for Messenger {
@@ -494,6 +505,7 @@ impl Messenger {
             groups: Groups::new(),
             wake: None,
             lost: HashSet::new(),
+            restored: HashSet::new(),
         })
     }
 
@@ -590,6 +602,7 @@ impl Messenger {
             groups,
             wake,
             lost: HashSet::new(),
+            restored: HashSet::new(),
         })
     }
 
@@ -1131,12 +1144,21 @@ impl Messenger {
                     Some(c.recv.auth.key()),
                 )?;
                 let Response::Msg { blob_id, blob } = response else {
-                    // « Refusé » à une relève signée de notre propre file : elle n'existe plus.
+                    // « Refusé » à une relève signée de notre propre file : elle n'existe plus. On la
+                    // remplace et on l'annonce par la file du contact (une tentative par lancement) ;
+                    // sinon, la perte est signalée.
                     if response == Response::Err(pm_proto::ErrorCode::Refused) {
-                        if self.lost.insert(id.clone()) {
-                            events.push(Event::QueueLost {
-                                contact: id.clone(),
-                            });
+                        if !self.lost.contains(&id) {
+                            if self.restored.insert(id.clone()) && self.restore_queue(link, &id)? {
+                                events.push(Event::QueueRestored {
+                                    contact: id.clone(),
+                                });
+                            } else {
+                                self.lost.insert(id.clone());
+                                events.push(Event::QueueLost {
+                                    contact: id.clone(),
+                                });
+                            }
                         }
                     } else {
                         self.lost.remove(&id);
@@ -1421,6 +1443,27 @@ impl Messenger {
                     contact: id.clone(),
                 }))
             }
+            // Le contact a remplacé sa file de réception disparue (RT-13) : nos envois y vont
+            // désormais. Seulement une conversation établie, et par la session authentifiée.
+            (
+                Stage::Ready,
+                Handshake::Move {
+                    relay,
+                    send_id,
+                    queue_key,
+                    sender_seed,
+                },
+            ) => {
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.send = Some(SendQueue {
+                        relay,
+                        send_id,
+                        auth: AuthSeed::from_bytes(&sender_seed),
+                        key: queue_key,
+                    });
+                }
+                Ok(None)
+            }
             (Stage::AwaitingReady, Handshake::Ready) => {
                 self.set_stage(id, Stage::Ready);
                 Ok(Some(Event::ContactConnected {
@@ -1428,6 +1471,78 @@ impl Messenger {
                 }))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// Remplace notre file de réception disparue pour ce contact (conversation établie) : nouvelle
+    /// file sur le même relais, clé d'envoi enregistrée, annonce `Handshake::Move` déposée dans la file
+    /// du contact. `Ok(false)` si c'est impossible (conversation non établie, relais qui refuse, file du
+    /// contact disparue elle aussi) : la nouvelle file est alors détruite. Erreur réseau : propagée, la
+    /// relève suivante réessaiera.
+    fn restore_queue(&mut self, link: &mut dyn RelayLink, id: &ContactId) -> Result<bool> {
+        let Some(c) = self.contacts.get(id) else {
+            return Ok(false);
+        };
+        if c.stage != Stage::Ready || c.send.is_none() {
+            return Ok(false);
+        }
+        let relay = c.recv.relay.clone();
+        let new = match create_queue(link, &relay, self.queue_lifetime) {
+            Ok(q) => q,
+            Err(Error::Network) => {
+                // Relais injoignable : nouvelle tentative à la relève suivante.
+                self.restored.remove(id);
+                return Err(Error::Network);
+            }
+            Err(_) => return Ok(false),
+        };
+        let sender = random_auth()?;
+        let keyed = expect_ok(link.request(
+            &relay,
+            Command::Key {
+                recv_id: new.recv_id,
+                sender_pub: sender.key().public(),
+            },
+            Some(new.auth.key()),
+        ));
+        let announce = Handshake::Move {
+            relay,
+            send_id: new.send_id,
+            queue_key: new.key.clone(),
+            sender_seed: zeroize::Zeroizing::new(*sender.expose()),
+        };
+        // La nouvelle file est en place avant l'annonce : l'état enregistré au moment du dépôt
+        // (point de reprise de `send_plain`) la contient déjà.
+        let old = match self.contacts.get_mut(id) {
+            Some(c) => std::mem::replace(&mut c.recv, new),
+            None => return Ok(false),
+        };
+        let sent = match keyed {
+            Ok(()) => announce
+                .encode()
+                .and_then(|plain| self.send_plain(link, id, &plain)),
+            Err(e) => Err(e),
+        };
+        match sent {
+            Ok(()) => {
+                // Au mieux : si le relais avait menti, l'ancienne file existe encore ; elle est détruite.
+                let _ = delete_queue(link, &old);
+                Ok(true)
+            }
+            Err(e) => {
+                let Some(c) = self.contacts.get_mut(id) else {
+                    return Ok(false);
+                };
+                let new = std::mem::replace(&mut c.recv, old);
+                // Au mieux : une file restée orpheline expire d'elle-même (inactivité).
+                let _ = delete_queue(link, &new);
+                if matches!(e, Error::Network) {
+                    self.restored.remove(id);
+                    Err(Error::Network)
+                } else {
+                    Ok(false)
+                }
+            }
         }
     }
 

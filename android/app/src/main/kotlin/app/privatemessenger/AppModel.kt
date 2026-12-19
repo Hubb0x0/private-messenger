@@ -658,6 +658,8 @@ class AppModel(
                 is MessengerEvent.ContactExpired -> notice = "Un contact inactif a été supprimé."
                 is MessengerEvent.QueueLost ->
                     notice = "Un relais a perdu une file de réception : ce contact ne peut plus vous écrire. Échangez une nouvelle invitation."
+                is MessengerEvent.QueueRestored ->
+                    notice = "Un relais a perdu une file de réception : elle a été remplacée automatiquement. Les messages envoyés pendant la panne sont perdus."
                 else -> Unit
             }
         }

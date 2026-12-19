@@ -311,7 +311,7 @@ fn forged_and_replayed_traffic_triggers_nothing() {
     }
 
     // Réponses incohérentes du relais : erreur ou arrêt de la relève, jamais de commande.
-    for bogus in [Bogus::Hello, Bogus::Ids, Bogus::Err] {
+    for bogus in [Bogus::Hello, Bogus::Ids] {
         s.net.bogus = Some(bogus);
         s.net.log.clear();
         let _ = s.alice.poll(&mut s.net, NOW);
@@ -322,6 +322,56 @@ fn forged_and_replayed_traffic_triggers_nothing() {
                 .all(|c| matches!(c, Command::Recv { .. } | Command::Ack { .. }))
         );
     }
+    // « Refusé » à la relève : le relais prétend que la file d'Alice a disparu. Seule action prévue
+    // (RT-13, PROTOCOL §4.2) : un rétablissement, et un seul par lancement — nouvelle file sur le même
+    // relais, sa clé d'envoi, l'annonce dans la file de Bob, destruction de l'ancienne file. Le relais
+    // ne peut pas le répéter à volonté (DECISIONS, RT-13, règle 6).
+    s.net.bogus = Some(Bogus::Err);
+    s.net.log.clear();
+    assert_eq!(
+        s.alice.poll(&mut s.net, NOW).unwrap(),
+        vec![Event::QueueRestored {
+            contact: s.b.clone()
+        }]
+    );
+    let restore: Vec<_> = s
+        .net
+        .log
+        .iter()
+        .filter(|c| !matches!(c, Command::Recv { .. } | Command::Ack { .. }))
+        .collect();
+    assert!(
+        matches!(
+            restore.as_slice(),
+            [Command::New { .. }, Command::Key { .. }, Command::Send { send_id, .. }, Command::Del { .. }]
+                if *send_id == bob_queue
+        ),
+        "rétablissement attendu : {restore:?}"
+    );
+    // S'il continue de mentir : la perte est signalée une fois, et plus rien n'est tenté.
+    for round in 0..3 {
+        s.net.bogus = Some(Bogus::Err);
+        s.net.log.clear();
+        let expected = if round == 0 {
+            vec![Event::QueueLost {
+                contact: s.b.clone(),
+            }]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            s.alice.poll(&mut s.net, NOW).unwrap(),
+            expected,
+            "une seule fois"
+        );
+        assert!(
+            s.net
+                .log
+                .iter()
+                .all(|c| matches!(c, Command::Recv { .. } | Command::Ack { .. }))
+        );
+    }
+    s.net.bogus = None;
 
     // La conversation légitime continue.
     let m = text("toujours la");

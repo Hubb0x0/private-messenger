@@ -982,3 +982,28 @@ Résultat boucle : voir le dernier commit de la branche `claude/redteam` (build,
 audit, deny, semgrep, fuzz, APK, CI).
 Notes : 16 constats (1 haute corrigée, 2 hautes ouvertes, 9 moyennes corrigées dont une partiellement,
 1 moyenne ouverte, 2 basses corrigées, 1 basse ouverte).
+
+## Red team, suites — RT-12, RT-13, zones prioritaires de l'audit externe (décisions du propriétaire)
+Statut : terminée (RT-06 et RT-15 : conceptions présentées au propriétaire avant tout code).
+Plan : RT-12 — clé d'envoi des boîtes de groupe dérivée de chaque époque MLS (exportateur) et
+ré-enregistrée par `KEY` devenu remplaçable par le destinataire ; RT-13 — rétablissement automatique
+d'une file perdue par l'annonce `Handshake::Move` (type 15) déposée dans la file du contact ;
+EXTERNAL_AUDIT — zones P1 (code C de décompression exposé au réseau, `ring`) et P2 (RT-14).
+Fichiers : `relay/src/state.rs`, `core/src/{group,handshake,messenger,snapshot}.rs`, `ffi/src/lib.rs`,
+`AppModel.kt`, tests `relay/tests/state.rs`, `core/tests/hostile_relay.rs`,
+`redteam/tests/restart_attacks.rs`, docs.
+Risques sécurité : `KEY` remplaçable (→ seul le destinataire, test) ; action déclenchée par une réponse
+du relais (→ une seule fois par contact et par lancement, test du relais hostile) ; nouveau format
+(→ décodage strict, fuzzing) ; secrets dans le nouveau message (→ `Zeroizing`, `Debug` masqué, test).
+Tests d'abord : `rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` (échouait : dépôt
+accepté), `rt13_a_lost_queue_is_restored_through_the_other_direction` (échouait : `QueueLost`),
+`rt13_without_a_surviving_direction_the_loss_is_reported_and_nothing_leaks`, `move_is_strict`.
+Deux tests modifiés, justifiés dans DECISIONS (règle 6) : `only_one_unsigned_deposit_and_none_after_key`
+et `forged_and_replayed_traffic_triggers_nothing` (qui a trouvé le rétablissement répétable à volonté).
+Résultat boucle : build ✅ (0 warning) tests ✅ (66 suites, 0 échec, 0 ignoré) clippy ✅ fmt ✅ audit ✅
+deny ✅ (aucune dépendance ajoutée) semgrep ✅ (44 règles, 149 fichiers, 0 constat) fuzz ✅ (332 s
+chacun, 0 plantage : `snapshot` v3 23 449 196 exécutions, `relay_sessions` 99 257, `handshake` avec le
+type 15 5 291 355) revue ✅ démo ✅ (tests de bout en bout à deux relais ; APK : voir commit).
+Revue (checklist §7) : aucune crypto maison (exportateur MLS d'OpenMLS) ; décodage strict ; aucun
+journal ; graine transmise uniquement chiffrée par libsignal ; le relais ne peut pas forger l'annonce ;
+aucun destinataire caché ; nouvelle métadonnée (ré-inscriptions `KEY`, rétablissement) dans THREAT_MODEL.

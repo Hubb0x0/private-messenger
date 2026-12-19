@@ -315,6 +315,12 @@ pub enum MessengerEvent {
         /// Contact.
         contact: String,
     },
+    /// Notre file de réception disparue a été remplacée et annoncée au contact (red team RT-13) : la
+    /// conversation continue ; les messages déposés pendant la panne sont perdus.
+    QueueRestored {
+        /// Contact.
+        contact: String,
+    },
     /// Un contact a partagé sa clé de groupe.
     GroupKeyReceived {
         /// Contact.
@@ -643,6 +649,9 @@ impl Inner {
                 }
             }
             Event::QueueLost { contact } => MessengerEvent::QueueLost {
+                contact: hex(contact.as_bytes()),
+            },
+            Event::QueueRestored { contact } => MessengerEvent::QueueRestored {
                 contact: hex(contact.as_bytes()),
             },
             Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {

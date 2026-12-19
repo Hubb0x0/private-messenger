@@ -7,13 +7,16 @@
 //! | octets | champ |
 //! |---|---|
 //! | 0 | version (= 1) |
-//! | 1 | type : 8 demande, 9 acceptation, 10 prêt |
+//! | 1 | type : 8 demande, 9 acceptation, 10 prêt, 15 file déplacée |
 //! | 2..4 | réservé (zéros) |
 //! | 4.. | charge utile, puis zéros jusqu'à la fin |
 //!
 //! Charges utiles : demande = longueur u8 + adresse du relais de réponse + `send_id` (32 o) + clé de
-//! file (32 o) + clé publique d'envoi (32 o) ; acceptation = clé publique d'envoi (32 o) ; prêt = vide.
+//! file (32 o) + clé publique d'envoi (32 o) ; acceptation = clé publique d'envoi (32 o) ; prêt = vide ;
+//! file déplacée = longueur u8 + adresse du relais + `send_id` (32 o) + clé de file (32 o) + graine
+//! d'envoi (32 o) (red team RT-13 : notre file de réception a disparu, elle est remplacée).
 
+use pm_proto::secrets::AUTH_SEED_LEN;
 use pm_proto::{PUB_LEN, QUEUE_ID_LEN, SendId};
 use zeroize::Zeroizing;
 
@@ -25,11 +28,12 @@ use crate::secrets::{QUEUE_KEY_LEN, QueueKey};
 const KIND_REQUEST: u8 = 8;
 const KIND_ACCEPT: u8 = 9;
 const KIND_READY: u8 = 10;
+const KIND_MOVE: u8 = 15;
 const HEADER_LEN: usize = 4;
 
 /// Indique si un message déchiffré est un message de poignée de main (d'après son type).
 pub fn is_handshake(plain: &[u8]) -> bool {
-    matches!(plain.get(1), Some(&(KIND_REQUEST..=KIND_READY)))
+    matches!(plain.get(1), Some(&(KIND_REQUEST..=KIND_READY | KIND_MOVE)))
 }
 
 /// Message de poignée de main.
@@ -53,6 +57,19 @@ pub enum Handshake {
     },
     /// Confirmation finale : les deux files sont sécurisées.
     Ready,
+    /// Notre file de réception a disparu (relais redémarré) : voici sa remplaçante, avec la graine
+    /// d'envoi dont la clé publique y est déjà enregistrée. Envoyé par la file du contact, seulement
+    /// une fois la conversation établie (red team RT-13).
+    Move {
+        /// Relais de la nouvelle file.
+        relay: RelayAddress,
+        /// Identifiant de dépôt de la nouvelle file.
+        send_id: SendId,
+        /// Clé de la nouvelle file.
+        queue_key: QueueKey,
+        /// Graine d'envoi (clé publique déjà enregistrée par `KEY`).
+        sender_seed: Zeroizing<[u8; AUTH_SEED_LEN]>,
+    },
 }
 
 impl std::fmt::Debug for Handshake {
@@ -61,6 +78,7 @@ impl std::fmt::Debug for Handshake {
             Handshake::Request { .. } => "Handshake::Request(<masqué>)",
             Handshake::Accept { .. } => "Handshake::Accept(<masqué>)",
             Handshake::Ready => "Handshake::Ready",
+            Handshake::Move { .. } => "Handshake::Move(<masqué>)",
         })
     }
 }
@@ -78,12 +96,18 @@ impl Handshake {
                 sender_pub,
             } => {
                 out.extend_from_slice(&[KIND_REQUEST, 0, 0]);
-                let r = relay.as_str().as_bytes();
-                out.push(u8::try_from(r.len()).map_err(|_| Error::Malformed)?);
-                out.extend_from_slice(r);
-                out.extend_from_slice(send_id.as_bytes());
-                out.extend_from_slice(queue_key.expose());
+                push_queue(&mut out, relay, send_id, queue_key)?;
                 out.extend_from_slice(sender_pub);
+            }
+            Handshake::Move {
+                relay,
+                send_id,
+                queue_key,
+                sender_seed,
+            } => {
+                out.extend_from_slice(&[KIND_MOVE, 0, 0]);
+                push_queue(&mut out, relay, send_id, queue_key)?;
+                out.extend_from_slice(sender_seed.as_slice());
             }
             Handshake::Accept { sender_pub } => {
                 out.extend_from_slice(&[KIND_ACCEPT, 0, 0]);
@@ -109,25 +133,27 @@ impl Handshake {
         }
         let msg = match Some(kind) {
             Some(&KIND_REQUEST) => {
-                let (&rlen, r) = rest.split_first().ok_or(Error::Malformed)?;
-                let (relay, r) = r
-                    .split_at_checked(usize::from(rlen))
-                    .ok_or(Error::Malformed)?;
-                let relay = std::str::from_utf8(relay).map_err(|_| Error::Malformed)?;
-                let relay = RelayAddress::new(relay)?;
-                let (send_id, r) = r
-                    .split_first_chunk::<QUEUE_ID_LEN>()
-                    .ok_or(Error::Malformed)?;
-                let (key, r) = r
-                    .split_first_chunk::<QUEUE_KEY_LEN>()
-                    .ok_or(Error::Malformed)?;
+                let (relay, send_id, queue_key, r) = read_queue(rest)?;
                 let (sender_pub, r) = r.split_first_chunk::<PUB_LEN>().ok_or(Error::Malformed)?;
                 rest = r;
                 Handshake::Request {
                     relay,
-                    send_id: SendId::from_bytes(*send_id),
-                    queue_key: QueueKey::from_bytes(key),
+                    send_id,
+                    queue_key,
                     sender_pub: *sender_pub,
+                }
+            }
+            Some(&KIND_MOVE) => {
+                let (relay, send_id, queue_key, r) = read_queue(rest)?;
+                let (seed, r) = r
+                    .split_first_chunk::<AUTH_SEED_LEN>()
+                    .ok_or(Error::Malformed)?;
+                rest = r;
+                Handshake::Move {
+                    relay,
+                    send_id,
+                    queue_key,
+                    sender_seed: Zeroizing::new(*seed),
                 }
             }
             Some(&KIND_ACCEPT) => {
@@ -149,6 +175,43 @@ impl Handshake {
     }
 }
 
+/// Écrit l'adresse d'une file : longueur u8 + relais + `send_id` + clé de file.
+fn push_queue(
+    out: &mut Vec<u8>,
+    relay: &RelayAddress,
+    send_id: &SendId,
+    queue_key: &QueueKey,
+) -> Result<()> {
+    let r = relay.as_str().as_bytes();
+    out.push(u8::try_from(r.len()).map_err(|_| Error::Malformed)?);
+    out.extend_from_slice(r);
+    out.extend_from_slice(send_id.as_bytes());
+    out.extend_from_slice(queue_key.expose());
+    Ok(())
+}
+
+/// Lit l'adresse d'une file écrite par [`push_queue`] ; renvoie aussi la suite.
+fn read_queue(bytes: &[u8]) -> Result<(RelayAddress, SendId, QueueKey, &[u8])> {
+    let (&rlen, r) = bytes.split_first().ok_or(Error::Malformed)?;
+    let (relay, r) = r
+        .split_at_checked(usize::from(rlen))
+        .ok_or(Error::Malformed)?;
+    let relay = std::str::from_utf8(relay).map_err(|_| Error::Malformed)?;
+    let relay = RelayAddress::new(relay)?;
+    let (send_id, r) = r
+        .split_first_chunk::<QUEUE_ID_LEN>()
+        .ok_or(Error::Malformed)?;
+    let (key, r) = r
+        .split_first_chunk::<QUEUE_KEY_LEN>()
+        .ok_or(Error::Malformed)?;
+    Ok((
+        relay,
+        SendId::from_bytes(*send_id),
+        QueueKey::from_bytes(key),
+        r,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +229,12 @@ mod tests {
                 sender_pub: [3; 32],
             },
             Handshake::Ready,
+            Handshake::Move {
+                relay: RelayAddress::new("def.onion:5223").unwrap(),
+                send_id: SendId::from_bytes([5; 32]),
+                queue_key: QueueKey::random().unwrap(),
+                sender_seed: Zeroizing::new([6; 32]),
+            },
         ]
     }
 
@@ -205,7 +274,22 @@ mod tests {
 
     #[test]
     fn debug_masks_secrets() {
-        let s = format!("{:?}", samples()[0]);
-        assert!(!s.contains("onion"));
+        for h in samples() {
+            let s = format!("{h:?}");
+            assert!(!s.contains("onion") && !s.contains('6') && !s.contains('5'));
+        }
+    }
+
+    /// Une annonce de file tronquée (graine incomplète) ou suivie d'octets non nuls est refusée.
+    #[test]
+    fn move_is_strict() {
+        let e = samples()[3].encode().unwrap();
+        let len = 4 + 1 + "def.onion:5223".len() + 32 + 32 + 32;
+        let mut bad = e.to_vec();
+        bad[len] = 1;
+        assert!(Handshake::decode(&bad).is_err());
+        let mut short = e.to_vec();
+        short[4] = 200; // longueur du relais au-delà des données
+        assert!(Handshake::decode(&short).is_err());
     }
 }

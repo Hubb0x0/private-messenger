@@ -178,6 +178,9 @@ Tableau mis à jour à chaque tâche (règle : aucune nouvelle métadonnée sans
 | Classe d'inactivité d'une file (limite du relais, 7 ou 30 jours) | Opérateur du relais | Trois valeurs seulement, la plupart des files ayant la valeur par défaut : partitionne grossièrement les utilisateurs d'un relais, ne relie pas deux files entre elles de façon fiable | Tâche 17 |
 | Disparition d'une file (`DEL` ou expiration) | Opérateur du relais | Ne dit ni à qui elle appartenait ni pourquoi (suppression, contact expiré, application abandonnée) | Tâche 17 |
 | Nombre de dépôts identiques au même moment dans plusieurs files (diffusion de groupe) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Révèle qu'elles appartiennent probablement à un même groupe et un ordre de grandeur de sa taille sur ce relais ; atténué par des boîtes sur des relais différents, Tor et le bruit de trafic ; le relais ne voit ni la liste complète ni la taille globale | Tâche 18 |
+| `KEY` signés sur plusieurs files peu après un même instant (ré-inscription des boîtes de groupe à chaque époque MLS) | Opérateur d'un relais hébergeant plusieurs boîtes d'un même groupe | Même information que la ligne précédente (boîtes d'un même groupe, changement de composition) ; les ré-inscriptions suivent la relève de chaque membre, pas le commit lui-même ; atténué par Tor et des boîtes sur des relais différents | RT-12 |
+| Après un redémarrage, `RECV` refusé puis `NEW` et `KEY` dans la même session (rétablissement automatique d'une file) | Opérateur du relais redémarré (qui garderait ses anciens journaux) | Relie l'ancienne file à la nouvelle (même destinataire, ce qu'il savait déjà pour l'ancienne) ; ne révèle pas le contact, dont la file est sur un autre relais ; un opérateur qui redémarre exprès n'apprend rien de plus qu'en gardant les files | RT-13 |
+| Un relais qui répond « refusé » à une relève provoque un dépôt (annonce de file déplacée) dans la file du contact, sur un autre relais, à l'instant de son choix | Opérateur du relais, de connivence avec celui du contact | Relie la file de l'utilisateur à celle du contact (une fois par contact et par lancement, test `forged_and_replayed_traffic_triggers_nothing`) ; sans connivence, rien ; n'ajoute rien à ce que révèle l'heure des dépôts tant que la substitution du bruit (RT-15) n'est pas en place | RT-13 |
 | Rafale de blocs arrondie (taille d'un commit ou d'un Welcome) | Opérateur du relais | Puissance de deux de blocs : distingue grossièrement un changement de membres d'un message | Tâche 18 |
 | Instants de réveil d'un appareil (si réveils activés) | Le distributeur et le serveur UnifiedPush ; opérateur du relais de réveil | Aucun contenu, aucune conversation, aucun compteur ; délai aléatoire, regroupement, plafond horaire, réveils factices optionnels ; désactivé par défaut (voir « Réveils ») | Tâches 21/22 bis |
 | Nombre de contacts qui réveillent une inscription (en volume) | Opérateur du relais de réveil | Les `WAKE` passent par Tor, sans signature ni identité ; le relais voit un volume, pas qui | Tâches 21/22 bis |
@@ -206,8 +209,10 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Les membres se connaissent** : chaque carte (boîte, clé de file, nom affiché) est visible de tous les
   membres. Un membre peut déposer dans la boîte d'un autre. Un **ancien membre** garde ces cartes : il ne
   peut plus lire ni produire de message accepté (nouvelle époque MLS, test
-  `a_removed_member_colluding_with_the_relay_reads_nothing_new`), mais peut encore remplir des boîtes de
-  blobs rejetés tant qu'elles ne sont pas renouvelées (rotation des boîtes : Phase 6).
+  `a_removed_member_colluding_with_the_relay_reads_nothing_new`). Il ne peut plus non plus déposer dans
+  les boîtes : leur clé d'envoi est dérivée de chaque époque MLS et ré-enregistrée par chaque membre
+  (red team RT-12, test `rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes`), sauf pendant la
+  courte fenêtre qui précède la ré-inscription de chaque boîte (relève suivante de son propriétaire).
 - **Administrateur unique** : il choisit qui entre (avec le consentement de la personne ajoutée) et voit
   la liste des membres ; un commit d'un autre membre est ignoré (test
   `a_commit_from_a_non_administrator_is_ignored`). Pas de transfert du rôle ni de co-administrateurs.

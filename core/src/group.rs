@@ -73,6 +73,11 @@ const MAX_FRAMES: usize = 8;
 const MAX_PARTIALS: usize = 8;
 const MAX_EARLY: usize = 32;
 const MAX_OUTBOX: usize = 256;
+/// Relèves au plus pendant lesquelles un dépôt refusé est retenté (la boîte du destinataire n'a peut-être
+/// pas encore adopté la clé de l'époque ; au-delà, le membre est considéré comme parti).
+const MAX_DEPOSIT_TRIES: u8 = 32;
+/// Libellé de l'exporteur MLS qui dérive la graine d'envoi d'une boîte pour l'époque courante (RT-12).
+const INBOX_SENDER_LABEL: &str = "pm-inbox-sender-v1";
 /// Nombre maximal de groupes relus d'un instantané (garde-fou).
 const MAX_GROUPS: usize = 4096;
 
@@ -457,10 +462,62 @@ pub fn check_member_card(bytes: &[u8]) -> Result<()> {
     MemberCard::parse(bytes).map(|_| ())
 }
 
-/// Dépôt en attente (réseau injoignable).
+/// Dépôt en attente (réseau injoignable, boîte pleine, ou boîte pas encore passée à la nouvelle époque).
 struct Outgoing {
     card: MemberCard,
     frame: Vec<u8>,
+    /// Graine d'envoi utilisée au premier essai (celle de l'époque d'envoi).
+    seed: Zeroizing<[u8; SEED_LEN]>,
+    /// Essais refusés déjà faits.
+    tries: u8,
+}
+
+/// Graine d'envoi de la boîte `send_id` pour l'époque courante du groupe : exporteur MLS (RFC 9420
+/// §8.5), connu des seuls membres de cette époque. Chaque membre enregistre la clé publique qui en dérive
+/// sur sa boîte à chaque changement d'époque ; un membre retiré ne connaît pas l'exporteur des époques
+/// suivantes et ne peut donc plus déposer (red team RT-12). La graine de la carte ne sert qu'au Welcome.
+fn epoch_seed(
+    mls: &MlsGroup,
+    provider: &MlsProvider,
+    send_id: &SendId,
+) -> Result<Zeroizing<[u8; SEED_LEN]>> {
+    let secret = Zeroizing::new(
+        mls.export_secret(
+            provider.crypto(),
+            INBOX_SENDER_LABEL,
+            send_id.as_bytes(),
+            SEED_LEN,
+        )
+        .map_err(|_| Error::Crypto)?,
+    );
+    let mut seed = Zeroizing::new([0u8; SEED_LEN]);
+    seed.copy_from_slice(secret.get(..SEED_LEN).ok_or(Error::Crypto)?);
+    Ok(seed)
+}
+
+/// Enregistre sur sa propre boîte la clé d'envoi de l'époque courante, si ce n'est pas déjà fait.
+/// Sans réseau, rien n'est changé : la relève suivante recommence.
+fn rekey_inbox(
+    link: &mut dyn RelayLink,
+    provider: &MlsProvider,
+    state: &mut GroupState,
+) -> Result<()> {
+    let epoch = state.mls.epoch().as_u64();
+    if state.keyed_epoch == Some(epoch) {
+        return Ok(());
+    }
+    let mut seed = epoch_seed(&state.mls, provider, &state.inbox.send_id)?;
+    let sender = AuthKey::from_seed(&mut seed);
+    expect_ok(link.request(
+        &state.inbox.relay,
+        Command::Key {
+            recv_id: state.inbox.recv_id,
+            sender_pub: sender.public(),
+        },
+        Some(state.inbox.auth.key()),
+    ))?;
+    state.keyed_epoch = Some(epoch);
+    Ok(())
 }
 
 /// État local d'un groupe.
@@ -472,6 +529,24 @@ struct GroupState {
     /// Messages MLS d'une époque future, rejoués après le prochain commit.
     early: Vec<Vec<u8>>,
     outbox: Vec<Outgoing>,
+    /// Époque dont la clé d'envoi est enregistrée sur la boîte (`None` : graine de la carte).
+    keyed_epoch: Option<u64>,
+    /// Graines d'envoi de l'époque précédente, par boîte : un membre qui n'a pas encore relevé le
+    /// dernier commit garde l'ancienne clé sur sa boîte ; on la réessaie pour ne pas retarder les
+    /// messages. N'ouvre rien à un membre retiré, qui connaît déjà cette époque.
+    previous: Vec<(SendId, Zeroizing<[u8; SEED_LEN]>)>,
+}
+
+impl GroupState {
+    /// Retient les graines de l'époque courante, juste avant d'en changer.
+    fn remember_epoch(&mut self, provider: &MlsProvider) {
+        let own = self.mls.own_leaf_index();
+        self.previous = epoch_targets(&self.mls, provider, &[own])
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(card, seed)| (card.send_id, seed))
+            .collect();
+    }
 }
 
 /// Clé de groupe partagée, en attente d'une invitation (`Welcome`).
@@ -525,6 +600,20 @@ impl Groups {
             for o in &st.outbox {
                 w.bytes(&o.card.encode()?)?;
                 w.bytes(&o.frame)?;
+                w.raw(&*o.seed);
+                w.u8(o.tries);
+            }
+            match st.keyed_epoch {
+                None => w.u8(0),
+                Some(e) => {
+                    w.u8(1);
+                    w.u64(e);
+                }
+            }
+            w.len(st.previous.len())?;
+            for (send_id, seed) in &st.previous {
+                w.raw(send_id.as_bytes());
+                w.raw(&**seed);
             }
         }
         w.len(self.pending.len())?;
@@ -573,7 +662,31 @@ impl Groups {
                 let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
                 let frame = r.bytes()?.to_vec();
                 parse_frame(&frame).map_err(|_| Error::Corrupted)?;
-                outbox.push(Outgoing { card, frame });
+                let seed = Zeroizing::new(r.array::<SEED_LEN>()?);
+                let tries = r.u8()?;
+                if tries >= MAX_DEPOSIT_TRIES {
+                    return Err(Error::Corrupted);
+                }
+                outbox.push(Outgoing {
+                    card,
+                    frame,
+                    seed,
+                    tries,
+                });
+            }
+            let keyed_epoch = match r.u8()? {
+                0 => None,
+                1 => Some(r.u64()?),
+                _ => return Err(Error::Corrupted),
+            };
+            let n_previous = r.count()?;
+            if n_previous > MAX_GROUP_MEMBERS {
+                return Err(Error::Corrupted);
+            }
+            let mut previous = Vec::new();
+            for _ in 0..n_previous {
+                let send_id = SendId::from_bytes(r.array()?);
+                previous.push((send_id, Zeroizing::new(r.array::<SEED_LEN>()?)));
             }
             let state = GroupState {
                 mls,
@@ -582,6 +695,8 @@ impl Groups {
                 reassembly,
                 early,
                 outbox,
+                keyed_epoch,
+                previous,
             };
             if out.groups.insert(id, state).is_some() {
                 return Err(Error::Corrupted);
@@ -703,21 +818,29 @@ fn create_inbox(
     Ok((inbox, card))
 }
 
-/// Dépose un bloc dans la boîte d'un membre.
 /// Issue d'un dépôt dans la boîte d'un membre.
 enum Deposit {
     /// Accepté par le relais.
     Done,
-    /// Refusé définitivement (boîte supprimée : membre parti) : abandonné.
+    /// Réponse inattendue : abandonné.
     Gone,
+    /// Refusé : boîte supprimée (membre parti), ou boîte pas encore passée à la clé de cette époque
+    /// (le membre n'a pas encore relevé le commit). Retenté un nombre borné de fois.
+    Refused,
     /// À refaire plus tard : relais injoignable, ou boîte pleine. Une boîte pleine ne doit pas faire
     /// perdre un commit : le membre resterait à l'ancienne époque pour toujours (red team RT-10).
     Later { offline: bool },
 }
 
-fn deposit(link: &mut dyn RelayLink, card: &MemberCard, frame: &[u8]) -> Result<Deposit> {
+/// Dépose un bloc dans la boîte d'un membre, signé par la clé dérivée de `seed`.
+fn deposit(
+    link: &mut dyn RelayLink,
+    card: &MemberCard,
+    seed: &[u8; SEED_LEN],
+    frame: &[u8],
+) -> Result<Deposit> {
     let blob = seal_blob(&card.queue_key, &card.send_id, frame)?;
-    let mut seed = *card.sender_seed;
+    let mut seed = Zeroizing::new(*seed);
     let key = AuthKey::from_seed(&mut seed);
     Ok(
         match link.request(
@@ -730,33 +853,80 @@ fn deposit(link: &mut dyn RelayLink, card: &MemberCard, frame: &[u8]) -> Result<
         ) {
             Ok(Response::Ok) => Deposit::Done,
             Ok(Response::Err(pm_proto::ErrorCode::Quota)) => Deposit::Later { offline: false },
+            Ok(Response::Err(pm_proto::ErrorCode::Refused)) => Deposit::Refused,
             Err(Error::Network) => Deposit::Later { offline: true },
             Ok(_) | Err(_) => Deposit::Gone,
         },
     )
 }
 
-/// Envoie un message MLS à des membres. Un dépôt refusé (boîte supprimée : membre parti) est ignoré ;
-/// un dépôt sur une boîte pleine est mis en attente ; un dépôt impossible faute de réseau est mis en
-/// attente et [`Error::Network`] est renvoyé.
+/// Graine de l'époque précédente pour cette boîte, si elle diffère de `tried`.
+fn previous_seed<'a>(
+    previous: &'a [(SendId, Zeroizing<[u8; SEED_LEN]>)],
+    send_id: &SendId,
+    tried: &[u8; SEED_LEN],
+) -> Option<&'a [u8; SEED_LEN]> {
+    previous
+        .iter()
+        .find(|(id, seed)| id == send_id && **seed != *tried)
+        .map(|(_, seed)| &**seed)
+}
+
+/// Destinataire d'un envoi : sa carte et la graine qui signe les dépôts dans sa boîte.
+type Target = (MemberCard, Zeroizing<[u8; SEED_LEN]>);
+
+/// Cartes des membres (sauf `except`) avec la graine d'envoi de l'époque courante.
+fn epoch_targets(
+    mls: &MlsGroup,
+    provider: &MlsProvider,
+    except: &[LeafNodeIndex],
+) -> Result<Vec<Target>> {
+    member_cards(mls, except)
+        .into_iter()
+        .map(|card| {
+            let seed = epoch_seed(mls, provider, &card.send_id)?;
+            Ok((card, seed))
+        })
+        .collect()
+}
+
+/// Envoie un message MLS à des membres. Un dépôt refusé (boîte supprimée, ou pas encore passée à
+/// l'époque) ou sur une boîte pleine est mis en attente (retenté à la relève, borné) ; un dépôt
+/// impossible faute de réseau est mis en attente et [`Error::Network`] est renvoyé.
 fn fan_out(
     link: &mut dyn RelayLink,
     outbox: &mut Vec<Outgoing>,
-    cards: &[MemberCard],
+    previous: &[(SendId, Zeroizing<[u8; SEED_LEN]>)],
+    targets: &[Target],
     bytes: &[u8],
 ) -> Result<()> {
     let frames = split_frames(bytes)?;
     let mut offline = false;
-    for card in cards {
+    for (card, seed) in targets {
         for frame in &frames {
-            if let Ok(Deposit::Later { offline: now }) = deposit(link, card, frame) {
-                offline |= now;
+            let mut outcome = deposit(link, card, seed, frame);
+            if let Ok(Deposit::Refused) = outcome
+                && let Some(old) = previous_seed(previous, &card.send_id, seed)
+            {
+                outcome = deposit(link, card, old, frame);
+            }
+            let retry = match outcome {
+                Ok(Deposit::Later { offline: now }) => {
+                    offline |= now;
+                    true
+                }
+                Ok(Deposit::Refused) => true,
+                Ok(Deposit::Done | Deposit::Gone) | Err(_) => false,
+            };
+            if retry {
                 if outbox.len() >= MAX_OUTBOX {
                     outbox.remove(0);
                 }
                 outbox.push(Outgoing {
                     card: card.clone(),
                     frame: frame.clone(),
+                    seed: seed.clone(),
+                    tries: 0,
                 });
             }
         }
@@ -933,8 +1103,14 @@ impl Messenger {
                 reassembly: Reassembly::default(),
                 early: Vec::new(),
                 outbox: Vec::new(),
+                keyed_epoch: None,
+                previous: Vec::new(),
             },
         );
+        // Clé de l'époque 0 ; sans réseau, la relève suivante l'enregistrera.
+        if let Some(state) = self.groups.groups.get_mut(&id) {
+            let _ = rekey_inbox(link, &self.groups.provider, state);
+        }
         Ok(id)
     }
 
@@ -956,11 +1132,15 @@ impl Messenger {
         }
         let kp = groups.received.remove(contact).ok_or(Error::NotFound)?;
         let newcomer = MemberCard::of_leaf(kp.leaf_node()).ok_or(Error::Malformed)?;
-        let existing = member_cards(&state.mls, &[state.mls.own_leaf_index()]);
+        // Le Welcome est signé par la graine de la carte du nouveau membre (sa boîte n'a pas d'autre clé) ;
+        // le commit, par les clés de l'époque qu'il clôt (celle des boîtes des membres actuels).
+        let newcomer_seed = newcomer.sender_seed.clone();
+        let existing = epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
         let (commit, welcome, _) = state
             .mls
             .add_members(&groups.provider, &state.signer, &[kp])
             .map_err(|_| Error::Crypto)?;
+        state.remember_epoch(&groups.provider);
         state
             .mls
             .merge_pending_commit(&groups.provider)
@@ -973,8 +1153,15 @@ impl Messenger {
         link.checkpoint(self)?;
         let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
         // L'invitation d'abord : le nouveau membre la reçoit avant tout message de la nouvelle époque.
-        let a = fan_out(link, &mut state.outbox, &[newcomer], &welcome);
-        let b = fan_out(link, &mut state.outbox, &existing, &commit);
+        let a = fan_out(
+            link,
+            &mut state.outbox,
+            &[],
+            &[(newcomer, newcomer_seed)],
+            &welcome,
+        );
+        let b = fan_out(link, &mut state.outbox, &[], &existing, &commit);
+        let _ = rekey_inbox(link, &self.groups.provider, state);
         a.and(b)
     }
 
@@ -998,12 +1185,14 @@ impl Messenger {
         if !state.mls.members().any(|m| m.index == target) {
             return Err(Error::NotFound);
         }
-        // Le membre retiré reçoit aussi le commit : il apprend son retrait.
-        let recipients = member_cards(&state.mls, &[state.mls.own_leaf_index()]);
+        // Le membre retiré reçoit aussi le commit : il apprend son retrait. Clés de l'époque close.
+        let recipients =
+            epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
         let (commit, _, _) = state
             .mls
             .remove_members(&groups.provider, &state.signer, &[target])
             .map_err(|_| Error::Crypto)?;
+        state.remember_epoch(&groups.provider);
         state
             .mls
             .merge_pending_commit(&groups.provider)
@@ -1011,7 +1200,10 @@ impl Messenger {
         let commit = commit.tls_serialize_detached().map_err(|_| Error::Crypto)?;
         link.checkpoint(self)?;
         let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
-        fan_out(link, &mut state.outbox, &recipients, &commit)
+        let sent = fan_out(link, &mut state.outbox, &[], &recipients, &commit);
+        // Nouvelle clé sur sa propre boîte : le membre retiré ne peut plus y déposer.
+        let _ = rekey_inbox(link, &self.groups.provider, state);
+        sent
     }
 
     /// Envoie un message au groupe (texte, modification ou suppression, sans expiration ;
@@ -1028,7 +1220,8 @@ impl Messenger {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
-        let recipients = member_cards(&state.mls, &[state.mls.own_leaf_index()]);
+        let recipients =
+            epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
         let out = state
             .mls
             .create_message(&groups.provider, &state.signer, &plain)
@@ -1036,7 +1229,13 @@ impl Messenger {
         let bytes = out.tls_serialize_detached().map_err(|_| Error::Crypto)?;
         link.checkpoint(self)?;
         let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
-        fan_out(link, &mut state.outbox, &recipients, &bytes)
+        fan_out(
+            link,
+            &mut state.outbox,
+            &state.previous,
+            &recipients,
+            &bytes,
+        )
     }
 
     /// Quitte un groupe : état local et boîte de groupe détruits. Les autres membres ne sont pas
@@ -1095,12 +1294,36 @@ impl Messenger {
         link: &mut dyn RelayLink,
         events: &mut Vec<Event>,
     ) -> Result<()> {
+        let provider = &self.groups.provider;
         for state in self.groups.groups.values_mut() {
+            // Clé de l'époque sur sa boîte (si un essai précédent a échoué faute de réseau).
+            let _ = rekey_inbox(link, provider, state);
             let pending = std::mem::take(&mut state.outbox);
-            for item in pending {
-                if let Ok(Deposit::Later { .. }) | Err(Error::Network) =
-                    deposit(link, &item.card, &item.frame)
+            for mut item in pending {
+                let mut outcome = deposit(link, &item.card, &item.seed, &item.frame);
+                // Refusé avec la graine de l'époque d'envoi : le destinataire a peut-être déjà adopté
+                // une époque plus récente, que l'on connaît aussi.
+                if let Ok(Deposit::Refused) = outcome
+                    && let Ok(current) = epoch_seed(&state.mls, provider, &item.card.send_id)
+                    && *current != *item.seed
                 {
+                    outcome = deposit(link, &item.card, &current, &item.frame);
+                }
+                if let Ok(Deposit::Refused) = outcome
+                    && let Some(old) =
+                        previous_seed(&state.previous, &item.card.send_id, &item.seed)
+                {
+                    outcome = deposit(link, &item.card, old, &item.frame);
+                }
+                let keep = match outcome {
+                    Ok(Deposit::Later { .. }) | Err(Error::Network) => true,
+                    Ok(Deposit::Refused) => {
+                        item.tries = item.tries.saturating_add(1);
+                        item.tries < MAX_DEPOSIT_TRIES
+                    }
+                    Ok(Deposit::Done | Deposit::Gone) | Err(_) => false,
+                };
+                if keep {
                     state.outbox.push(item);
                 }
             }
@@ -1178,8 +1401,13 @@ impl Messenger {
                 reassembly: pending.reassembly,
                 early: Vec::new(),
                 outbox: Vec::new(),
+                keyed_epoch: None,
+                previous: Vec::new(),
             },
         );
+        if let Some(state) = self.groups.groups.get_mut(&id) {
+            let _ = rekey_inbox(link, &self.groups.provider, state);
+        }
         events.push(Event::GroupJoined { group: id.clone() });
         for bytes in pending.early {
             self.on_group_message(link, &id, bytes, events);
@@ -1244,11 +1472,13 @@ impl Messenger {
                 {
                     return;
                 }
+                state.remember_epoch(&groups.provider);
                 if state
                     .mls
                     .merge_staged_commit(&groups.provider, *commit)
                     .is_err()
                 {
+                    state.previous.clear();
                     return;
                 }
                 if !state.mls.is_active() {
@@ -1259,6 +1489,8 @@ impl Messenger {
                     events.push(Event::GroupRemoved { group: id.clone() });
                     return;
                 }
+                // Nouvelle époque : nouvelle clé d'envoi sur sa boîte (RT-12).
+                let _ = rekey_inbox(link, &groups.provider, state);
                 events.push(Event::GroupMembersChanged { group: id.clone() });
                 let early = std::mem::take(&mut state.early);
                 for bytes in early {
@@ -1548,6 +1780,60 @@ mod tests {
         assert_eq!(
             carol.poll(&mut net, NOW).unwrap(),
             vec![Event::GroupRemoved { group: g.clone() }]
+        );
+    }
+
+    /// Red team RT-12 : un membre retiré connaît la carte (relais, file, graine d'envoi) de chaque autre
+    /// membre. Après son retrait, et dès que la victime a relevé le commit, il ne doit plus pouvoir
+    /// déposer dans sa boîte (remplissage, tampon des messages « en avance », réassemblages évincés).
+    #[test]
+    fn rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes() {
+        let (mut net, mut alice, mut bob, carol, g) = world();
+        let bob_inbox = bob.groups.groups[&g].inbox.send_id;
+        let card = member_cards(&carol.groups.groups[&g].mls, &[])
+            .into_iter()
+            .find(|c| c.send_id == bob_inbox)
+            .unwrap();
+        // Toutes les clés que Carol peut connaître : la graine de la carte, et celles de ses époques.
+        let mut stolen = vec![*card.sender_seed];
+        stolen.push(
+            *epoch_seed(
+                &carol.groups.groups[&g].mls,
+                &carol.groups.provider,
+                &card.send_id,
+            )
+            .unwrap(),
+        );
+        let carol_index = carol.groups.groups[&g].mls.own_leaf_index().u32();
+        alice.remove_member(&mut net, &g, carol_index).unwrap();
+        bob.poll(&mut net, NOW).unwrap();
+        for seed in stolen {
+            let frame = vec![FRAME_NOISE];
+            let blob = seal_blob(&card.queue_key, &card.send_id, &frame).unwrap();
+            let mut seed = seed;
+            let key = AuthKey::from_seed(&mut seed);
+            let r = net
+                .request(
+                    &card.relay,
+                    Command::Send {
+                        send_id: card.send_id,
+                        blob,
+                    },
+                    Some(&key),
+                )
+                .unwrap();
+            assert_eq!(
+                r,
+                Response::Err(pm_proto::ErrorCode::Refused),
+                "dépôt accepté"
+            );
+        }
+        // Les membres restants, eux, continuent d'écrire à Bob.
+        alice.send_group(&mut net, &g, &text("sans Carol")).unwrap();
+        let ev = bob.poll(&mut net, NOW).unwrap();
+        assert!(
+            matches!(ev.as_slice(), [Event::GroupMessage { .. }]),
+            "{ev:?}"
         );
     }
 

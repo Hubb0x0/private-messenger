@@ -1059,3 +1059,69 @@ voir refusées (la vérification est donc élargie, pas affaiblie).
 contre un relais qui observe une semaine (simulation chiffrée dans REDTEAM.md). La contre-mesure
 (dépôts uniquement aux instants du bruit, latence en contrepartie) est un choix de produit présenté au
 propriétaire (règle 10).
+
+## 2026-12-19 — RT-12 : clé d'envoi des boîtes de groupe par époque MLS (décision du propriétaire)
+
+**Changement de protocole.** La graine d'envoi d'une boîte de groupe est dérivée à chaque époque par
+l'exportateur MLS (`export_secret`, étiquette `pm-inbox-sender-v1`, contexte = `send_id` de la boîte,
+32 octets ; RFC 9420 §8.5, implémentation OpenMLS : aucune cryptographie maison). Le propriétaire de la
+boîte ré-enregistre la clé publique correspondante par `KEY` à chaque changement d'époque. La graine de
+la carte de membre ne sert plus qu'au Welcome. Un membre retiré ne connaît pas les époques suivantes et
+ne peut plus déposer.
+Alternative écartée : nouvelle boîte et nouvelle carte à chaque retrait (mise à jour de feuille MLS par
+chaque membre) : plus de messages, une nouvelle file par membre et par retrait (plus de métadonnées pour
+les relais), et l'administrateur ne peut pas forcer les mises à jour des autres membres.
+**Repli sur l'époque précédente** (une seule conservée, effacée à la fusion suivante) : un membre hors
+ligne au moment du commit n'a pas encore ré-enregistré sa boîte ; sans repli, ses messages seraient
+refusés jusqu'à sa relève. Le membre retiré connaît cette époque précédente : la fenêtre résiduelle est
+documentée (THREAT_MODEL, REDTEAM). Dépôts refusés retentés au plus `MAX_DEPOSIT_TRIES` = 32 relèves
+(un dépôt refusé indéfiniment ne doit pas occuper la file d'attente pour toujours ; une boîte pleine
+renvoie `Quota`, pas `Refused`, et reste retentée sans limite, RT-10).
+
+**Test corrigé (règle 6) : `relay/tests/state.rs::only_one_unsigned_deposit_and_none_after_key`.**
+Il vérifiait qu'un second `KEY` était refusé (clé d'envoi enregistrée une seule fois). Ce n'était pas une
+propriété de sécurité mais une règle du protocole que la décision ci-dessus change : la propriété de
+sécurité est que **seul le destinataire** (signature de la clé de file) choisit la clé d'envoi. Le test
+vérifie désormais : `KEY` signé par une autre clé refusé (avant et après l'enregistrement), remplacement
+par le destinataire accepté, ancienne clé d'envoi aussitôt refusée, nouvelle clé acceptée, dépôt non
+signé toujours refusé. L'invariant du fuzzing structuré `relay_sessions` (une file n'obéit qu'à son
+destinataire) est inchangé.
+
+**Instantané version 3, sans migration** (graine et nombre d'essais par dépôt en attente, époque
+ré-enregistrée, graines de l'époque précédente). Même précédent que la version 2 : prototype jamais
+publié, un instantané v2 est refusé (`Corrupted`).
+
+## 2026-12-19 — RT-13 : rétablissement automatique d'une file perdue (décision du propriétaire)
+
+**Changement de protocole** : nouveau message de poignée de main `file déplacée` (type 15,
+`Handshake::Move` : relais, `send_id`, clé de file, graine d'envoi), PROTOCOL §4.2. Envoyé quand la
+relève de notre file d'un contact établi reçoit `refusé` (relais redémarré) : nouvelle file sur le même
+relais, clé publique de la graine enregistrée par `KEY`, annonce déposée dans la file du contact. La
+graine d'envoi est tirée par celui qui crée la file et transmise chiffrée (comme les cartes de groupe)
+plutôt que par un aller-retour non signé comme la poignée de main initiale : un seul message, aucun dépôt
+non signé (donc pas de preuve de travail ni de fenêtre où la file est ouverte à tous). Accepté seulement
+d'un contact établi (`Stage::Ready`), par la session libsignal authentifiée : un relais ne peut pas le
+forger, et un contact ne peut que changer l'adresse de nos envois vers lui (ce qu'il contrôle déjà).
+Une tentative par contact et par lancement (une création de file coûte une preuve de travail).
+Alternative écartée pour le cas « deux sens sur le même relais » : identifiants de file choisis par le
+client et pré-annoncés (file de secours) — changement du relais (`NEW` avec identifiants imposés) et
+nouvelle surface (squat d'identifiants) ; à reconsidérer si le cas s'avère fréquent malgré la
+recommandation de relais différents par sens.
+Nouvel événement `Event::QueueRestored` (cœur, FFI `MessengerEvent::QueueRestored`, alerte Android).
+
+**Test corrigé (règle 6) : `core/tests/hostile_relay.rs::forged_and_replayed_traffic_triggers_nothing`.**
+Il exigeait qu'une réponse « refusé » du relais à une relève ne provoque que `RECV`/`ACK`. Le
+rétablissement décidé ci-dessus est précisément une action déclenchée par cette réponse : la propriété
+devient « seule l'action prévue, et une seule fois ». Le test vérifie maintenant que le premier « refusé »
+produit exactement `NEW`, `KEY`, `SEND` vers la file de Bob, `DEL` de l'ancienne file, et
+`QueueRestored` ; qu'un relais qui continue de mentir n'obtient ensuite qu'un `QueueLost` puis plus rien
+(uniquement `RECV`/`ACK`). Les autres réponses incohérentes (`Hello`, `Ids`) restent sans action. Ce test
+a trouvé un défaut de la première version (un relais pouvait déclencher un rétablissement à chaque
+relève) : une tentative par contact et par lancement, qu'elle réussisse ou non (`Messenger::restored`).
+**Risque accepté et documenté** (THREAT_MODEL) : un relais hostile peut provoquer, une fois par lancement
+et par contact, un dépôt dans la file du contact (autre relais) à l'instant de son choix ; s'il est de
+connivence avec le relais du contact, il relie les deux files. En mode `Rapide` (RT-15) cela n'ajoute
+rien (le relais relie déjà la conversation par l'heure des dépôts) ; dans les modes avec substitution,
+l'annonce partira au prochain créneau de la file, comme tout dépôt (conception RT-15 présentée au
+propriétaire).
+

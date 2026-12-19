@@ -28,8 +28,8 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-09 | Fausse alerte « clé changée » injectée par un message PreKey forgé (bundle déjà consommé) | moyenne | corrigé | `session_attacks::rt09_*`, `hostile_relay::replayed_invitation_with_another_key_is_dropped_without_false_alert` |
 | RT-10 | Groupe : commit refusé par une boîte pleine abandonné → membre exclu pour toujours | moyenne | corrigé | `group_attacks::rt10_*` |
 | RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
-| RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **ouvert** (changement de protocole) | analyse du code (voir section) |
-| RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement) ; rétablissement automatique ouvert | `restart_attacks::rt13_*` |
+| RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **corrigé** (clé d'envoi par époque MLS) | `core/src/group.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` |
+| RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement, puis rétablissement automatique si l’autre sens a tenu) | `restart_attacks::rt13_*` |
 | RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **ouvert : décision demandée** | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
@@ -174,7 +174,7 @@ plantage n'apparaît pas dans l'historique local de l'expéditeur (il est bien r
 Côté réception, un plantage entre l'acquittement et l'enregistrement peut faire perdre un message reçu
 (disponibilité seulement, aucune réutilisation de clé) : laissé en l'état et documenté.
 
-### RT-12 — Membre retiré qui écrit encore dans les boîtes (moyenne, ouvert)
+### RT-12 — Membre retiré qui écrit encore dans les boîtes (moyenne, corrigé)
 
 **Constat (relecteur indépendant, confirmé par lecture du code).** La boîte de groupe de chaque membre est
 une file dont la clé d'envoi (graine) et la clé de file sont publiées dans sa feuille MLS
@@ -184,12 +184,23 @@ autres : remplir une boîte (dépôts signés sans preuve de travail, voir RT-06
 perte de commit), remplir le tampon des messages « en avance » (32 messages d'époque future non
 authentifiables) ou évincer des réassemblages en cours (8 au plus). Effet : déni de service ciblé sur le
 groupe, aucune atteinte à la confidentialité ni à l'authenticité.
-**Pourquoi ouvert.** La correction propre est la rotation des boîtes après chaque retrait (chaque membre
-crée une nouvelle boîte et publie sa nouvelle carte dans la nouvelle époque, par une mise à jour de
-feuille MLS) : c'est un changement de protocole de groupe, à décider avec le propriétaire. Pas de test
-d'exploitation : l'API publique n'expose pas les cartes des membres.
+**Décision du propriétaire.** Changer le protocole (2026-12-19).
+**Test d'exploitation.** `core/src/group.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes`
+(test interne au crate : il lit la carte de Bob dans l'arbre MLS de Carol, comme le ferait un client
+modifié). Carol garde la graine de la carte de Bob et celle de l'époque où elle était membre ; Alice la
+retire ; Bob relève. **Avant correction** : les dépôts signés de Carol dans la boîte de Bob étaient
+acceptés. **Après** : `Refused` pour chacune des graines volées, et le message suivant d'Alice arrive.
+**Correction.** La clé d'envoi d'une boîte est dérivée, à chaque époque MLS, par l'exportateur MLS
+(`pm-inbox-sender-v1`, contexte = `send_id` de la boîte) et ré-enregistrée par son propriétaire (`KEY`
+devient remplaçable par le destinataire, et par lui seul). Aucune nouvelle clé n'est publiée dans
+l'arbre ; pas de nouvelle boîte. Repli sur l'époque précédente pour un membre pas encore ré-enregistré
+(il était hors ligne) ; dépôts refusés retentés 32 fois au plus. Format de l'instantané : version 3.
+**Reste.** Pendant la courte fenêtre entre le retrait et la ré-inscription de chaque boîte (relève
+suivante du membre), l'ancien membre peut encore y déposer. Les `KEY` de toutes les boîtes d'un groupe
+arrivent peu après chaque commit : un relais qui héberge plusieurs boîtes peut les relier entre elles
+(THREAT_MODEL).
 
-### RT-13 — Relais redémarré : conversations mortes en silence (moyenne, corrigé pour le signalement)
+### RT-13 — Relais redémarré : conversations mortes en silence (moyenne, corrigé)
 
 **Scénario (relecteur indépendant).** Le relais est sans état durable : un redémarrage (mise à jour,
 panne, ou opérateur malveillant qui le fait exprès) efface toutes les files. Le client recevait
@@ -199,9 +210,17 @@ tort que seuls les blobs en attente étaient perdus.
 **Résultat avant correction.** Relève vide, aucun événement, indéfiniment.
 **Correction.** `Event::QueueLost { contact }` (une fois par contact et par lancement), relayé par la
 liaison et affiché par l'application (« échangez une nouvelle invitation ») ; AUDIT.md corrigé.
-**Reste ouvert.** Rétablissement automatique (nouvelle file annoncée au contact par sa propre file
-encore valide sur un autre relais) : changement de protocole, à décider. Les boîtes de groupe ne sont pas
-couvertes par le signalement.
+**Rétablissement automatique (décision du propriétaire, 2026-12-19).** Tests
+`restart_attacks::rt13_a_lost_queue_is_restored_through_the_other_direction` (deux relais d'opérateurs
+différents ; celui d'Alice redémarre ; avant correction : `QueueLost` et Bob ne pouvait plus jamais écrire)
+et `rt13_without_a_surviving_direction_the_loss_is_reported_and_nothing_leaks` (même relais pour les deux
+sens : perte signalée, file neuve détruite). Correction : nouvelle file sur le même relais, clé d'envoi
+neuve enregistrée, annonce `Handshake::Move` (type 15) déposée par la file du contact, chiffrée par la
+session libsignal ; acceptée seulement d'un contact établi ; `Event::QueueRestored`. Fuzzing du décodeur
+de poignée de main (cible `handshake`) avec le nouveau type.
+**Reste.** Les deux sens sur le même relais redémarré : rien ne peut porter l'annonce, nouvelle
+invitation nécessaire (d'où la recommandation de relais différents par sens). Les messages déposés
+pendant la panne sont perdus. Boîtes de groupe : ni signalement ni rétablissement.
 
 ### RT-14 — Retour en arrière du coffre (basse, ouvert)
 
@@ -274,7 +293,7 @@ le plafond **et** que tous les pushs finissent par partir.
 | Rétrogradation | version de bloc / de message / de suite MLS différente | refusée (version stricte, liste fermée) | `proto/tests/blocks.rs`, `core/tests/message.rs`, cibles `app_message`, `app_message_structured` |
 | Confusion de clés ou de contextes | blob d'une file déchiffré avec la clé d'une autre file ; message d'une conversation rejoué dans une autre | refusé (AEAD lié à la file) | propriété `queue_blob_is_bound_to_its_queue_and_key`, `hostile_relay.rs` |
 | Désordre, doublons, saut de compteur géant | ordre aléatoire avec doublons ; saut au-delà de la limite libsignal | chaque message délivré exactement une fois ; avance de 25 001 refusée (24 000 acceptée), session intacte | propriété `ratchet_delivers_each_message_exactly_once_whatever_the_order`, `core/tests/session.rs::replay_is_rejected`, `session_attacks::a_giant_counter_jump_is_refused_and_the_session_survives` |
-| MLS : commit forgé, membre retiré, ancienne époque | le relais resert à Bob, après un retrait, tout ce qu'il a déjà relevé (Welcome, commits, messages) et des copies falsifiées ; membre retiré qui lit ; non-administrateur qui modifie le groupe | aucun événement, époque et membres inchangés, la conversation continue ; le membre retiré ne lit plus ; dépôts parasites possibles → RT-12 | `core/tests/groups.rs` (`removal_rotates_the_keys_and_shuts_the_member_out`, `only_the_administrator_changes_the_membership`), `group_attacks::replayed_blobs_from_older_epochs_change_nothing` |
+| MLS : commit forgé, membre retiré, ancienne époque | le relais resert à Bob, après un retrait, tout ce qu'il a déjà relevé (Welcome, commits, messages) et des copies falsifiées ; membre retiré qui lit ; non-administrateur qui modifie le groupe | aucun événement, époque et membres inchangés, la conversation continue ; le membre retiré ne lit plus ; dépôts parasites → RT-12 (corrigé) | `core/tests/groups.rs` (`removal_rotates_the_keys_and_shuts_the_member_out`, `only_the_administrator_changes_the_membership`), `group_attacks::replayed_blobs_from_older_epochs_change_nothing` |
 | Éphémères : réapparition, horloge | redémarrage, horloge de l'expéditeur décalée | durées relatives à la réception locale, purge au démarrage ; décalage sans effet | `core/tests/ephemeral.rs`, `vault_attacks::rt03_*`, propriété `expiry_is_relative_monotonic_and_survives_encoding` |
 | Coffre modifié ou tronqué | chaque page modifiée, troncatures | erreur ou état identique, jamais un autre état | `vault_attacks::tampered_or_truncated_vault_never_yields_a_different_state` |
 | Force brute de la phrase de passe | paramètres réels Argon2id (64 Mio, t = 3, p = 1) mesurés sur ce poste | 113 ms par essai et par cœur (19 Mio/t = 2 OWASP : 18 ms ; 256 Mio : 532 ms) ; ≥ recommandations OWASP, deuxième profil de la RFC 9106 (64 Mio, t = 3) ; un GPU fait de l'ordre de quelques milliers d'essais par seconde. Hors appareil, l'attaquant doit **aussi** extraire le secret du keystore matériel. Phrase de 12 caractères minimum, sans politique de robustesse : une phrase faible reste le point faible si le keystore tombe | `vault_attacks::argon2id_defaults_meet_the_recommendations` |
@@ -351,7 +370,7 @@ Le relecteur (sous-agent sans nos notes ni notre historique, avec le dépôt au 
 |---|---|---|
 | Rejeu de la preuve de travail | RT-01 | trouvé des deux côtés ; nous avons aussi mesuré l'aggravation (difficulté payée une fois pour des milliers de `NEW`) |
 | Redémarrage du relais | RT-13 | **vu par lui seul** ; AUDIT.md était faux |
-| Groupes : membre retiré, `Quota` ignoré, tampon des messages précoces | RT-10 (corrigé), RT-12 (ouvert) | **vus par lui seul** |
+| Groupes : membre retiré, `Quota` ignoré, tampon des messages précoces | RT-10 (corrigé), RT-12 (corrigé) | **vus par lui seul** |
 | Purge du coffre | RT-03 | trouvé des deux côtés |
 | SSRF du relais de réveil | RT-05, RT-16 | SSRF trouvée des deux côtés ; plafond des pushs simultanés **vu par lui seul**, corrigé (RT-16) |
 | Relais de réveil hostile | RT-04 | trouvé des deux côtés |

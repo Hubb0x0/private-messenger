@@ -8,7 +8,8 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `pm-relay --version` : affiche la version.
 - `pm-relay --config <fichier.toml>` : démarre le relais (voir `relay/relay.example.toml`). Configuration
   invalide ou illisible → message générique, code de sortie 1. Tout autre argument → usage, code 2.
-- Service de files (PROTOCOL §3.2) : création (`NEW`), enregistrement de la clé d'envoi (`KEY`), dépôt
+- Service de files (PROTOCOL §3.2) : création (`NEW`), enregistrement ou remplacement de la clé d'envoi
+  par le destinataire (`KEY`), dépôt
   (`SEND`), lecture (`RECV`), acquittement (`ACK`), destruction (`DEL`) ; blocs de 16 Kio dans les deux sens.
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
   destinataire détruites après `queue_inactivity_days`, ou plus tôt si le destinataire a demandé la classe
@@ -199,6 +200,11 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   sans état durable —, file expirée ou supprimée) ; le contact ne peut plus nous écrire, il faut une
   nouvelle invitation. Une fois par contact et par lancement ; l'application affiche une alerte
   (red team RT-13). Les boîtes de groupe ne sont pas encore couvertes.
+- Rétablissement automatique (red team RT-13) : avant de signaler la perte, le client crée une nouvelle
+  file sur le même relais et l'annonce au contact par la file de celui-ci (`Handshake::Move`,
+  PROTOCOL §4.2) ; `Event::QueueRestored { contact }` si l'annonce est déposée (l'application affiche
+  que les messages envoyés pendant la panne sont perdus), sinon la file neuve est détruite et
+  `QueueLost` est émis. Possible seulement si la file du contact a survécu (relais différents par sens).
 - `Messenger::set_queue_lifetime(QueueLifetime::{Relay, Week, Month})` / `queue_lifetime()` : classe
   d'inactivité des nouvelles files (expiration de l'identité sur les relais).
 
@@ -214,6 +220,10 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 - `groups()`, `group_members(groupe)` → `MemberInfo { index, name, admin, me }`, `group_epoch(groupe)`,
   `group_outbox_len(groupe)` (dépôts en attente : réseau injoignable ou boîte du membre pleine ; un
   dépôt refusé pour boîte pleine est renvoyé à la relève suivante, jamais abandonné : red team RT-10).
+- Clé d'envoi des boîtes par époque MLS (red team RT-12) : à chaque changement d'époque, chaque membre
+  ré-enregistre (`KEY`) la clé de sa boîte dérivée par l'exportateur MLS ; un membre retiré ne peut plus
+  y déposer. Dépôt refusé (boîte pas encore ré-enregistrée) : essai avec l'époque précédente, puis
+  nouvel essai à chaque relève, 32 au plus.
 - Événements : `GroupJoined`, `GroupMessage { group, sender, message }`, `GroupMembersChanged`,
   `GroupRemoved` ; la relève des groupes se fait dans `Messenger::poll`.
 - Parseurs publics, sans effet de bord, pour le fuzzing et les auditeurs : `FrameReader::feed` (blocs de
@@ -238,7 +248,7 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Messages : `send_text(contact, texte, réponse_à)`, `edit_text`, `delete_for_everyone`,
   `send_attachment`, `send_noise`, `poll()` → événements (`Message`, `MessageEdited`, `MessageDeleted`,
   `ContactRequested`, `ContactConnected`, `IdentityChanged`, `InactivityWarning`, `ContactExpired`,
-  `QueueLost`, `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
+  `QueueLost`, `QueueRestored`, `GroupKeyReceived`, `GroupJoined`, `GroupMessage`, `GroupMembersChanged`, `GroupRemoved`) ;
   `history(contact)` (messages échus exclus).
 - Vérification : `safety_number` (chiffres et QR), `verify_scanned`, `accept_identity_change`.
 - Réglages : `set_ephemeral`, `set_inactivity_limit` / `inactivity_limit`, `postpone_expiry`,

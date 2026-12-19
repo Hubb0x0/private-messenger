@@ -178,11 +178,14 @@ impl RelayState {
                 recv_id,
                 sender_pub,
             } => match self.recipient_queue(recv_id, cmd, nonce, hour) {
-                Some(q) if q.sender_pub.is_none() => {
+                // Enregistre ou remplace la clé d'envoi : seul le destinataire (signature) le peut.
+                // Le remplacement sert aux boîtes de groupe, dont la clé change à chaque époque MLS
+                // (red team RT-12 : un membre retiré ne peut plus y déposer).
+                Some(q) => {
                     q.sender_pub = Some(*sender_pub);
                     Response::Ok
                 }
-                _ => REFUSED,
+                None => REFUSED,
             },
             Command::Send { send_id, blob } => self.send(*send_id, blob, cmd, nonce, hour),
             Command::Recv { recv_id } => match self.recipient_queue(recv_id, cmd, nonce, hour) {
