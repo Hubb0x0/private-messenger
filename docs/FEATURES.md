@@ -481,6 +481,35 @@ Tor), dans son propre processus.
     `image-decoders-only-in-sandbox` et `sandbox-is-self-contained` (`.semgrep/sandbox.yml`).
     Ce que seul un appareil peut montrer (le processus isolé n'a vraiment aucun droit ; une image qui tue
     le décodeur ne tue que lui) : `docs/DEVICE_TESTING.md`, §3.
+- **Messages vocaux** (plan de travail, partie 3, point 2) :
+  - *Enregistrer.* Bouton 🎤 dans la conversation (absent si le téléphone n'a pas d'encodeur Opus :
+    Android 9). La permission du microphone n'est demandée qu'à ce moment. Pendant l'enregistrement :
+    avertissement « Votre voix et les bruits autour de vous peuvent permettre de reconnaître une personne
+    ou un lieu. », « Abandonner » ou « Envoyer ». Cinq minutes au plus (arrêt automatique).
+  - *Microphone relâché aussitôt.* Il est rendu dès l'arrêt, avant l'encodage, et dans tous les autres
+    cas : abandon, retour, verrouillage, passage en arrière-plan, durée maximale. Sur Android 13 et
+    plus, la permission elle-même est rendue au système à la fermeture de l'application
+    (`revokeSelfPermissionOnKill`). Aucun service au premier plan de type microphone : l'application ne
+    peut pas enregistrer hors de l'écran. Source audio « MIC », jamais un mode d'appel (règle 11).
+  - *Ce qui part.* Son brut 16 kHz mono, complété par du silence jusqu'au palier de durée (5 s jusqu'à
+    une minute, 15 s ensuite), encodé en Opus (16 kbit/s) par l'encodeur du téléphone, rangé dans le
+    conteneur du projet : ni date, ni nom de logiciel, ni étiquette, ni nom de fichier. Le son brut est
+    effacé de la mémoire après l'encodage. Un fichier audio choisi dans le téléphone part comme un
+    fichier ordinaire, jamais comme un message vocal.
+  - *Écouter.* « Message vocal (≈ N s) — toucher pour écouter » : la durée affichée est celle du palier ;
+    rien n'est décodé avant l'appui. Le décodage se fait par le décodeur Rust du cœur **dans le
+    processus isolé jetable** du bac à sable (un par message) ; le processus principal ne vérifie que le
+    conteneur. Le système ne reçoit que des échantillons bruts (`AudioTrack`) : jamais `MediaPlayer`,
+    jamais d'extracteur de conteneur. Second appui : arrêt. Message mal formé : « Message vocal
+    illisible ». Pas d'enregistrement dans un fichier.
+  - Verrouillage pour inactivité suspendu pendant un enregistrement ou une écoute (cinq minutes au plus).
+  - Tests : `core/tests/voice.rs` (vrai enregistrement libopus décodé ; mal formés ; aucune métadonnée ;
+    paliers), `core/tests/attachments.rs`, cibles de fuzzing `voice` et `voice_decode`, `UnitTest`
+    (enregistreur : microphone relâché, silence jusqu'au palier, durée maximale), `AppTest` (permission
+    demandée au moment d'enregistrer, microphone relâché dans tous les cas, rien de décodé avant l'appui),
+    `MediaTest` (décodage par le bac à sable, réponses hostiles), règles semgrep
+    `voice-decoder-only-in-sandbox` et `microphone-only-in-voice-recorder`. Sur appareil :
+    `docs/DEVICE_TESTING.md`, §4.
 - **Aucun appel audio ou vidéo** (règle 11) : `scripts/apk-audit.py` refuse toute bibliothèque d'appel
   (WebRTC, pjsip, linphone, jitsi, ringrtc, livekit, mediasoup, Twilio, Agora — code ou bibliothèque
   native), tout appel aux API `android.telecom`, `android.net.sip`, `android.net.rtp`, et toute permission
@@ -532,6 +561,14 @@ Tor), dans son propre processus.
   cohérente ; au plus `MAX_INCOMING_ATTACHMENTS` (2) inachevées par contact ;
   `Messenger::incoming_attachments()` (nombre en cours).
 - Non retiré : les métadonnées des autres formats (PDF, documents, audio) — l'interface devra le signaler.
+- **Messages vocaux** (`pm_core::voice`, partie 3, point 2) : conteneur du projet `PMV1` (signature,
+  durée audible, nombre de paquets, paquets Opus préfixés par leur longueur ; aucun champ libre, aucun
+  octet en trop) ; `pack` (assemble et vérifie), `inspect` (durées, sans décoder), `decode` (échantillons
+  mono 16 bits à 16 kHz, limités à la durée audible ; décodeur `opus-decoder`, Rust sans `unsafe`),
+  `padded_duration_ms` (paliers : 5 s jusqu'à une minute, 15 s ensuite, 5 minutes au plus).
+  `send_attachment` n'accepte comme note vocale que ce conteneur, impose le type `audio/x-pm-voice` et
+  retire le nom. Liaison : `voice_pack`, `voice_inspect`, `voice_decode`, `voice_padded_duration_ms`,
+  `voice_sample_rate`, `voice_max_duration_ms` (fonctions pures : ni coffre ni réseau).
 
 ## Messages éphémères (tâche 16)
 

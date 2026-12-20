@@ -59,5 +59,16 @@ fun calls() {
     // ruleid: no-call-libraries-android
     val t = android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER
     // ok: no-call-libraries-android
+    val player = android.media.AudioTrack.MODE_STATIC
+}
+
+fun voice(data: ByteArray) {
+    // ruleid: voice-decoder-only-in-sandbox
+    val pcm = uniffi.pm_ffi.voiceDecode(data)
+    // ok: voice-decoder-only-in-sandbox
+    val info = uniffi.pm_ffi.voiceInspect(data)
+    // ruleid: microphone-only-in-voice-recorder
     val source = android.media.MediaRecorder.AudioSource.MIC
+    // ruleid: microphone-only-in-voice-recorder
+    val permission = android.Manifest.permission.RECORD_AUDIO
 }

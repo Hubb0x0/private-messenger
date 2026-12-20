@@ -1242,3 +1242,33 @@ Revue §7 : aucune crypto ; données du bac à sable bornées et revérifiées ;
 connexion ; aucune permission nouvelle ; aucun code dynamique. Reste à faire sur appareil :
 docs/DEVICE_TESTING.md §3. API 28 : deux décodages simultanés peuvent partager un même processus isolé
 (pas d'instance nommée avant Android 10) ; l'isolement vis-à-vis du coffre est le même.
+
+### 3.2 Messages vocaux
+Plan :
+- [x] Tests d'abord : `core/tests/voice.rs` (vrai enregistrement libopus, mal formés, métadonnées
+      absentes, paliers), `attachments.rs` (seul le conteneur du projet part comme message vocal),
+      `UnitTest` (enregistreur), `AppTest` (permission, microphone relâché, écoute à la demande),
+      `MediaTest` (décodage dans le bac à sable).
+- [x] `pm_core::voice` (conteneur `PMV1`, décodage `opus-decoder`), liaison `pm-ffi`, cibles de fuzzing
+      `voice` et `voice_decode`.
+- [x] Android : `Voice.kt` (microphone, encodeur Opus du téléphone, lecture `AudioTrack`), décodage dans
+      le processus isolé (`SandboxBinder.DECODE_VOICE`), écran (bouton, avertissement, écoute).
+- [x] Règle 11, second test : microphone demandé au moment d'enregistrer et relâché aussitôt.
+- [x] semgrep, audit de l'APK (`RECORD_AUDIO` admis, type de service microphone interdit), docs.
+Risques sécurité : décodeur face à des octets hostiles (confiné, RT-20) ; microphone (ouvert seulement
+pendant un enregistrement visible) ; identification par la voix (avertissement) ; nouvelle dépendance.
+Statut : terminée (vérifications sur téléphone à faire par le propriétaire, DEVICE_TESTING §4)
+Résultat boucle (3.2) : build ✅ (0 warning Rust, 0 avertissement Kotlin) tests ✅ (Rust : suite complète
+et `pm-ffi --features in-process-relay` ; Android 61 tests : AppTest 35, MediaTest 8, FacteurTest 6,
+UnitTest 12) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ (règles testées 9/9 et 1/1) audit APK ✅
+fuzz ✅ conteneur `voice` (42 970 134 essais en 332 s, aucun défaut) ; décodeur `voice_decode` : un
+dépassement arithmétique trouvé dans `opus-decoder` 0.1.1 en mode vérifié (RT-20), aucun défaut en 601 s
+dans la configuration livrée (259 300 essais) revue §7 ✅ démo ✅ (tests de bout en bout Robolectric).
+Notes :
+- RT-20 : le décodeur ne tourne que dans le processus isolé ; le processus principal ne lit que le
+  conteneur. Choix du décodeur (garder `opus-decoder` confiné ou libopus en C dans le même bac à sable)
+  laissé au propriétaire (règle 10) ; aucun signalement externe sans son accord.
+- Test du relais `rt06_difficulty_rises_with_the_relay_fill` : faux une fois sur seize, corrigé
+  (DECISIONS, règle 6).
+- Non vérifiable ici : microphone réel, encodeur Opus du téléphone, lecture `AudioTrack`, chargement de la
+  bibliothèque Rust dans le processus isolé.

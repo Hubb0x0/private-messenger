@@ -33,6 +33,11 @@ use courier::MessengerLink;
 pub use courier::{CourierChannel, CourierMode, CourierService, CourierTick};
 mod measure;
 pub use measure::{PowMeasure, measure_pow};
+mod voice;
+pub use voice::{
+    VoiceDetails, voice_decode, voice_inspect, voice_max_duration_ms, voice_pack,
+    voice_padded_duration_ms, voice_sample_rate,
+};
 #[cfg(feature = "in-process-relay")]
 mod in_process;
 #[cfg(feature = "in-process-relay")]

@@ -11,6 +11,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Messages vocaux : demandée au moment d'enregistrer, microphone relâché dès l'arrêt. Jamais
+         d'appel (règle 11) : aucun service au premier plan de type microphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!--
       Facteur (décisions A1/C du propriétaire) : notifications sans contenu (Rapide seulement, app
       verrouillée), service de premier plan « messagerie à distance » (aucune limite de durée sur
@@ -25,6 +28,7 @@
     <!-- Relance du facteur au démarrage du téléphone (red team RT-17), sans lancer le processus principal. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Réveils UnifiedPush (désactivés par défaut) : voir les distributeurs installés (Android 11+). -->
     <queries>
         <intent>

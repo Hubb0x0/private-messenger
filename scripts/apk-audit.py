@@ -29,6 +29,9 @@ PACKAGE = "app.privatemessenger"
 PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.CAMERA",
+    # Messages vocaux (partie 3) : microphone pendant un enregistrement seulement ; aucun service au
+    # premier plan de type microphone (interdit plus bas, règle 11).
+    "android.permission.RECORD_AUDIO",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",

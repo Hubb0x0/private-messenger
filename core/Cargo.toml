@@ -32,6 +32,7 @@ openmls_traits = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuit
 serde = "1.0.230"
 serde_json = "1.0.157"
 p256 = { version = "0.13.2", default-features = false, features = ["arithmetic", "std"] }
+opus-decoder = "=0.1.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"

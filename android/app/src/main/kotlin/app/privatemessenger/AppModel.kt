@@ -155,6 +155,8 @@ class AppModel(
     private val media: MediaSandbox? = null,
     /** Fil des appels au bac à sable (ils peuvent durer : jamais sur celui du cœur). */
     private val mediaIo: CoroutineDispatcher = io,
+    /** Messages vocaux : codec Rust, microphone, lecture. */
+    private val voice: VoiceKit? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -191,6 +193,17 @@ class AppModel(
      */
     var openedImages by mutableStateOf<Map<String, Bitmap>>(emptyMap())
         private set
+
+    /** Un enregistrement vocal est en cours (le microphone est ouvert). */
+    var recording by mutableStateOf(false)
+        private set
+
+    /** Identifiant du message vocal en cours de lecture. */
+    var playing by mutableStateOf<String?>(null)
+        private set
+
+    /** Ce téléphone sait enregistrer un message vocal. */
+    val canRecord: Boolean get() = voice?.recorder?.available == true
 
     /**
      * Vrai si l'application est déverrouillée. Verrouillée, le coffre est **fermé** (condition du
@@ -310,6 +323,7 @@ class AppModel(
     private fun autoLock() = lock()
 
     private fun hideState() {
+        stopVoice()
         contacts = emptyList()
         history = emptyList()
         openedImages = emptyMap()
@@ -328,6 +342,8 @@ class AppModel(
 
     /** L'application passe en arrière-plan. */
     fun onBackground() {
+        // Jamais de microphone ouvert ni de son joué quand l'application n'est plus à l'écran.
+        stopVoice()
         backgroundSince = clock()
         if (settings.lockSecs == 0L) autoLock()
     }
@@ -342,6 +358,8 @@ class AppModel(
 
     /** Verrouille après [FOREGROUND_IDLE_MS] sans interaction au premier plan. */
     fun checkIdle() {
+        // Parler ou écouter, c'est se servir de l'application (cinq minutes au plus).
+        if (recording || playing != null) return touch()
         if (unlocked && backgroundSince == null && clock() - lastInteraction >= FOREGROUND_IDLE_MS) {
             autoLock()
         }
@@ -354,6 +372,7 @@ class AppModel(
         val b = backend ?: return
         error = null
         notice = null
+        stopVoice()
         history = emptyList()
         openedImages = emptyMap()
         safety = null
@@ -506,8 +525,9 @@ class AppModel(
             error = "Pièce jointe vide ou trop grande (1 Mio au plus)."
             return
         }
-        val kind = if (mime.startsWith("audio/")) AttachmentType.VOICE else AttachmentType.FILE
-        act({ it.sendAttachment(contact, kind, mime, name, data) })
+        // Un fichier audio choisi reste un fichier ordinaire : il n'est jamais décodé par l'application.
+        // Seul un enregistrement fait ici est un « message vocal ».
+        act({ it.sendAttachment(contact, AttachmentType.FILE, mime, name, data) })
     }
 
     /**
@@ -538,6 +558,102 @@ class AppModel(
                 error = "Photo illisible."
             } else {
                 act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded) })
+            }
+        }
+    }
+
+    // --- Messages vocaux (règle 11 : jamais d'appel ; microphone ouvert seulement pendant l'enregistrement) ---
+
+    /** Arrête tout : microphone relâché, enregistrement oublié, lecture coupée. */
+    private fun stopVoice() {
+        val v = voice ?: return
+        if (recording) {
+            recording = false
+            v.recorder.cancel()
+            v.giveBack()
+        }
+        if (playing != null) {
+            playing = null
+            v.player.stop()
+        }
+    }
+
+    /** L'utilisateur a refusé le microphone : rien n'est enregistré. */
+    fun microphoneRefused() {
+        error = "Sans le microphone, pas de message vocal."
+    }
+
+    /** Commence un enregistrement (l'écran a déjà obtenu la permission du microphone). */
+    fun startRecording() {
+        val v = voice ?: return
+        if (backend == null || recording || busy) return
+        stopVoice()
+        touch()
+        error = null
+        if (v.recorder.start()) recording = true else error = "Microphone indisponible."
+    }
+
+    /**
+     * Termine l'enregistrement : le microphone est relâché **avant** tout le reste ; `send` faux
+     * l'abandonne, sinon le son est encodé puis envoyé.
+     */
+    fun finishRecording(contact: String, send: Boolean) {
+        val v = voice ?: return
+        if (!recording) return
+        recording = false
+        touch()
+        if (!send) {
+            v.recorder.cancel()
+            v.giveBack()
+            return
+        }
+        v.recorder.halt()
+        v.giveBack()
+        val b = backend ?: return v.recorder.cancel()
+        busy = true
+        scope.launch {
+            val data = try {
+                withContext(mediaIo) { v.recorder.finish() }
+            } finally {
+                busy = false
+            }
+            if (backend !== b) return@launch
+            when {
+                data == null -> error = "Enregistrement trop court ou impossible."
+                data.size > MAX_ATTACHMENT_BYTES -> error = "Enregistrement trop long."
+                else -> act({ it.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data) })
+            }
+        }
+    }
+
+    /** Durée à afficher d'un message vocal, arrondie au palier (secondes) ; `null` s'il est mal formé. */
+    fun voiceSeconds(data: ByteArray): Int? {
+        val codec = voice?.codec ?: return null
+        return codec.audibleMs(data)?.let { codec.paddedDurationMs(it) / 1000 }
+    }
+
+    /**
+     * Écoute un message vocal, à la demande de l'utilisateur ; un second appui l'arrête. Le message est
+     * décodé par le cœur Rust, jamais par le lecteur multimédia du système.
+     */
+    fun playVoice(messageId: String) {
+        val v = voice ?: return
+        val b = backend ?: return
+        if (recording) return
+        val wasPlaying = playing == messageId
+        stopVoice()
+        if (wasPlaying) return
+        val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
+            ?.takeIf { it.kind == AttachmentType.VOICE }?.data ?: return
+        touch()
+        scope.launch {
+            val pcm = withContext(mediaIo) { v.codec.decode(data) }
+            if (backend !== b || recording || playing != null || history.none { it.id == messageId }) return@launch
+            if (pcm == null) {
+                error = "Message vocal illisible."
+            } else {
+                playing = messageId
+                v.player.play(pcm, v.codec.sampleRate) { if (playing == messageId) playing = null }
             }
         }
     }
@@ -1024,6 +1140,9 @@ class AppModel(
 
         /** Délais de verrouillage proposés (secondes). */
         val LOCK_CHOICES = listOf(0L, 30L, 60L, 300L, 900L)
+
+        /** Type annoncé d'un message vocal (le cœur l'impose de toute façon). */
+        const val VOICE_MIME = "audio/x-pm-voice"
 
         /** Taille maximale d'une pièce jointe (limite du cœur). */
         const val MAX_ATTACHMENT_BYTES = 1 shl 20

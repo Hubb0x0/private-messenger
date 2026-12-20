@@ -24,6 +24,7 @@ open class PmApplication : Application() {
         super.onCreate()
         if (!isMainProcess) return
         val courier = createCourier()
+        val media = createMedia()
         model = AppModel(
             createFactory(courier),
             ioDispatcher(),
@@ -35,8 +36,9 @@ open class PmApplication : Application() {
             createBattery(),
             createPowMeter(),
             BuildConfig.DEBUG,
-            createMedia(),
+            media,
             mediaDispatcher(),
+            createVoice(media),
         )
     }
 
@@ -45,6 +47,13 @@ open class PmApplication : Application() {
 
     /** Bac à sable des médias (processus isolé) ; remplacé dans les tests. */
     protected open fun createMedia(): MediaSandbox = AndroidMediaSandbox(this)
+
+    /** Messages vocaux : codec Rust, microphone et lecture du téléphone ; remplacé dans les tests. */
+    protected open fun createVoice(media: MediaSandbox): VoiceKit {
+        val codec = RustVoiceCodec(media)
+        val recorder = VoiceCapture(codec, AndroidMicrophone(), AndroidOpusEncoder(), AndroidOpusEncoder.exists())
+        return VoiceKit(codec, recorder, AndroidVoicePlayer()) { MicrophonePermission.giveBack(this) }
+    }
 
     /** Fil des appels au bac à sable. */
     protected open fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.IO

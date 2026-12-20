@@ -1000,6 +1000,12 @@ fn rt06_difficulty_rises_with_the_relay_fill() {
         &rk(),
         &n,
     );
+    // Une valeur prise au hasard satisfait la difficulté de base (4 bits) une fois sur seize et
+    // recevrait alors « quota » : on en choisit une qui ne la satisfait pas.
+    let bare = (0u64..)
+        .map(|i| bare.clone().with_pow(i))
+        .find(|c| !c.check_pow(&n, 4))
+        .unwrap();
     assert_eq!(st.handle(&bare, &n, H), REFUSED);
 }
 

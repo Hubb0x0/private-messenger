@@ -91,3 +91,32 @@ sur un téléphone (ou un émulateur), avec `adb`, sur une version **debug**.
    « Enregistrer », puis lire le fichier avec un outil EXIF : aucune métadonnée.
 
 À noter dans docs/AUDIT.md : modèle, version d'Android, résultat des six points.
+
+## 4. Messages vocaux (partie 3, point 2)
+
+L'enregistrement (microphone, encodeur Opus du téléphone), la lecture (`AudioTrack`) et le chargement du
+décodeur Rust dans le processus isolé ne se vérifient que sur un téléphone. Deux téléphones, Android 10
+ou plus.
+
+1. **Permission.** Après une installation neuve, ouvrir une conversation : aucune demande de
+   microphone. Toucher 🎤 : la demande apparaît à ce moment seulement.
+2. **Indicateur du système.** Pendant l'enregistrement, le point vert du microphone (Android 12+) est
+   allumé ; il s'éteint dès « Envoyer », « Abandonner », retour, verrouillage ou passage à une autre
+   application. Vérifier chacun des cinq cas.
+3. **Envoi et écoute.** Enregistrer 3 s de parole, envoyer. Chez le destinataire : « Message vocal
+   (≈ 5 s) » ; toucher : la parole est intelligible, la lecture s'arrête à la fin de la parole.
+   **Si « Message vocal illisible » s'affiche pour un message valide**, le décodeur ne se charge pas
+   dans le processus isolé sur ce téléphone : noter le modèle et la version d'Android (c'est le point
+   que les tests automatiques ne peuvent pas couvrir).
+4. **Durée maximale.** Laisser enregistrer plus de cinq minutes : le point vert s'éteint seul à cinq
+   minutes ; « Envoyer » envoie cinq minutes.
+5. **Permission rendue** (Android 13+). Enregistrer, fermer l'application (la retirer des applications
+   récentes), la rouvrir, toucher 🎤 : la permission est redemandée.
+6. **Message piégé.** Avec une version debug modifiée ou un second client, envoyer comme message vocal
+   le fichier `core/tests/data/decoder-overflow.pmv` : il est joué (son quelconque) ou affiché
+   illisible ; l'application reste ouverte dans tous les cas.
+7. **Android 9.** Le bouton 🎤 est absent ; un message vocal reçu s'écoute normalement.
+8. `adb shell dumpsys package app.privatemessenger | grep -i -A2 "foreground"` : aucun service de type
+   microphone.
+
+À noter dans docs/AUDIT.md : modèle, version d'Android, résultat des huit points.

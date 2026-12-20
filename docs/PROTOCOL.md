@@ -396,6 +396,14 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
 
 ## 7. Pièces jointes (implémenté, tâche 15 : `Messenger::send_attachment`, `pm_core::media`)
 
+**Message vocal** (genre 3, type `audio/x-pm-voice`, sans nom ; `pm_core::voice`) : le contenu est le
+conteneur `PMV1` — `"PMV1"` (4 o) ‖ durée audible en ms (u32 BE) ‖ nombre de paquets n (u16 BE, 1 à
+15 000) ‖ n × [longueur (u16 BE, 1 à 1 500) ‖ paquet Opus (RFC 6716)]. Aucun octet après le dernier
+paquet. La durée totale (somme des durées des paquets, lues dans leur premier octet) vaut au plus
+300 000 ms et au moins la durée audible (≥ 1 ms). L'expéditeur complète le son par du silence jusqu'à un
+palier (5 s jusqu'à 60 s, 15 s ensuite) : la durée audible dit au destinataire où arrêter la lecture.
+Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « illisible » à la réception.
+
 1. **Métadonnées retirées avant tout chiffrement** (`pm_core::media::sanitize`), pour toute image JPEG ou
    PNG reconnue par son contenu, quel que soit le genre annoncé : liste blanche des segments nécessaires
    au décodage, recopiés octet pour octet (pixels jamais réencodés) ; tout le reste disparaît (EXIF dont

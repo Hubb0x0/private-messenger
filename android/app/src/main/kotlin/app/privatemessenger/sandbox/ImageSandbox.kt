@@ -109,10 +109,13 @@ object ImageSandbox {
 class SandboxBinder(
     private val isolated: () -> Boolean = { Process.isIsolated() },
     private val decode: (ByteArray) -> Bitmap? = ImageSandbox::decode,
+    private val voice: (ByteArray) -> ByteArray? = VoiceSandbox::decode,
 ) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code != DECODE_IMAGE || reply == null) return super.onTransact(code, data, reply, flags)
-        val bitmap = runCatching { read(data)?.let(decode) }.getOrNull()
+        if (reply == null) return super.onTransact(code, data, reply, flags)
+        if (code == DECODE_VOICE) return decodeVoice(data, reply)
+        if (code != DECODE_IMAGE) return super.onTransact(code, data, reply, flags)
+        val bitmap = runCatching { read(data, ImageSandbox.MAX_INPUT)?.let(decode) }.getOrNull()
         if (bitmap == null) {
             reply.writeInt(REFUSED)
             return true
@@ -134,13 +137,36 @@ class SandboxBinder(
         return true
     }
 
-    /** Copie l'image reçue hors de la mémoire partagée ; `null` si la demande est mal formée. */
-    private fun read(data: Parcel): ByteArray? {
+    /** Message vocal → échantillons bruts (16 bits) dans une mémoire partagée en lecture seule. */
+    private fun decodeVoice(data: Parcel, reply: Parcel): Boolean {
+        val pcm = runCatching { read(data, VoiceSandbox.MAX_INPUT)?.let(voice) }.getOrNull()
+        if (pcm == null || pcm.isEmpty() || pcm.size > VoiceSandbox.MAX_OUTPUT) {
+            reply.writeInt(REFUSED)
+            return true
+        }
+        val out = SharedMemory.create(null, pcm.size)
+        try {
+            val buffer = out.mapReadWrite()
+            buffer.put(pcm)
+            SharedMemory.unmap(buffer)
+            out.setProtect(OsConstants.PROT_READ)
+            reply.writeInt(OK)
+            reply.writeInt(pcm.size)
+            out.writeToParcel(reply, 0)
+        } finally {
+            out.close()
+            pcm.fill(0)
+        }
+        return true
+    }
+
+    /** Copie les octets reçus hors de la mémoire partagée ; `null` si la demande est mal formée. */
+    private fun read(data: Parcel, max: Int): ByteArray? {
         if (!isolated()) return null
         val memory = SharedMemory.CREATOR.createFromParcel(data)
         try {
             val length = data.readInt()
-            if (length <= 0 || length > ImageSandbox.MAX_INPUT || length > memory.size) return null
+            if (length <= 0 || length > max || length > memory.size) return null
             val buffer = memory.mapReadOnly()
             try {
                 return ByteArray(length).also { buffer.get(it) }
@@ -155,9 +181,27 @@ class SandboxBinder(
     companion object {
         /** Transaction « décoder une image » : mémoire partagée, longueur → état, largeur, hauteur, pixels. */
         const val DECODE_IMAGE = FIRST_CALL_TRANSACTION
+
+        /** Transaction « décoder un message vocal » : mémoire partagée, longueur → état, longueur, son. */
+        const val DECODE_VOICE = FIRST_CALL_TRANSACTION + 1
         const val OK = 0
         const val REFUSED = 1
     }
+}
+
+/**
+ * Décodage des messages vocaux dans le bac à sable : le décodeur Opus (Rust, sans `unsafe`) du cœur,
+ * appelé ici et nulle part ailleurs. S'il panique sur un message piégé, seul ce processus jetable meurt.
+ * C'est la seule fonction du cœur que le bac à sable appelle ; elle ne touche ni coffre ni réseau.
+ */
+object VoiceSandbox {
+    /** Taille maximale d'un message vocal (celle d'une pièce jointe). */
+    const val MAX_INPUT = 1 shl 20
+
+    /** Cinq minutes de son mono 16 bits à 16 kHz. */
+    const val MAX_OUTPUT = 300 * 16_000 * 2
+
+    fun decode(data: ByteArray): ByteArray? = runCatching { uniffi.pm_ffi.voiceDecode(data) }.getOrNull()
 }
 
 /** Service isolé (voir le manifeste) : ne fait que servir [SandboxBinder]. */

@@ -261,6 +261,18 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   (`docs/DEVICE_TESTING.md`, §3) et non par les tests automatiques ; seuls les contacts acceptés peuvent
   envoyer des images. Les autres analyseurs restent dans le processus principal : QR (zxing, Java, à
   mémoire sûre) et, à l'envoi, rien d'autre que du Rust.
+- **Messages vocaux** : la voix identifie une personne, et les bruits de fond un lieu ; le chiffrement
+  n'y change rien pour le destinataire ni pour quiconque écoute par-dessus son épaule (l'application le
+  rappelle à chaque enregistrement ; la voix anonymisée est à l'étude, `docs/studies/P3_3_VOIX_ANONYMISEE.md`).
+  Le décodeur Opus (`opus-decoder`, Rust sans `unsafe`, jeune) n'est pas tenu pour fiable : le fuzzing
+  lui a trouvé une panique arithmétique. Il ne tourne donc que dans le processus isolé jetable ; un
+  message piégé ne peut que tuer ce processus (« Message vocal illisible »). Le processus principal ne
+  lit que le conteneur (analyseur strict, fuzzé). L'encodeur du téléphone ne reçoit que notre propre
+  enregistrement. Taille visible du relais : le nombre de dépôts d'une pièce jointe est une puissance de
+  deux et la durée est arrondie par paliers — un observateur distingue « court » de « long », pas la
+  durée exacte. Limite : sur Android 9 à 12, la permission du microphone reste accordée après le premier
+  enregistrement (seul l'utilisateur peut la retirer) ; l'application n'ouvre le microphone que pendant
+  un enregistrement visible à l'écran.
 - **Presse-papiers** : copier un lien d'invitation l'expose aux applications qui lisent le
   presse-papiers (marqué sensible sur Android 13+) ; le QR en personne reste la voie recommandée.
 - **Secret d'appareil** : sans StrongBox, la clé vit dans le TEE. Clé du keystore effacée (réinitialisation

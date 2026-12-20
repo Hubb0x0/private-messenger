@@ -132,4 +132,57 @@ class MediaTest {
         assertNull(encodeOutgoingImage(noisy, 10))
         assertFalse(noisy.isRecycled)
     }
+
+    // --- Messages vocaux : le décodeur tourne dans le bac à sable (partie 3, point 2) ---
+
+    @Test
+    fun a_voice_message_is_decoded_in_the_sandbox_and_only_samples_come_back() {
+        val seen = mutableListOf<ByteArray>()
+        val binder = SandboxBinder(isolated = { true }, voice = { seen += it; ByteArray(3_200) { 7 } })
+        val message = ByteArray(500) { it.toByte() }
+        val pcm = requireNotNull(decodeVoiceThroughBinder(binder, message))
+        assertEquals(3_200, pcm.size)
+        assertTrue(pcm.all { it == 7.toByte() })
+        assertTrue(seen.single().contentEquals(message))
+        // Hors d'un processus isolé : refus, le décodeur n'est pas appelé.
+        var calls = 0
+        val exposed = SandboxBinder(isolated = { false }, voice = { calls++; ByteArray(2) })
+        assertNull(decodeVoiceThroughBinder(exposed, message))
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun a_voice_decoder_that_fails_dies_or_lies_only_yields_an_unreadable_message() {
+        val message = ByteArray(64) { 1 }
+        // Décodeur qui refuse, qui lève une exception (en version livrée, une panique Rust tue le
+        // processus isolé : c'est le cas « processus mort »), ou qui rend trop.
+        assertNull(decodeVoiceThroughBinder(SandboxBinder(isolated = { true }, voice = { null }), message))
+        assertNull(decodeVoiceThroughBinder(SandboxBinder(isolated = { true }, voice = { error("panique") }), message))
+        assertNull(decodeVoiceThroughBinder(SandboxBinder(isolated = { true }, voice = { ByteArray(0) }), message))
+        assertNull(decodeVoiceThroughBinder(hostile { throw DeadObjectException() }, message))
+        assertNull(decodeVoiceThroughBinder(hostile { }, message))
+        // Longueur impaire, nulle, négative, démesurée ; mémoire plus petite qu'annoncé ; mémoire absente.
+        for (length in listOf(3, 0, -2, Int.MAX_VALUE - 1, 300 * 16_000 * 2 + 2, 4_096)) {
+            assertNull(decodeVoiceThroughBinder(hostile {
+                it.writeInt(SandboxBinder.OK); it.writeInt(length)
+                SharedMemory.create(null, 64).writeToParcel(it, 0)
+            }, message))
+        }
+        assertNull(decodeVoiceThroughBinder(hostile { it.writeInt(SandboxBinder.OK); it.writeInt(64) }, message))
+        // Le client refuse d'envoyer un message vide ou plus gros qu'une pièce jointe.
+        val echo = SandboxBinder(isolated = { true }, voice = { ByteArray(2) })
+        assertNull(decodeVoiceThroughBinder(echo, ByteArray(0)))
+        assertNull(decodeVoiceThroughBinder(echo, ByteArray((1 shl 20) + 1)))
+    }
+
+    @Test
+    fun the_main_process_codec_hands_decoding_to_the_sandbox() {
+        val sandbox = FakeMedia()
+        val message = byteArrayOf(9, 8, 7)
+        // `decode` ne touche pas à la bibliothèque native : tout part au bac à sable.
+        assertTrue(RustVoiceCodec(sandbox).decode(message).contentEquals(sandbox.voiceResult))
+        assertTrue(sandbox.voices.single().contentEquals(message))
+        sandbox.voiceResult = null
+        assertNull(RustVoiceCodec(sandbox).decode(message))
+    }
 }

@@ -104,3 +104,25 @@ rules:
     pattern-regex: '\b(org\.webrtc|webrtc|pjsip|linphone|ringrtc|livekit|mediasoup|android\.telecom|android\.net\.sip|android\.net\.rtp|ConnectionService|MODE_IN_COMMUNICATION|VOICE_COMMUNICATION)\b'
     paths:
       include: ["android/**/*.kt", "android/**/*.kts", "android/**/*.toml", "android/**/*.xml", "*.kt"]
+
+  - id: voice-decoder-only-in-sandbox
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le décodeur des messages vocaux n'est appelé que dans le bac à sable isolé : un message piégé qui
+      le ferait paniquer ne doit tuer que ce processus jetable, jamais celui qui détient le coffre.
+    pattern-regex: '\bvoiceDecode\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**"]
+
+  - id: microphone-only-in-voice-recorder
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Règle 11 : le microphone ne s'ouvre que dans l'enregistreur de messages vocaux (Voice.kt), qui le
+      relâche dès l'arrêt. Nulle part ailleurs.
+    pattern-regex: '\b(AudioRecord|MediaRecorder|RECORD_AUDIO|AudioSource)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/Voice.kt"]

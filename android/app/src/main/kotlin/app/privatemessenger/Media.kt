@@ -14,6 +14,7 @@ import android.system.OsConstants
 import app.privatemessenger.sandbox.ImageSandbox
 import app.privatemessenger.sandbox.MediaSandboxService
 import app.privatemessenger.sandbox.SandboxBinder
+import app.privatemessenger.sandbox.VoiceSandbox
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -26,9 +27,12 @@ import java.util.concurrent.atomic.AtomicReference
  * principal ne décode jamais une image : il confie les octets au bac à sable et reçoit des pixels bruts,
  * qu'il redessine dans une image neuve. Appels bloquants : jamais sur le fil principal.
  */
-fun interface MediaSandbox {
+interface MediaSandbox {
     /** Pixels de l'image, ou `null` (format refusé, image illisible, bac à sable mort ou muet). */
     fun decodeImage(data: ByteArray): Bitmap?
+
+    /** Échantillons bruts (mono, 16 bits) du message vocal, ou `null` (mêmes cas). */
+    fun decodeVoice(data: ByteArray): ByteArray?
 }
 
 /**
@@ -81,7 +85,48 @@ fun decodeThroughBinder(binder: IBinder, image: ByteArray): Bitmap? {
 private const val BYTES_PER_PIXEL = 4
 
 /**
- * Bac à sable réel : **un processus isolé neuf par image** (Android 10 et plus : instance nommée ;
+ * Décodage d'un message vocal par Binder. Mêmes précautions que pour une image : la réponse est tenue
+ * pour hostile, seule une suite bornée d'échantillons (longueur paire) est recopiée.
+ */
+fun decodeVoiceThroughBinder(binder: IBinder, voice: ByteArray): ByteArray? {
+    if (voice.isEmpty() || voice.size > VoiceSandbox.MAX_INPUT) return null
+    val data = Parcel.obtain()
+    val reply = Parcel.obtain()
+    val input = SharedMemory.create(null, voice.size)
+    try {
+        val buffer = input.mapReadWrite()
+        buffer.put(voice)
+        SharedMemory.unmap(buffer)
+        input.setProtect(OsConstants.PROT_READ)
+        input.writeToParcel(data, 0)
+        data.writeInt(voice.size)
+        if (!binder.transact(SandboxBinder.DECODE_VOICE, data, reply, 0)) return null
+        if (reply.readInt() != SandboxBinder.OK) return null
+        val length = reply.readInt()
+        if (length <= 0 || length > VoiceSandbox.MAX_OUTPUT || length % 2 != 0) return null
+        val output = SharedMemory.CREATOR.createFromParcel(reply)
+        try {
+            if (output.size < length) return null
+            val samples = output.mapReadOnly()
+            try {
+                return ByteArray(length).also { samples.get(it) }
+            } finally {
+                SharedMemory.unmap(samples)
+            }
+        } finally {
+            output.close()
+        }
+    } catch (_: Exception) {
+        return null
+    } finally {
+        input.close()
+        data.recycle()
+        reply.recycle()
+    }
+}
+
+/**
+ * Bac à sable réel : **un processus isolé neuf par image ou par message vocal** (Android 10 et plus : instance nommée ;
  * Android 9 : le service est délié après chaque image), pour qu'une image qui aurait compromis le
  * décodeur ne puisse pas toucher les suivantes. Un décodage qui ne répond pas est abandonné.
  */
@@ -89,7 +134,12 @@ class AndroidMediaSandbox(private val context: Context) : MediaSandbox {
     private val counter = AtomicLong()
     private val worker = Executors.newCachedThreadPool()
 
-    override fun decodeImage(data: ByteArray): Bitmap? {
+    override fun decodeImage(data: ByteArray): Bitmap? = inFreshProcess("image") { decodeThroughBinder(it, data) }
+
+    override fun decodeVoice(data: ByteArray): ByteArray? =
+        inFreshProcess("voix") { decodeVoiceThroughBinder(it, data) }
+
+    private fun <T : Any> inFreshProcess(kind: String, call: (IBinder) -> T?): T? {
         val bound = AtomicReference<IBinder?>()
         val ready = CountDownLatch(1)
         val connection = object : ServiceConnection {
@@ -105,7 +155,7 @@ class AndroidMediaSandbox(private val context: Context) : MediaSandbox {
             context.bindIsolatedService(
                 intent,
                 Context.BIND_AUTO_CREATE,
-                "image${counter.incrementAndGet()}",
+                "$kind${counter.incrementAndGet()}",
                 worker,
                 connection,
             )
@@ -115,7 +165,7 @@ class AndroidMediaSandbox(private val context: Context) : MediaSandbox {
         try {
             if (!started || !ready.await(BIND_TIMEOUT_S, TimeUnit.SECONDS)) return null
             val binder = bound.get() ?: return null
-            val job = worker.submit<Bitmap?> { decodeThroughBinder(binder, data) }
+            val job = worker.submit<T?> { call(binder) }
             return runCatching { job.get(DECODE_TIMEOUT_S, TimeUnit.SECONDS) }.getOrElse {
                 job.cancel(true)
                 null

@@ -1568,3 +1568,66 @@ simulation de `SharedMemory` par Robolectric. Aucun effet sur l'APK.
 échoue quand une règle d'un fichier ne s'applique pas au fichier de cas de test.
 
 Aucune dépendance ajoutée.
+
+## Partie 3 — messages vocaux (plan de travail, phase 7, point 2)
+
+**Dépendance ajoutée**
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `opus-decoder` (dans `pm-core`) | =0.1.1 (figée) | MIT OR Apache-2.0 | Décoder les messages vocaux reçus sans le lecteur multimédia du système. Rust pur, `#![forbid(unsafe_code)]`, une seule dépendance (`thiserror`, déjà présente), conforme aux vecteurs de la RFC 8251 d'après son auteur ; vérifié ici sur un enregistrement produit par libopus 1.4. | **libopus (C)** par `opus`/`audiopus_sys` : décodeur de référence, très éprouvé, mais du C à compiler pour Android (chaîne de build et builds reproductibles alourdis) et du code non sûr face à des octets hostiles. **`MediaCodec`** (décodeur du système) : aucune dépendance, mais c'est la pile multimédia du système, que le propriétaire a exclue. **Symphonia** : pas de décodeur Opus utilisable. |
+
+`cargo audit` et `cargo deny check` passent avec cette dépendance.
+
+**Ce crate est jeune (mars 2026, un seul auteur) et n'est pas tenu pour fiable.** Le fuzzing lui a trouvé
+une panique en moins de trois minutes (REDTEAM, RT-20). Conséquences sur la conception :
+- *Le décodeur ne tourne que dans le processus isolé jetable* (le bac à sable des photos, une instance
+  par message). Les deux conditions du propriétaire (« dans le processus isolé **ou** en Rust ») sont
+  ainsi réunies : Rust sans `unsafe` (pas de corruption de mémoire) **et** isolement (une panique, qui
+  arrête le processus puisque `panic = "abort"`, ne touche pas le coffre). Le bac à sable charge pour
+  cela la bibliothèque du cœur et n'en appelle qu'une fonction, `voice_decode`, pure (règle semgrep
+  `sandbox-is-self-contained`, seule exception admise).
+- *Le processus principal ne lit que le conteneur* (`voice::inspect` : analyseur strict de quelques
+  dizaines de lignes), fuzzé avec l'arithmétique vérifiée (cible `voice`, 331 s sans défaut).
+- *Deux cibles de fuzzing.* `voice` (conteneur, processus principal) doit toujours passer.
+  `voice_decode` (décodeur) se lance dans la configuration livrée (`cargo +nightly fuzz run -O
+  voice_decode`) : 601 s, 259 300 essais, aucun arrêt. Avec l'arithmétique vérifiée, elle retrouve RT-20 ;
+  ce n'est pas une vérification désactivée mais un défaut connu d'une dépendance, contenu par
+  l'isolement et consigné. **Point laissé à la décision du propriétaire** (règle 10) : garder ce
+  décodeur ainsi confiné, ou passer à libopus (C) dans le même bac à sable.
+
+**Autres choix**
+- *Conteneur propre (`PMV1`) plutôt qu'Ogg* : rien à « retirer » puisqu'il n'y a aucun champ de
+  métadonnées ; analyseur minimal. Conséquence voulue : un message vocal ne s'exporte pas en fichier.
+- *Encodage par l'encodeur Opus du téléphone* (`MediaCodec`, obligatoire depuis Android 10) : il ne
+  reçoit que notre propre enregistrement, jamais des données d'un contact. Sur Android 9, pas
+  d'enregistrement (le bouton est absent), l'écoute fonctionne. Une trame de 20 ms par tampon d'entrée,
+  pour obtenir un paquet par tampon de sortie ; si un téléphone se comportait autrement, la durée lue
+  dans les paquets ne correspondrait plus et l'envoi serait refusé (« Enregistrement… impossible »),
+  jamais un message faux.
+- *Durée par paliers* : silence ajouté au son brut avant l'encodage (5 s jusqu'à une minute, 15 s
+  ensuite, 5 minutes au plus) ; la durée audible, connue du seul destinataire, arrête la lecture.
+- *Microphone* : ouvert par `AudioRecord` (source MIC) uniquement entre l'appui sur 🎤 et l'arrêt ;
+  relâché avant l'encodage ; enregistrement abandonné si l'application quitte l'écran. Permission rendue
+  au système à la fermeture de l'application sur Android 13+ (`revokeSelfPermissionOnKill`).
+- *Verrouillage pour inactivité* : suspendu pendant un enregistrement ou une écoute (sinon un message
+  de plus d'une minute verrouillerait l'application en cours d'écoute).
+- Un fichier audio choisi dans le téléphone est envoyé comme fichier ordinaire (auparavant étiqueté
+  « note vocale ») : seul un enregistrement fait dans l'application est un message vocal.
+
+**Tests modifiés (règle 6)** : `AppTest.only_the_network_and_camera_permissions_are_requested` attend
+désormais aussi `RECORD_AUDIO` (permission voulue par cette tâche) ; `scripts/apk-audit.py` de même, et
+il interdit toujours `FOREGROUND_SERVICE_MICROPHONE` et les permissions d'appel.
+
+**Défaut trouvé par les tests pendant le développement** : dépassement d'entier dans le calcul de la
+durée d'un enregistrement de cinq minutes (corrigé ; test
+`the_recorder_stops_alone_at_the_maximum_duration_and_gives_the_microphone_back`).
+
+### Test du relais corrigé : `rt06_difficulty_rises_with_the_relay_fill` (règle 6)
+
+Le test échouait environ une fois sur seize. Sa dernière vérification envoyait une commande sans preuve de
+travail calculée et attendait « refusé ». Or la valeur de preuve par défaut satisfait par hasard la
+difficulté de base du test (4 bits) une fois sur seize ; le relais répond alors « quota », ce qui est le
+comportement voulu (preuve valable pour la difficulté de base, insuffisante pour la difficulté actuelle).
+Le test était donc faux, pas le relais. Correction : le test choisit une valeur de preuve qui ne satisfait
+pas la difficulté de base. Aucune vérification n'est retirée ni affaiblie.

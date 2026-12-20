@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
+import app.privatemessenger.MicrophonePermission
 import app.privatemessenger.QrPolicy
 import app.privatemessenger.POW_RUNS
 import app.privatemessenger.facteur.FacteurStats
@@ -370,6 +371,9 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
         val data = resolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_IMAGE_SOURCE_BYTES + 1) }
         if (data != null) model.sendAttachment(contactId, mime, uri.lastPathSegment?.substringAfterLast('/'), data)
     }
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.startRecording() else model.microphoneRefused()
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         val data = saving
         saving = null
@@ -423,6 +427,15 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 MessageBubble(
                     message,
                     opened = model.openedImages[message.id],
+                    voice = (message.content as? Content.Attachment)
+                        ?.takeIf { it.kind == AttachmentType.VOICE }
+                        .let { c ->
+                            VoiceView(
+                                seconds = c?.let { remember(message.id) { model.voiceSeconds(it.data) } },
+                                playing = model.playing == message.id,
+                                onPlay = { model.playVoice(message.id) },
+                            )
+                        },
                     onOpen = { model.openImage(message.id) },
                     onEdit = { text ->
                         editing = message.id
@@ -442,8 +455,41 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 TextButton(onClick = { editing = null; input.clear() }) { Text("Annuler") }
             }
         }
+        if (model.recording) {
+            // Enregistrement : rien d'autre à l'écran que l'arrêt, l'abandon et l'avertissement.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Text(
+                    "Votre voix et les bruits autour de vous peuvent permettre de reconnaître une " +
+                        "personne ou un lieu.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("voice-warning"),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("● Enregistrement…", Modifier.weight(1f))
+                    TextButton(
+                        onClick = { model.finishRecording(contactId, send = false) },
+                        modifier = Modifier.testTag("voice-cancel"),
+                    ) { Text("Abandonner") }
+                    Button(
+                        onClick = { model.finishRecording(contactId, send = true) },
+                        modifier = Modifier.testTag("voice-send"),
+                    ) { Text("Envoyer") }
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, "Message", "message-input", multiLine = true) }
+            if (model.canRecord && !model.recording && editing == null) {
+                TextButton(
+                    onClick = {
+                        // Le microphone n'est demandé qu'ici, au moment d'enregistrer.
+                        if (MicrophonePermission.granted(context)) model.startRecording()
+                        else microphone.launch(MicrophonePermission.NAME)
+                    },
+                    enabled = !model.busy,
+                    modifier = Modifier.testTag("voice-record"),
+                ) { Text("🎤") }
+            }
             Button(
                 onClick = {
                     val target = editing
@@ -451,7 +497,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     if (target != null) model.edit(contactId, target, text) else model.send(contactId, text)
                     editing = null
                 },
-                enabled = !model.busy,
+                enabled = !model.busy && !model.recording,
                 modifier = Modifier.padding(start = 8.dp).testTag("send"),
             ) { Text("Envoyer") }
         }
@@ -487,6 +533,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
 private fun MessageBubble(
     message: MessageView,
     opened: Bitmap?,
+    voice: VoiceView,
     onOpen: () -> Unit,
     onEdit: (String) -> Unit,
     onDelete: () -> Unit,
@@ -517,7 +564,7 @@ private fun MessageBubble(
                         else "Messages éphémères : ${duration(c.seconds.toLong())}",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    is Content.Attachment -> AttachmentView(c, opened, onOpen, onSave)
+                    is Content.Attachment -> AttachmentView(c, opened, voice, onOpen, onSave)
                 }
                 Text(
                     time(message.at.toLong()) + (message.expiresAt?.let { " · s'efface à " + time(it.toLong()) } ?: ""),
@@ -541,7 +588,13 @@ private fun MessageBubble(
  * elle est alors décodée dans le processus isolé (`AppModel.openImage`). Ce fichier ne décode rien.
  */
 @Composable
-private fun AttachmentView(c: Content.Attachment, opened: Bitmap?, onOpen: () -> Unit, onSave: (ByteArray) -> Unit) {
+private fun AttachmentView(
+    c: Content.Attachment,
+    opened: Bitmap?,
+    voice: VoiceView,
+    onOpen: () -> Unit,
+    onSave: (ByteArray) -> Unit,
+) {
     if (c.kind == AttachmentType.IMAGE) {
         if (opened != null) {
             Image(
@@ -554,11 +607,26 @@ private fun AttachmentView(c: Content.Attachment, opened: Bitmap?, onOpen: () ->
                 Text("🖼 Photo (${c.data.size / 1024 + 1} Kio) — toucher pour afficher")
             }
         }
+    } else if (c.kind == AttachmentType.VOICE) {
+        // Message vocal : rien n'est décodé avant l'appui ; pas d'enregistrement dans un fichier (le
+        // conteneur n'est lisible que par l'application).
+        val seconds = voice.seconds
+        if (seconds == null) {
+            Text("🎤 Message vocal illisible", Modifier.testTag("voice-unreadable"))
+        } else {
+            TextButton(onClick = voice.onPlay, modifier = Modifier.testTag("voice-play")) {
+                Text(if (voice.playing) "⏹ Arrêter" else "🎤 Message vocal (≈ $seconds s) — toucher pour écouter")
+            }
+        }
+        return
     } else {
         Text("📎 ${c.name ?: c.mime} (${c.data.size / 1024 + 1} Kio)")
     }
     TextButton(onClick = { onSave(c.data) }) { Text("Enregistrer") }
 }
+
+/** Ce qu'il faut pour afficher un message vocal. */
+private class VoiceView(val seconds: Int?, val playing: Boolean, val onPlay: () -> Unit)
 
 // --- Vérification ---
 

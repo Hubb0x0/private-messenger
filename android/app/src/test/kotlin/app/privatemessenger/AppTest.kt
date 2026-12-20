@@ -125,6 +125,8 @@ class AppTest {
             "android.permission.CAMERA",
             // Facteur (décisions A1/C/D) : notification sans contenu (Rapide), service de premier plan
             // « messagerie à distance », verrou de réveil partiel, exemption de batterie obligatoire.
+            // Messages vocaux (partie 3) : demandée au moment d'enregistrer seulement.
+            "android.permission.RECORD_AUDIO",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
@@ -501,6 +503,175 @@ class AppTest {
         rule.waitForIdle()
         assertEquals("Photo illisible.", model.error)
         assertEquals(before, state.histories.getValue(alice).size)
+    }
+
+    // --- Partie 3, point 2 : messages vocaux (règle 11 : microphone pendant l'enregistrement seulement) ---
+
+    private val microphone = android.Manifest.permission.RECORD_AUDIO
+    private fun grantMicrophone() =
+        org.robolectric.Shadows.shadowOf(rule.activity.application).grantPermissions(microphone)
+
+    private fun receiveVoice(contact: String, data: ByteArray = FakeVoiceCodec.message(7_200)): String {
+        val id = state.nextId()
+        val message = uniffi.pm_ffi.MessageView(
+            id, false, 1_700_000_000uL, null, null,
+            Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data),
+        )
+        state.histories.getOrPut(contact) { mutableListOf() } += message
+        state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        return id
+    }
+
+    @Test
+    fun the_microphone_is_requested_only_when_recording_and_released_at_once() {
+        // Le manifeste : microphone, mais aucun service au premier plan qui pourrait le tenir.
+        val declared = rule.activity.packageManager
+            .getPackageInfo(rule.activity.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+            .requestedPermissions.orEmpty().toList()
+        assertTrue(microphone in declared)
+        assertFalse("android.permission.FOREGROUND_SERVICE_MICROPHONE" in declared)
+        assertFalse("android.permission.MODIFY_AUDIO_SETTINGS" in declared)
+
+        onboard()
+        val alice = addContact()
+        val shadow = org.robolectric.Shadows.shadowOf(rule.activity)
+        // Rien n'a été demandé avant : ni au lancement, ni à l'ouverture de la conversation.
+        assertNull(shadow.lastRequestedPermission)
+        assertTrue(app.recorder.calls.isEmpty())
+
+        // Premier appui : la permission est demandée ; sans elle, le microphone n'est pas ouvert.
+        click("voice-record")
+        assertEquals(listOf(microphone), shadow.lastRequestedPermission.requestedPermissions.toList())
+        assertTrue(app.recorder.calls.isEmpty())
+        assertFalse(model.recording)
+
+        grantMicrophone()
+        click("voice-record")
+        assertTrue(model.recording)
+        assertTrue(app.recorder.microphoneOpen)
+        // Avertissement discret pendant l'enregistrement.
+        rule.onNodeWithTag("voice-warning").assertIsDisplayed()
+
+        // Envoi : le microphone est relâché avant l'encodage, puis le message part.
+        click("voice-send")
+        assertFalse(model.recording)
+        assertFalse(app.recorder.microphoneOpen)
+        assertEquals(listOf("start", "halt", "finish"), app.recorder.calls)
+        assertEquals("permission rendue au système", 1, app.microphoneGivenBack)
+        val sent = state.histories.getValue(alice).last().content as Content.Attachment
+        assertEquals(AttachmentType.VOICE, sent.kind)
+        assertEquals("audio/x-pm-voice", sent.mime)
+        assertEquals(null, sent.name)
+        assertArrayEquals(FakeVoiceCodec.message(2_300), sent.data)
+    }
+
+    @Test
+    fun every_way_out_of_a_recording_releases_the_microphone_and_sends_nothing() {
+        onboard()
+        val alice = addContact()
+        grantMicrophone()
+        val exits = listOf<Pair<String, () -> Unit>>(
+            "abandon" to { click("voice-cancel") },
+            "arrière-plan" to { rule.runOnUiThread { model.onBackground(); model.onForeground() } },
+            "retour" to { rule.runOnUiThread { model.back() } },
+            "verrouillage" to { rule.runOnUiThread { model.lock() } },
+        )
+        for ((name, leave) in exits) {
+            if (model.screen !is Screen.Conversation) {
+                rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+                rule.waitForIdle()
+            }
+            app.recorder.calls.clear()
+            click("voice-record")
+            assertTrue(name, app.recorder.microphoneOpen)
+            leave()
+            rule.waitForIdle()
+            assertFalse("$name : microphone encore ouvert", app.recorder.microphoneOpen)
+            assertFalse(name, model.recording)
+            assertEquals(name, listOf("start", "cancel"), app.recorder.calls)
+        }
+        assertEquals(exits.size, app.microphoneGivenBack)
+        assertTrue("rien n'est parti", state.histories[alice].isNullOrEmpty())
+    }
+
+    @Test
+    fun a_failed_or_too_short_recording_sends_nothing() {
+        onboard()
+        val alice = addContact()
+        grantMicrophone()
+        app.recorder.startResult = false
+        click("voice-record")
+        assertEquals("Microphone indisponible.", model.error)
+        assertFalse(model.recording)
+        assertFalse(app.recorder.microphoneOpen)
+
+        app.recorder.startResult = true
+        app.recorder.result = null
+        click("voice-record")
+        click("voice-send")
+        assertEquals("Enregistrement trop court ou impossible.", model.error)
+        assertTrue(state.histories[alice].isNullOrEmpty())
+
+        // Téléphone sans encodeur Opus (Android 9) : pas de bouton.
+        app.recorder.available = false
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("send").assertIsDisplayed()
+        assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasTestTag("voice-record")).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun a_voice_message_is_decoded_only_on_demand_and_never_by_the_system_player() {
+        onboard()
+        val alice = addContact()
+        val id = receiveVoice(alice)
+        // Durée affichée par palier (7,2 s → 10 s), rien n'est décodé à l'affichage.
+        rule.onNodeWithText("🎤 Message vocal (≈ 10 s) — toucher pour écouter").assertIsDisplayed()
+        assertTrue(app.voiceCodec.decoded.isEmpty())
+        assertTrue(app.player.played.isEmpty())
+
+        click("voice-play")
+        assertEquals(1, app.voiceCodec.decoded.size)
+        // Le lecteur ne reçoit que des échantillons bruts, à 16 kHz.
+        assertEquals(listOf(7_200 * 32 to 16_000), app.player.played)
+        assertEquals(id, model.playing)
+        rule.onNodeWithText("⏹ Arrêter").assertIsDisplayed()
+        // Second appui : arrêt.
+        click("voice-play")
+        assertNull(model.playing)
+        assertEquals(1, app.player.played.size)
+        // Fin naturelle de la lecture.
+        click("voice-play")
+        rule.runOnUiThread { app.player.end() }
+        rule.waitForIdle()
+        assertNull(model.playing)
+        // Quitter la conversation coupe le son.
+        click("voice-play")
+        val stops = app.player.stops
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        assertNull(model.playing)
+        assertTrue(app.player.stops > stops)
+    }
+
+    @Test
+    fun a_malformed_voice_message_is_shown_as_unreadable_and_nothing_else_happens() {
+        onboard()
+        val alice = addContact()
+        receiveVoice(alice, "OggS....OpusHead".toByteArray())
+        rule.onNodeWithTag("voice-unreadable").assertIsDisplayed()
+        assertTrue(app.voiceCodec.decoded.isEmpty())
+        assertTrue(app.player.played.isEmpty())
+        assertTrue(model.unlocked)
+        // Un fichier audio choisi dans le téléphone part comme un fichier ordinaire, jamais décodé.
+        rule.runOnUiThread { model.sendAttachment(alice, "audio/ogg", "memo.ogg", byteArrayOf(1, 2, 3)) }
+        rule.waitForIdle()
+        val sent = state.histories.getValue(alice).last().content as Content.Attachment
+        assertEquals(AttachmentType.FILE, sent.kind)
     }
 
     @Test

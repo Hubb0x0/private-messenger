@@ -6,7 +6,8 @@ rules:
     severity: ERROR
     message: >-
       Le bac à sable des médias ne touche ni au cœur, ni au coffre, ni au modèle, ni aux fichiers, ni au
-      réseau : il reçoit des octets et rend des pixels.
-    pattern-regex: '\b(uniffi\.|AppModel|Backend|Vault|PmApplication|facteur\.|java\.io\.File|openFileOutput|openFileInput|filesDir|cacheDir|getSystemService|startActivity|startService|sendBroadcast|ContentResolver)\b'
+      réseau : il reçoit des octets et rend des pixels ou des échantillons sonores. Seule fonction du
+      cœur admise : le décodeur vocal `voiceDecode` (pure, sans coffre ni réseau).
+    pattern-regex: '\b(uniffi\.(?!pm_ffi\.voiceDecode\b)|AppModel|Backend|Vault|PmApplication|facteur\.|java\.io\.File|openFileOutput|openFileInput|filesDir|cacheDir|getSystemService|startActivity|startService|sendBroadcast|ContentResolver)\b'
     paths:
       include: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**", "sandbox.kt"]

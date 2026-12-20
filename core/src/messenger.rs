@@ -38,6 +38,7 @@ use crate::secrets::{AuthKey, AuthSeed, Identity, QueueKey};
 use crate::session::{CONTACT_ID_LEN, Client, ContactId};
 use crate::snapshot::{Reader, Writer};
 use crate::store::Store;
+use crate::voice;
 use crate::wake::{TOUCH_INTERVAL_SECS, WakeAddress, WakeRegistration};
 
 pub use pm_proto::{MAX_RELAY_ADDRESS_LEN, RelayAddress};
@@ -1386,11 +1387,22 @@ impl Messenger {
             (AttachmentKind::Image, MediaKind::Other) => return Err(Error::InvalidParams),
             (AttachmentKind::Image, MediaKind::Jpeg) => "image/jpeg",
             (AttachmentKind::Image, MediaKind::Png) => "image/png",
+            // Message vocal : uniquement le conteneur du projet (paquets Opus, aucune métadonnée) ; un
+            // fichier audio ordinaire est refusé. Type et nom fixes : rien ne vient de l'appelant.
+            (AttachmentKind::Voice, _) => {
+                voice::inspect(&clean).map_err(|_| Error::InvalidParams)?;
+                voice::MIME
+            }
             _ => out.mime,
         };
+        let name = if out.kind == AttachmentKind::Voice {
+            None
+        } else {
+            out.name
+        };
         let size = u32::try_from(clean.len()).map_err(|_| Error::InvalidParams)?;
-        let info = AttachmentInfo::new(out.kind, size, mime, out.name)
-            .map_err(|_| Error::InvalidParams)?;
+        let info =
+            AttachmentInfo::new(out.kind, size, mime, name).map_err(|_| Error::InvalidParams)?;
         let header = AppMessage::new(
             MessageId::random()?,
             out.reply_to,

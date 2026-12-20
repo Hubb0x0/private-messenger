@@ -110,3 +110,17 @@ path = "fuzz_targets/mls_storage.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "voice"
+path = "fuzz_targets/voice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voice_decode"
+path = "fuzz_targets/voice_decode.rs"
+test = false
+doc = false
+bench = false

@@ -25,4 +25,5 @@ pub mod queue;
 pub mod secrets;
 pub mod session;
 mod snapshot;
+pub mod voice;
 pub mod wake;

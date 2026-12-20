@@ -210,6 +210,43 @@ fn an_image_must_really_be_an_image() {
 }
 
 #[test]
+fn a_voice_message_is_only_the_project_container_with_fixed_type_and_no_name() {
+    const TONE: &[u8] = include_bytes!("data/tone-440hz.pmv");
+    let mut net = net();
+    let (mut alice, mut bob, b, _) = pair(&mut net);
+    let before = net.blobs.len();
+    // Un fichier audio ordinaire (Ogg, avec ses étiquettes) n'est jamais envoyé comme message vocal.
+    for data in [
+        &b"OggS\x00\x02OpusHead...OpusTags ENCODER=x"[..],
+        &TONE[..TONE.len() - 3],
+        GPS_JPG,
+    ] {
+        let out = outgoing(AttachmentKind::Voice, "audio/ogg", data);
+        assert!(matches!(
+            alice.send_attachment(&mut net, &b, &out),
+            Err(Error::InvalidParams)
+        ));
+    }
+    assert_eq!(net.blobs.len(), before);
+
+    // Type et nom annoncés par l'appelant : ignorés.
+    let mut out = outgoing(AttachmentKind::Voice, "audio/ogg", TONE);
+    out.name = Some("Enregistrement 2026-12-20 chez Paul.ogg");
+    alice.send_attachment(&mut net, &b, &out).unwrap();
+    let ev = bob.poll(&mut net, NOW).unwrap();
+    let [Event::Attachment { header, data, .. }] = &ev[..] else {
+        panic!("{ev:?}")
+    };
+    let Body::Attachment(info) = header.body() else {
+        panic!()
+    };
+    assert_eq!(info.kind(), AttachmentKind::Voice);
+    assert_eq!(info.mime(), "audio/x-pm-voice");
+    assert_eq!(info.name(), None);
+    assert_eq!(&data[..], TONE);
+}
+
+#[test]
 fn forged_chunk_sequences_never_produce_an_attachment() {
     let mut net = net();
     // Bob est hostile : il fabrique lui-même des en-têtes et des blocs incohérents.

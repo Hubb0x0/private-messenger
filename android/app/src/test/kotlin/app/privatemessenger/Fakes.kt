@@ -365,6 +365,101 @@ class FakeMedia : MediaSandbox {
         requests += data
         return result
     }
+
+    val voices = mutableListOf<ByteArray>()
+    var voiceResult: ByteArray? = ByteArray(64)
+
+    override fun decodeVoice(data: ByteArray): ByteArray? {
+        voices += data
+        return voiceResult
+    }
+}
+
+/** Faux codec vocal : mêmes paliers que le cœur ; conteneur « VOIX » + durée audible. */
+class FakeVoiceCodec : VoiceCodec {
+    val decoded = mutableListOf<ByteArray>()
+    val packed = mutableListOf<Pair<Int, Int>>()
+    override val sampleRate = 16_000
+    override val maxDurationMs = 300_000
+
+    override fun paddedDurationMs(audibleMs: Int): Int {
+        val step = if (audibleMs <= 60_000) 5_000 else 15_000
+        return minOf((maxOf(audibleMs, 1) + step - 1) / step * step, maxDurationMs)
+    }
+
+    override fun pack(packets: List<ByteArray>, audibleMs: Int): ByteArray? {
+        packed += packets.size to audibleMs
+        return if (packets.isEmpty()) null else message(audibleMs)
+    }
+
+    override fun audibleMs(data: ByteArray): Int? =
+        if (data.size == 8 && String(data, 0, 4, Charsets.ISO_8859_1) == "VOIX") {
+            java.nio.ByteBuffer.wrap(data, 4, 4).int
+        } else {
+            null
+        }
+
+    override fun decode(data: ByteArray): ByteArray? {
+        decoded += data
+        return audibleMs(data)?.let { ByteArray(it * 32) }
+    }
+
+    companion object {
+        fun message(audibleMs: Int): ByteArray =
+            "VOIX".toByteArray(Charsets.ISO_8859_1) + java.nio.ByteBuffer.allocate(4).putInt(audibleMs).array()
+    }
+}
+
+/** Faux enregistreur : note chaque appel et l'état du microphone. */
+class FakeRecorder : VoiceRecorder {
+    val calls = mutableListOf<String>()
+    var microphoneOpen = false
+    var startResult = true
+    var result: ByteArray? = FakeVoiceCodec.message(2_300)
+    override var available = true
+
+    override fun start(): Boolean {
+        calls += "start"
+        microphoneOpen = startResult
+        return startResult
+    }
+
+    override fun halt() {
+        calls += "halt"
+        microphoneOpen = false
+    }
+
+    override fun finish(): ByteArray? {
+        calls += if (microphoneOpen) "finish-microphone-open" else "finish"
+        return result
+    }
+
+    override fun cancel() {
+        calls += "cancel"
+        microphoneOpen = false
+    }
+}
+
+/** Faux lecteur : garde ce qui lui est confié ; `end()` simule la fin de la lecture. */
+class FakePlayer : VoicePlayer {
+    val played = mutableListOf<Pair<Int, Int>>()
+    var stops = 0
+    private var done: (() -> Unit)? = null
+
+    override fun play(pcm: ByteArray, sampleRate: Int, onDone: () -> Unit) {
+        played += pcm.size to sampleRate
+        done = onDone
+    }
+
+    override fun stop() {
+        stops++
+        done = null
+    }
+
+    fun end() {
+        done?.invoke()
+        done = null
+    }
 }
 
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
@@ -375,6 +470,10 @@ class TestApplication : PmApplication() {
     val battery = FakeBattery()
     val measured = mutableListOf<Int>()
     val media = FakeMedia()
+    val voiceCodec = FakeVoiceCodec()
+    val recorder = FakeRecorder()
+    val player = FakePlayer()
+    var microphoneGivenBack = 0
     var clock = 0L
 
     override fun createPowMeter(): PowMeter = PowMeter { bits, runs ->
@@ -384,6 +483,7 @@ class TestApplication : PmApplication() {
 
     override fun createCourier(): CourierControl = courier
     override fun createMedia(): MediaSandbox = media
+    override fun createVoice(media: MediaSandbox): VoiceKit = VoiceKit(voiceCodec, recorder, player) { microphoneGivenBack++ }
     override fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun createFactory(courier: CourierControl): BackendFactory = factory
     override fun createBattery(): BatteryExemption = battery

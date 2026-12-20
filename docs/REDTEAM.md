@@ -463,6 +463,25 @@ vers les services de push, donc relais utilisé comme amplificateur).
 un push ; les suivants partent dès qu'un envoi se termine (délai d'envoi borné à 15 s). Le test vérifie
 le plafond **et** que tous les pushs finissent par partir.
 
+### RT-20 — Décodeur Opus : panique sur un message vocal piégé (basse, contenu)
+**Trouvé par** : la cible de fuzzing `voice_decode` (alors nommée `voice`), en moins de trois minutes,
+pendant le développement des messages vocaux (partie 3, point 2) — avant toute fusion.
+**Fait** : un conteneur valide dont un paquet Opus fait exécuter à `opus-decoder` 0.1.1 un décalage de
+plus de 7 bits sur un octet (`celt/vq.rs`, `extract_collapse_mask`). Arithmétique vérifiée : panique.
+Version livrée (sans vérification) : le décalage est tronqué, le paquet est décodé en un son quelconque ;
+10 minutes de fuzzing dans cette configuration (259 300 essais) sans arrêt. Le crate interdit `unsafe` :
+pas de corruption de mémoire possible, mais d'autres paniques (indices) ne sont pas exclues, et une
+panique arrête le processus (`panic = "abort"`).
+**Portée** : un contact accepté envoie un message vocal ; la victime le touche pour l'écouter.
+**Correctif** : le décodeur n'est jamais appelé dans le processus du coffre. Il tourne dans le processus
+isolé jetable du bac à sable (un par message) ; s'il s'arrête, l'application affiche « Message vocal
+illisible ». Règle semgrep `voice-decoder-only-in-sandbox`.
+**Tests conservés** : `core/tests/data/decoder-overflow.pmv` et
+`a_valid_container_can_still_upset_the_decoder_which_is_why_decoding_is_confined` ;
+`MediaTest.a_voice_decoder_that_fails_dies_or_lies_only_yields_an_unreadable_message`.
+**Reste ouvert** : signaler le défaut à l'auteur du crate (action extérieure : accord du propriétaire) ;
+le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
+
 ## Scénarios essayés sans faille trouvée
 
 | Scénario | Ce qui a été tenté | Résultat | Test |

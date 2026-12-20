@@ -11,4 +11,8 @@ fun leak(context: android.content.Context) {
     val core = uniffi.pm_ffi.AttachmentType.IMAGE
     // ok: sandbox-is-self-contained
     val bitmap = android.graphics.BitmapFactory.Options()
+    // ok: sandbox-is-self-contained
+    val pcm = uniffi.pm_ffi.voiceDecode(ByteArray(0))
+    // ruleid: sandbox-is-self-contained
+    val info = uniffi.pm_ffi.voiceInspect(ByteArray(0))
 }

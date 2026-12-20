@@ -152,4 +152,146 @@ class UnitTest {
         // Identifiant d'accusé hors bornes : réveil sans accusé.
         assertEquals(PushSignal.Wake(t, null), UnifiedPush.parse(UnifiedPush.ACTION_MESSAGE, t, null, "i".repeat(101)))
     }
+
+    // --- Messages vocaux : l'enregistreur (partie 3, point 2) ---
+
+    /** Faux microphone : fournit `supply` octets puis attend d'être relâché, comme un vrai. */
+    private class TestMicrophone(private var supply: Int, private val openable: Boolean = true) : Microphone {
+        private val lock = java.util.concurrent.locks.ReentrantLock()
+        private val changed = lock.newCondition()
+        private fun <T> locked(block: () -> T): T {
+            lock.lock()
+            try {
+                return block()
+            } finally {
+                lock.unlock()
+            }
+        }
+        private fun await(done: () -> Boolean) = locked {
+            while (!done()) check(changed.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "attente trop longue" }
+        }
+
+        var opened = 0
+        var open = false
+        var releases = 0
+        var drained = false
+
+        override fun open(sampleRate: Int): Boolean = locked {
+            opened++
+            open = openable
+            openable
+        }
+
+        override fun read(buffer: ByteArray): Int = locked {
+            if (supply <= 0) {
+                drained = true
+                changed.signalAll()
+                while (open) changed.await()
+                -1
+            } else {
+                val n = minOf(buffer.size, supply)
+                buffer.fill(0x11, 0, n)
+                supply -= n
+                n
+            }
+        }
+
+        override fun release() = locked {
+            releases++
+            open = false
+            changed.signalAll()
+        }
+
+        fun awaitDrained() = await { drained }
+        fun awaitReleased() = await { !open }
+    }
+
+    @Test
+    fun the_recorder_releases_the_microphone_pads_to_a_step_and_encodes() {
+        val codec = FakeVoiceCodec()
+        val seconds = { bytes: Int -> bytes / 32_000.0 }
+        // 2,3 s de son : 73 600 octets à 16 kHz, 16 bits.
+        val mic = TestMicrophone(73_600)
+        var encoded: ByteArray? = null
+        val recorder = VoiceCapture(codec, mic, { pcm, rate ->
+            assertEquals(16_000, rate)
+            assertFalse("microphone encore ouvert pendant l'encodage", mic.open)
+            encoded = pcm.copyOf()
+            List(pcm.size / 640) { byteArrayOf(0x48) }
+        })
+        assertTrue(recorder.start())
+        assertFalse("un seul enregistrement à la fois", recorder.start())
+        mic.awaitDrained()
+        assertTrue(mic.open)
+        recorder.halt()
+        assertFalse("relâché dès l'arrêt", mic.open)
+
+        val message = recorder.finish()
+        assertArrayEquals(FakeVoiceCodec.message(2_300), message)
+        // Complété par du silence jusqu'au palier de 5 s : 250 trames de 20 ms.
+        val pcm = requireNotNull(encoded)
+        assertEquals(5.0, seconds(pcm.size), 0.0)
+        assertTrue(pcm.take(73_600).all { it == 0x11.toByte() })
+        assertTrue(pcm.drop(73_600).all { it == 0.toByte() })
+        assertEquals(listOf(250 to 2_300), codec.packed)
+        // Rien ne reste pour un second `finish`.
+        assertNull(recorder.finish())
+    }
+
+    @Test
+    fun the_recorder_stops_alone_at_the_maximum_duration_and_gives_the_microphone_back() {
+        val codec = FakeVoiceCodec()
+        val limit = VoiceCapture.bytesFor(codec.maxDurationMs, codec.sampleRate)
+        val mic = TestMicrophone(limit + 100_000)
+        var size = 0
+        val recorder = VoiceCapture(codec, mic, { pcm, _ -> size = pcm.size; listOf(byteArrayOf(1)) })
+        assertTrue(recorder.start())
+        // Personne n'appuie sur « arrêter » : à cinq minutes, le microphone est rendu.
+        mic.awaitReleased()
+        assertFalse(mic.open)
+        assertArrayEquals(FakeVoiceCodec.message(300_000), recorder.finish())
+        assertEquals(limit, size)
+    }
+
+    @Test
+    fun a_cancelled_too_short_or_failed_recording_yields_nothing() {
+        val codec = FakeVoiceCodec()
+        var encodings = 0
+        val encoder = OpusEncoder { _, _ -> encodings++; null }
+
+        // Abandon : microphone relâché, rien à encoder.
+        val cancelled = TestMicrophone(64_000)
+        VoiceCapture(codec, cancelled, encoder).run {
+            assertTrue(start())
+            cancelled.awaitDrained()
+            cancel()
+            assertFalse(cancelled.open)
+            assertNull(finish())
+        }
+        // Trop court (0,2 s) : pas d'encodage.
+        val short = TestMicrophone(6_400)
+        VoiceCapture(codec, short, encoder).run {
+            assertTrue(start())
+            short.awaitDrained()
+            assertNull(finish())
+            assertFalse(short.open)
+        }
+        assertEquals(0, encodings)
+        // Encodeur en échec : rien à envoyer.
+        val failing = TestMicrophone(64_000)
+        VoiceCapture(codec, failing, encoder).run {
+            assertTrue(start())
+            failing.awaitDrained()
+            assertNull(finish())
+        }
+        assertEquals(1, encodings)
+        // Microphone refusé : rien ne démarre, et il n'est pas laissé ouvert.
+        val refused = TestMicrophone(64_000, openable = false)
+        assertFalse(VoiceCapture(codec, refused, encoder).start())
+        assertFalse(refused.open)
+        // Téléphone sans encodeur : le microphone n'est même pas ouvert.
+        val unused = TestMicrophone(64_000)
+        assertFalse(VoiceCapture(codec, unused, encoder, available = false).start())
+        assertEquals(0, unused.opened)
+    }
 }
