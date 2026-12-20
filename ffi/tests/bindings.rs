@@ -397,9 +397,11 @@ fn messages_go_through_the_courier_service() {
     drop(alice);
     drop(ca);
     let ca = relay.courier(Some(saved), 0);
-    let run = |c: &Arc<CourierService>, slots: usize| {
+    // Dix minutes de créneaux (rythme Équilibré : un dépôt par minute, une relève par demi-minute en
+    // moyenne). Un appel à `tick` ne fait qu'un échange : on compte en temps, pas en appels.
+    let run = |c: &Arc<CourierService>| {
         let mut now = 0u64;
-        for _ in 0..slots {
+        while now < 600_000 {
             let Some(wait) = c.next_in_ms(now).unwrap() else {
                 return;
             };
@@ -407,8 +409,8 @@ fn messages_go_through_the_courier_service() {
             c.tick(now).unwrap();
         }
     };
-    run(&ca, 20);
-    run(&cb, 200);
+    run(&ca);
+    run(&cb);
     assert!(cb.inbox_len().unwrap() > 0);
     let got = bob.poll().unwrap();
     assert!(

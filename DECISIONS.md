@@ -1471,6 +1471,10 @@ Tests modifiés (règle 6 : ils décrivaient l'ancien protocole, pas une propri�
   (16 octets de plus) ; recalculées hors ligne (solution à 30 bits, et identifiant dont la première
   solution à 28 bits est petite).
 - Bancs de test qui pilotent le facteur : ils enregistrent l'état après chaque échange, comme le service.
+- `messages_go_through_the_courier_service` (pm-ffi) : le banc avançait de « 20 appels à `tick` » ; un
+  appel ne fait plus qu'un échange et un facteur rechargé commence par son rattrapage, si bien que 20 appels
+  n'atteignaient pas toujours le créneau de dépôt (échec intermittent vu en CI). Le banc avance maintenant
+  de dix minutes simulées ; l'assertion est inchangée.
 - Test Android du texte des rythmes : nouveau chiffre et nouvelle phrase d'avertissement du mode Rapide.
 
 Aucune dépendance ajoutée.
