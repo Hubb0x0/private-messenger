@@ -1,6 +1,6 @@
 # Préparation de l'audit externe
 
-> **Version à auditer** : étiquette `v0.0.1-rc1` (voir « 0. Version candidate » ci-dessous).
+> **Version à auditer** : pas encore gelée (voir « 0. Version candidate » ci-dessous).
 
 Ce document s'adresse à l'équipe qui réalisera l'audit de sécurité externe, **obligatoire avant toute
 diffusion publique** (README, CLAUDE.md §10). Il dit quoi regarder en priorité, ce qui est déjà connu, et
@@ -12,17 +12,15 @@ restants), `DECISIONS.md` (chaque choix et chaque dépendance), `docs/BUILD.md`,
 
 ## 0. Version candidate
 
-- **Étiquette git** : `v0.0.1-rc1`, posée sur la branche `main` du dépôt (privé à ce jour). C'est le commit
-  que désigne cette étiquette qui est à auditer ; ce document en fait partie. Vérifier :
-  `git fetch --tags && git checkout v0.0.1-rc1 && git describe --tags`.
+**Aucune version n'est gelée à ce jour** (décision du propriétaire, 2026-12-20). L'étiquette sera
+posée plus tard, après ses décisions sur les études en attente (`docs/studies/DECISIONS_A_PRENDRE.md`)
+et après des essais verts sur émulateurs Android. D'ici là, ce document décrit la branche `main`.
+
 - **Version affichée** : 0.0.1 (`Cargo.toml`, `versionName` Android). Aucune release n'a été publiée,
   aucun APK n'a été signé : il n'existe pas encore de clé de signature (`docs/OWNER_CHECKLIST.md`, §3).
-- **Gel** : après cette étiquette, seules des corrections issues de l'audit ou des essais sur téléphone
-  sont prévues ; chacune donnera une nouvelle étiquette (`-rc2`, …) et une ligne ici. Les études en
-  attente de décision (`docs/studies/`) ne sont **pas** dans la version candidate : aucune n'est codée.
-- **État des vérifications à cette étiquette** : CI verte sur les sept jobs (tests Rust, liaisons
-  Kotlin, Android, Tor réel, audit des dépendances, semgrep, builds reproductibles). Rien n'a tourné
-  sur un vrai téléphone (§4 bis).
+- **État des vérifications** : CI verte sur les sept jobs (tests Rust, liaisons Kotlin, Android, Tor
+  réel, audit des dépendances, semgrep, builds reproductibles). Rien n'a tourné sur un vrai téléphone
+  (§4 bis). Aucune des études en attente n'est codée.
 
 ## 1. Périmètre et mise en route
 

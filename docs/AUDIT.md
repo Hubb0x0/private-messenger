@@ -425,12 +425,13 @@ en CI). Revue indépendante par un relecteur sans historique : 11 points, tous r
 2. Code C compilé et exposé au réseau non couvert par nos outils Rust : zstd/lzma (annuaire Tor), ring.
 3. Pas de compteur monotone pour le coffre (RT-14) ; tombstones et swap du système hors de notre contrôle.
 
-## Audit final de la version candidate `v0.0.1-rc1` (2026-12-20)
+## Audit de fin du plan de travail, parties 1 à 6 (2026-12-20)
 
-Fin du « plan de travail complet » (parties 1 à 6). Cette section dit où en est le code gelé pour
-l'audit externe ; le document destiné aux auditeurs est `docs/EXTERNAL_AUDIT.md`.
+Fin du « plan de travail complet » (parties 1 à 6). Aucune version n'est gelée : le propriétaire a
+reporté l'étiquette après ses décisions et après des essais sur émulateurs. Cette section dit où en
+est la branche `main` ; le document destiné aux auditeurs est `docs/EXTERNAL_AUDIT.md`.
 
-### Ce que la version candidate contient de plus que l'audit final de la tâche 25
+### Ce que le code contient de plus que l'audit final de la tâche 25
 
 | Partie | Contenu | Vérification |
 |---|---|---|

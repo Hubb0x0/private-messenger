@@ -1547,7 +1547,8 @@ Notes :
 ## Partie 6 — Préparation de l'audit externe
 Statut : terminée
 Plan :
-- [x] Version candidate : étiquette `v0.0.1-rc1` sur `main` (version affichée inchangée, 0.0.1 ; aucune
+- [ ] Version candidate : **reportée par le propriétaire** (ni étiquette ni gel ; elle viendra après ses
+      décisions et après des émulateurs verts). Version affichée inchangée, 0.0.1 ; aucune
       release, aucun APK signé).
 - [x] `docs/EXTERNAL_AUDIT.md` : version à auditer, périmètre, zones P1 à P5 puis zones numérotées,
       questions ouvertes (dont 13 et 14), tableau des failles connues non corrigées et des limites,
