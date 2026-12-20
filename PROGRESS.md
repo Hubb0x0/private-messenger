@@ -1373,3 +1373,26 @@ lecture de l'instantané stricte (étape présente si et seulement si l'état es
 Notes : défaut voisin trouvé et corrigé : une relève coupée par le réseau perdait les événements déjà
 produits (message déchiffré mais jamais rendu). Android non reconstruit pour ce point (aucun fichier
 Kotlin touché) : fait en fin de partie et par la CI.
+
+### 4.3 Renouvellement des pré-clés signées (règle B7)
+Statut : terminée
+Constat : il n'existe aucune pré-clé signée durable. Chaque invitation porte un lot neuf (pré-clé
+unique, signée, Kyber), effacé dès qu'il sert ou quand l'invitation expire (7 jours au plus). La règle
+B7 est donc tenue par construction ; ce point la rend **vérifiée dans tous les cas** :
+- [x] Tests d'abord : pré-clés d'une invitation expirée effacées même relais injoignable ; même chose
+      après un redémarrage ; une pré-clé qui n'appartient à aucune invitation en attente (orpheline) est
+      effacée à la relève et au chargement de l'état.
+- [x] Cœur : balayage `Client::retain_bundles` (ne garde que les pré-clés des invitations en attente),
+      appelé à chaque relève et au chargement.
+Fichiers : `core/src/session.rs`, `core/src/prekeys.rs`, `core/src/messenger.rs`, tests, docs.
+Risques sécurité : ne jamais effacer la pré-clé d'une invitation encore valide (test) ; aucun message
+réseau, aucun format modifié.
+Résultat boucle : build ✅ tests ✅ (`cargo test --all` : 82 lignes « ok », 0 échec ; liaison ✅)
+clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun parseur) revue ✅ démo ✅ (tests
+`expired_invitation_prekeys_are_erased_even_when_the_relay_is_unreachable`,
+`prekeys_without_a_pending_invitation_are_swept`,
+`prekeys_do_not_outlive_their_invitation_across_a_restart`).
+Un premier passage a échoué à l'étape tests sur un test du facteur sans rapport, faux sur ses nombres
+(1 échec sur 40) : expliqué dans DECISIONS.md puis corrigé (règle 6), 0 échec sur 60 ; boucle reprise à
+l'étape 4.
+Revue §7 : le balayage n'efface jamais la pré-clé d'une invitation valide (test) ; rien sur le réseau.

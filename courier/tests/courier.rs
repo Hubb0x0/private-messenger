@@ -1287,7 +1287,7 @@ fn longest_gaps(net: &FakeNet, times: &[(usize, u64)], id: RecvId) -> Vec<u64> {
 /// file s'interrompt seule, de 1 h à 8 h, à des instants qui lui sont propres.
 #[test]
 fn decoy_pauses_are_off_by_default_and_silence_each_queue_alone() {
-    let run = |pauses: u8| {
+    let run = |pauses: u8, days: u64| {
         let mut net = FakeNet::new();
         let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
         let mut t = table(Mode::Discreet, &[&a, &b], &[]);
@@ -1298,7 +1298,7 @@ fn decoy_pauses_are_off_by_default_and_silence_each_queue_alone() {
         // Rythme seul (aucune signature à vérifier : test rapide).
         net.down = true;
         let mut times = Vec::new();
-        while now < 4 * 24 * H {
+        while now < days * 24 * H {
             let before = net.recvs.len();
             step(&mut c, &mut net, &mut now);
             for i in before..net.recvs.len() {
@@ -1326,16 +1326,18 @@ fn decoy_pauses_are_off_by_default_and_silence_each_queue_alone() {
         (ga, gb, pauses_of(a.recv_id), pauses_of(b.recv_id))
     };
     assert_eq!(Table::default().decoy_pauses, 0, "désactivées par défaut");
-    let (ga, gb, pa, pb) = run(0);
+    let (ga, gb, pa, pb) = run(0, 4);
     assert!(
         ga.iter().chain(&gb).all(|g| *g < H),
         "aucun silence d'une heure"
     );
     assert!(pa.is_empty() && pb.is_empty());
-    let (_, _, pa, pb) = run(3);
-    // Environ 3 pauses par jour et par file sur 4 jours.
+    let (_, _, pa, pb) = run(3, 16);
+    // Une pause dure de 1 à 8 h (4,5 h en moyenne) et la suivante commence 8 h plus tard en moyenne :
+    // un cycle de 12,5 h, soit environ 31 pauses par file en 16 jours (écart type proche de 3,7). Le
+    // seuil est à cinq écarts types sous la moyenne : le test ne dépend plus du hasard.
     assert!(
-        pa.len() >= 4 && pb.len() >= 4,
+        pa.len() >= 12 && pb.len() >= 12,
         "{} / {}",
         pa.len(),
         pb.len()

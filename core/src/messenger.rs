@@ -896,7 +896,7 @@ impl Messenger {
             return Err(Error::Corrupted);
         }
         r.end()?;
-        Ok(Self {
+        let mut messenger = Self {
             client,
             contacts,
             inactivity_limit,
@@ -909,7 +909,9 @@ impl Messenger {
             relays,
             decoy_pauses,
             default_ephemeral,
-        })
+        };
+        messenger.sweep_prekeys();
+        Ok(messenger)
     }
 
     /// Client libsignal (numéros de sécurité, vérification, changements de clé).
@@ -2059,6 +2061,21 @@ impl Messenger {
                 let _ = delete_queue(link, &c.recv);
             }
         }
+        self.sweep_prekeys();
+    }
+
+    /// Règle B7 : ne garde que les pré-clés des invitations en attente (voir
+    /// [`Client::retain_bundles`]). Sans effet sur une invitation valide.
+    fn sweep_prekeys(&mut self) {
+        let bundles: Vec<&PublicKeyBundle> = self
+            .contacts
+            .values()
+            .filter(|c| matches!(c.stage, Stage::Invited { .. }))
+            .filter_map(|c| c.bundle.as_ref())
+            .collect();
+        // Un lot illisible ne peut pas exister ici (validé à la création et au chargement) ; dans ce
+        // cas, rien n'est effacé plutôt que de casser une invitation valide.
+        let _ = self.client.retain_bundles(&bundles);
     }
 
     /// Traite un message filaire reçu. Une erreur de transport est propagée ; un message illisible ou

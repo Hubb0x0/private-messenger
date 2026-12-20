@@ -115,6 +115,11 @@ pub(crate) fn read_all(r: &mut Reader<'_>) -> Result<(OneTimeStore, SignedStore,
 }
 
 impl OneTimeStore {
+    /// Ne garde que les pré-clés dont l'identifiant satisfait `keep` (les autres sont effacées).
+    pub(crate) fn retain(&mut self, keep: impl Fn(PreKeyId) -> bool) {
+        self.0.retain(|id, _| keep(*id));
+    }
+
     pub(crate) fn remove(&mut self, id: PreKeyId) {
         // `Zeroizing` efface les octets à la destruction.
         self.0.remove(&id);
@@ -126,6 +131,11 @@ impl OneTimeStore {
 }
 
 impl SignedStore {
+    /// Ne garde que les pré-clés signées dont l'identifiant satisfait `keep`.
+    pub(crate) fn retain(&mut self, keep: impl Fn(SignedPreKeyId) -> bool) {
+        self.0.retain(|id, _| keep(*id));
+    }
+
     pub(crate) fn remove(&mut self, id: SignedPreKeyId) {
         self.0.remove(&id);
     }
@@ -140,6 +150,11 @@ impl SignedStore {
 }
 
 impl KyberStore {
+    /// Ne garde que les pré-clés Kyber dont l'identifiant satisfait `keep`.
+    pub(crate) fn retain(&mut self, keep: impl Fn(KyberPreKeyId) -> bool) {
+        self.records.retain(|id, _| keep(*id));
+    }
+
     pub(crate) fn remove(&mut self, id: KyberPreKeyId) {
         self.records.remove(&id);
     }

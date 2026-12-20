@@ -1742,3 +1742,31 @@ de migration v4 → v5 a été ajouté.
   perdu pour l'historique. Trouvé par le test de coupure exhaustif.
 - **Limite acceptée** : pas de délai propre aux étapes en attente ; un contact resté en attente se
   supprime à la main ou par l'expiration des contacts inactifs.
+
+## Partie 4 — renouvellement des pré-clés signées (règle B7, plan de travail, point 3)
+
+- **Constat** : dans ce protocole, il n'y a pas de pré-clé signée publiée durablement sur un serveur
+  (comme chez Signal). Chaque invitation porte son propre lot neuf, qui sert une fois. La « rotation »
+  demandée par B7 est donc déjà la règle : durée de vie maximale d'une pré-clé signée = celle de son
+  invitation, 7 jours.
+- **Ajout** : un balayage garantit l'invariant « les seules pré-clés privées conservées sont celles des
+  invitations en attente », à chaque relève et au chargement de l'état. Il couvre les cas que les
+  effacements ponctuels ne couvraient pas explicitement (lot généré puis abandonné sur une erreur).
+- **Alternative écartée** : une pré-clé signée de longue durée renouvelée chaque semaine (modèle Signal).
+  Elle supposerait un lot publié en permanence, donc une adresse stable : contraire au modèle sans
+  identifiant global.
+- Aucune dépendance, aucun format, aucun message modifié.
+
+### Test du facteur corrigé : `decoy_pauses_are_off_by_default_and_silence_each_queue_alone` (règle 6)
+
+Ce test a échoué une fois pendant la boucle du point 4.3 (« 3 / 7 »), sans lien avec la modification en
+cours (le crate `pm-courier` n'était pas touché). Mesure : 1 échec sur 40 exécutions. Cause : le test
+était faux sur les nombres. Son commentaire attendait « environ 3 pauses par jour », soit 12 en 4 jours,
+et exigeait au moins 4 par file. Mais une pause dure 1 à 8 h et la suivante ne commence qu'après un
+délai moyen de 8 h : le cycle moyen est de 12,5 h, donc environ 7,7 pauses en 4 jours, avec un écart type
+proche de 1,8. Obtenir 3 ou moins arrive environ une fois sur cent par file. Le code n'est pas en cause.
+Correction : la partie « avec pauses » simule 16 jours (environ 31 pauses par file) et exige au moins 12,
+cinq écarts types sous la moyenne ; ce que le test vérifie ne change pas (des pauses existent, à des
+instants propres à chaque file). La partie « sans pause » reste sur 4 jours. Vérifié sur 60 exécutions
+consécutives. Le libellé du réglage (« pauses par jour ») surestime donc le nombre réel de pauses : à
+corriger dans les textes de l'application lors de la relecture de la partie 5.

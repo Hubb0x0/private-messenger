@@ -77,7 +77,11 @@ Chaque installation génère localement, au premier lancement :
   premier message PreKey est accepté (après vérification AEAD par libsignal), la pré-clé unique, la pré-clé
   Kyber puis la pré-clé signée du bundle sont effacées (enregistrements conservés sérialisés dans des
   tampons `Zeroizing`). Un bundle dont l'invitation expire ou est supprimée est effacé en entier. Une
-  pré-clé signée ne vit donc jamais plus longtemps que son invitation (7 jours). Les clés de message
+  pré-clé signée ne vit donc jamais plus longtemps que son invitation (7 jours). Il n'existe aucune
+  pré-clé signée durable à « renouveler » : le renouvellement de la règle B7 est la naissance d'un lot
+  neuf avec chaque invitation. Un balayage (`Client::retain_bundles`), à chaque relève et au chargement
+  de l'état, efface toute pré-clé qui n'appartient pas à une invitation en attente, relais joignable
+  ou non. Les clés de message
   déjà utilisées sont supprimées par le Double Ratchet de libsignal.
 - **Types secrets** (règle A1) : phrase de passe, secret d'appareil, clé de stockage, clés de file, identité
   et clés d'authentification de file vivent dans les modules `pm_core::secrets` / `pm_proto::secrets` ;

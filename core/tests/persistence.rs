@@ -181,6 +181,32 @@ fn a_conversation_continues_after_both_devices_restart() {
     assert_eq!(texts(&alice.1.poll(&mut t.net, NOW).unwrap()), ["réponse"]);
 }
 
+/// Règle B7 : après un redémarrage, les pré-clés d'une invitation expirée pendant l'arrêt sont effacées
+/// à la première relève, et une pré-clé sans invitation ne survit pas au chargement de l'état.
+#[test]
+fn prekeys_do_not_outlive_their_invitation_across_a_restart() {
+    let mut net = net();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut alice) = create(dir.path());
+    alice.create_invitation(&mut net, &relay(), NOW).unwrap();
+    // Lot sans invitation : effacé dès le chargement.
+    alice.client_mut().prekey_bundle().unwrap();
+    assert_eq!(alice.client_mut().stored_prekeys(), 6);
+    let (store, mut alice) = restart(dir.path(), store, alice);
+    assert_eq!(alice.pending_invitations(), 1);
+    assert_eq!(alice.client_mut().stored_prekeys(), 3);
+
+    let (store, mut alice) = restart(dir.path(), store, alice);
+    alice
+        .poll(&mut net, NOW + pm_core::invitation::INVITATION_TTL_SECS)
+        .unwrap();
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+    // Et l'état enregistré ensuite n'en contient plus.
+    let (_store, mut alice) = restart(dir.path(), store, alice);
+    assert_eq!(alice.pending_invitations(), 0);
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+}
+
 #[test]
 fn an_invitation_published_before_a_restart_can_still_be_accepted() {
     let mut net = net();

@@ -415,6 +415,58 @@ fn invitation_prekeys_are_erased_when_used_or_expired() {
     assert_eq!(bob.client_mut().stored_prekeys(), 0);
 }
 
+/// Règle B7 : la pré-clé signée d'une invitation ne lui survit jamais, même si le relais est
+/// injoignable au moment de l'expiration (la file, elle, expirera d'elle-même sur le relais).
+#[test]
+fn expired_invitation_prekeys_are_erased_even_when_the_relay_is_unreachable() {
+    let mut net = Local::new();
+    let mut alice = messenger();
+    alice
+        .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
+        .unwrap();
+    net.relays.clear();
+    // Juste avant l'expiration : rien n'est effacé.
+    let _ = alice.poll(&mut net, NOW + INVITATION_TTL_SECS - 1);
+    assert_eq!(alice.pending_invitations(), 1);
+    assert_eq!(alice.client_mut().stored_prekeys(), 3);
+    // La destruction de la file échoue (relais injoignable) ; les clés sont effacées quand même.
+    let _ = alice.poll(&mut net, NOW + INVITATION_TTL_SECS);
+    assert!(
+        net.log
+            .iter()
+            .any(|(_, c)| matches!(c, Command::Del { .. }))
+    );
+    assert_eq!(alice.pending_invitations(), 0);
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+}
+
+/// Règle B7 : les seules pré-clés conservées sont celles des invitations en attente. Une pré-clé sans
+/// invitation (lot généré puis abandonné) est effacée à la relève suivante ; celles des invitations
+/// valides ne sont pas touchées et servent encore.
+#[test]
+fn prekeys_without_a_pending_invitation_are_swept() {
+    let mut net = Local::new();
+    let (mut alice, mut bob) = (messenger(), messenger());
+    let inv = alice
+        .create_invitation(&mut net, &relay("relais-a.test:5223"), NOW)
+        .unwrap();
+    alice.client_mut().prekey_bundle().unwrap();
+    alice.client_mut().prekey_bundle().unwrap();
+    assert_eq!(alice.client_mut().stored_prekeys(), 9);
+    alice.poll(&mut net, NOW).unwrap();
+    assert_eq!(alice.client_mut().stored_prekeys(), 3);
+
+    // L'invitation valide fonctionne toujours après le balayage.
+    let a = bob
+        .accept_invitation(&mut net, &inv, &relay("relais-b.test:5223"), "Alice", NOW)
+        .unwrap();
+    alice.poll(&mut net, NOW).unwrap();
+    bob.poll(&mut net, NOW).unwrap();
+    alice.poll(&mut net, NOW).unwrap();
+    assert!(bob.is_connected(&a).unwrap());
+    assert_eq!(alice.client_mut().stored_prekeys(), 0);
+}
+
 /// Règle C11 : une invitation dont l'empreinte d'identité ne correspond pas à son bundle est refusée,
 /// sans aucun trafic.
 #[test]

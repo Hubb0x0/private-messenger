@@ -303,6 +303,21 @@ impl Client {
         Ok(())
     }
 
+    /// Règle B7 : efface toute pré-clé privée qui n'appartient à aucun des lots donnés (ceux des
+    /// invitations encore en attente). Il n'existe pas de pré-clé signée durable : chacune naît avec
+    /// une invitation et disparaît avec elle ; ce balayage garantit qu'aucune ne reste en dehors.
+    pub(crate) fn retain_bundles(&mut self, bundles: &[&PublicKeyBundle]) -> Result<()> {
+        let mut ids = Vec::new();
+        for bundle in bundles {
+            ids.push(bundle.ids()?);
+        }
+        self.one_time
+            .retain(|id| ids.iter().any(|i| i.one_time == id));
+        self.signed.retain(|id| ids.iter().any(|i| i.signed == id));
+        self.kyber.retain(|id| ids.iter().any(|i| i.kyber == id));
+        Ok(())
+    }
+
     /// Nombre de pré-clés privées encore conservées (uniques, signées et Kyber). Sert à vérifier
     /// qu'aucune pré-clé consommée ou abandonnée ne subsiste.
     pub fn stored_prekeys(&self) -> usize {
