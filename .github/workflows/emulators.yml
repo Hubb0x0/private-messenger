@@ -1,6 +1,6 @@
 name: Émulateurs
 
-# Scénarios de bout en bout sur deux émulateurs Android (API 34 et API 37, images AOSP sans services
+# Scénarios de bout en bout sur deux émulateurs Android (API 34 et API 36, images AOSP sans services
 # Google) et deux relais pm-relay en service onion (docs/LOCAL_EMULATOR.md). Longs (Tor réel, rythme
 # Discret réel) : chaque nuit, à chaque arrivée sur main, à la demande, et sur les branches `emu/…`
 # (pour essayer un changement avant de le fusionner dans main).
@@ -65,12 +65,12 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
               "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools" "emulator" \
-              "system-images;android-34;default;x86_64" "system-images;android-37.0;default;x86_64" > /dev/null
+              "system-images;android-34;default;x86_64" "system-images;android-36;default;x86_64" > /dev/null
       - name: Application (debug, avec x86_64) et étapes de test
         run: PM_EMULATOR_ABI=x86_64 ANDROID_CHECKS="" scripts/ci-retry.sh 3 gradle-reseau -- scripts/android-build.sh assembleDebug assembleDebugAndroidTest
       - name: Deux relais pm-relay en service onion (Docker)
         run: scripts/emulator-relays.sh up >> "$GITHUB_ENV"
-      - name: Deux émulateurs (API 34 et API 37)
+      - name: Deux émulateurs (API 34 et API 36)
         run: scripts/emulator-start.sh
       - name: Attendre que les deux services onion soient joignables
         run: |

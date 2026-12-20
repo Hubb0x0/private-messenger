@@ -302,6 +302,11 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
 
 ---
 
+- **Question 29** : vous aviez demandé un émulateur API 37. L'image Android 17 de l'émulateur fait
+  planter le système pendant les essais (défaut du pilote graphique de l'émulateur, détail dans
+  `docs/LOCAL_EMULATOR.md` §6). Le second émulateur est passé à Android 16 (API 36). Acceptez-vous cet
+  écart, Android 17 étant essayé sur le Pixel ?
+
 ## Récapitulatif des questions, avec ma réponse proposée
 
 | N° | Question | Ma proposition |
@@ -334,3 +339,4 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
 | 26 | Présentations : bandeau tant que le contact n'est pas vérifié | Oui |
 | 27 | Téléphone sans verrouillage d'écran : l'exiger partout ? | Oui, partout |
 | 28 | Avertir que retirer le code d'écran peut rendre le coffre illisible ? | Oui, après vérification sur appareil |
+| 29 | Émulateur Android 17 inutilisable (défaut de l'image de Google) : accepter Android 16 à la place, et Android 17 sur le Pixel ? | Oui |

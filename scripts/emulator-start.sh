@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Crée (si besoin) et démarre les deux émulateurs des scénarios (docs/LOCAL_EMULATOR.md) :
 #   A : Android 14 (API 34), port 5554  → emulator-5554
-#   B : Android 17 (API 37), port 5556  → emulator-5556
+#   B : Android 16 (API 36), port 5556 (API 37 : défaut de l'émulateur, voir docs/LOCAL_EMULATOR.md §6)  → emulator-5556
 # Images AOSP « default », sans services Google. Prérequis : ANDROID_HOME avec cmdline-tools, emulator,
 # platform-tools et les deux images système ; accélération matérielle (KVM sous Linux).
 #   scripts/emulator-start.sh         démarre et attend la fin du démarrage
@@ -13,7 +13,7 @@ ADB="$ANDROID_HOME/platform-tools/adb"
 AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 EMU="$ANDROID_HOME/emulator/emulator"
 IMAGE_A="${PM_EMU_IMAGE_A:-system-images;android-34;default;x86_64}"
-IMAGE_B="${PM_EMU_IMAGE_B:-system-images;android-37.0;default;x86_64}"
+IMAGE_B="${PM_EMU_IMAGE_B:-system-images;android-36;default;x86_64}"
 LOGS="${PM_E2E_OUT:-e2e-out}/emulators"
 
 if [ "${1:-}" = "stop" ]; then

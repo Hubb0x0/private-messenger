@@ -34,7 +34,7 @@ mkdir -p "$ANDROID_HOME/cmdline-tools"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
     "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools" "emulator" \
-    "system-images;android-34;default;x86_64" "system-images;android-37.0;default;x86_64"
+    "system-images;android-34;default;x86_64" "system-images;android-36;default;x86_64"
 
 # 3. Cibles Rust pour Android (téléphone arm64 et émulateur x86_64).
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -164,6 +164,14 @@ Pannes courantes :
    Android 14, le coffre ne peut pas être créé sans verrouillage d'écran (l'application le dit, et la
    première étape le vérifie sur l'émulateur API 34 avant de définir le code). Après le redémarrage, le
    script saisit ce code : le facteur ne repart qu'après le premier déverrouillage, comme sur un téléphone.
+
+8. **Android 17 (API 37) remplacé par Android 16 (API 36) sur le second émulateur.** Avec l'image
+   `android-37.0` et l'émulateur 37.3.10, le système Android lui-même plante pendant les essais
+   (`system_server`, fil `TaskSnapshotPer`, assertion `hasReadColorBufferDma` du pilote graphique de
+   l'émulateur ; exécution 50672793301). C'est un défaut de l'image d'émulateur, sans rapport avec
+   l'application, et sans réglage qui l'évite. Pour réessayer quand Google aura corrigé l'image :
+   `PM_EMU_IMAGE_B="system-images;android-37.0;default;x86_64" scripts/emulator-run.sh`. L'application
+   reste compilée pour l'API 37 ; l'image `android-37.2` n'a pas encore été essayée. L'essai sur Android 17 réel se fera sur le Pixel.
 
 ## 7. Mac à puce Apple
 
