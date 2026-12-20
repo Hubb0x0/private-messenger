@@ -62,6 +62,8 @@ step_packages() {
   apt-get install -y -q --no-install-recommends ca-certificates git nftables unattended-upgrades python3
   if ! docker compose version > /dev/null 2>&1; then
     apt-get install -y -q --no-install-recommends docker.io
+    # Debian 13 : le client « docker » est un paquet à part.
+    command -v docker > /dev/null || apt-get install -y -q --no-install-recommends docker-cli
     # Greffon compose : « docker-compose-v2 » sous Ubuntu, « docker-compose » sous Debian 13.
     apt-get install -y -q --no-install-recommends docker-compose-v2 \
       || apt-get install -y -q --no-install-recommends docker-compose
