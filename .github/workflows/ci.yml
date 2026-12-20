@@ -34,6 +34,8 @@ jobs:
       - name: protoc (requis par le build de libsignal)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
       - run: cargo fmt --all --check
+      - name: Test du script de nouvelles tentatives (pannes de réseau seulement, nombre borné)
+        run: scripts/ci-retry-test.sh
       - run: cargo build --all-targets --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
@@ -73,7 +75,7 @@ jobs:
         with:
           gradle-version: "9.6.0"
       - name: Scénario Kotlin à travers les liaisons générées
-        run: scripts/kotlin-bindings-test.sh
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/kotlin-bindings-test.sh
 
   # Tâche 20 : application Android. Bibliothèque Rust compilée pour arm64-v8a (NDK), liaisons Kotlin
   # générées, APK de release, tests Robolectric (interface, FLAG_SECURE, sauvegarde, permissions) et lint.
@@ -100,7 +102,7 @@ jobs:
       # de Gradle vérifiée par empreinte SHA-256 figée.
       - name: Gradle 9.6.0 (empreinte SHA-256 figée)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          curl -fsSL --retry 3 --retry-delay 10 --retry-connrefused -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
           echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
@@ -109,12 +111,14 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
               "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
+      # Nouvelle tentative seulement si un dépôt Maven est injoignable (scripts/ci-retry.sh) : un test
+      # rouge ou une erreur de lint échoue à la première tentative.
       - name: APK, tests et lint
-        run: scripts/android-build.sh
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/android-build.sh
       # Tâche 25 : dépendances Gradle contre la base OSV (bloquant pour celles embarquées dans l'APK).
       - name: Vulnérabilités connues (OSV) des dépendances Android
         run: |
-          (cd android && gradle -q --no-daemon :app:dependencies --configuration releaseRuntimeClasspath) > "$RUNNER_TEMP/apk-deps.txt"
+          (cd android && ../scripts/ci-retry.sh 3 gradle-reseau -- gradle -q --no-daemon :app:dependencies --configuration releaseRuntimeClasspath) > "$RUNNER_TEMP/apk-deps.txt"
           python3 scripts/osv-gradle.py "$RUNNER_TEMP/apk-deps.txt"
       # Règle 3 : aucun service Google embarqué (GrapheneOS sans Play Services).
       - name: Aucun service Google dans l'APK
@@ -132,7 +136,7 @@ jobs:
       # (debug) » pour le test de 24 h et les mesures de preuve de travail (docs/DEVICE_TESTING.md).
       # Jamais distribué comme release.
       - name: APK de debug (mesures sur téléphone)
-        run: (cd android && gradle --no-daemon -q assembleDebug)
+        run: cd android && ../scripts/ci-retry.sh 3 gradle-reseau -- gradle --no-daemon -q assembleDebug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apk-debug-mesures
@@ -168,7 +172,7 @@ jobs:
       # de Gradle vérifiée par empreinte SHA-256 figée.
       - name: Gradle 9.6.0 (empreinte SHA-256 figée)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          curl -fsSL --retry 3 --retry-delay 10 --retry-connrefused -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
           echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
@@ -179,10 +183,10 @@ jobs:
               "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
       - name: Premier build (dossier a)
         working-directory: a
-        run: scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android
       - name: Second build (autre dossier)
         working-directory: b/un/chemin/plus/long
-        run: scripts/reproducible-build.sh "$RUNNER_TEMP/out-b" relay android
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-b" relay android
       - name: Empreintes identiques
         run: diff "$RUNNER_TEMP/out-a/SHA256SUMS" "$RUNNER_TEMP/out-b/SHA256SUMS" && cat "$RUNNER_TEMP/out-a/SHA256SUMS"
 
@@ -235,7 +239,7 @@ jobs:
   tor:
     name: Tor réel (Arti → relais Docker en service onion)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,10 +290,20 @@ jobs:
           done
           test -s "$W/hs/hostname"
           echo "PM_TEST_ONION_B=$(cat "$W/hs/hostname"):5223" >> "$GITHUB_ENV"
+      # Un service onion neuf n'est joignable qu'une fois son descripteur publié : on l'attend ici, depuis
+      # un client Tor indépendant (le démon tor du système), au lieu de laisser les tests s'y heurter.
+      - name: Attendre que les deux services onion soient joignables
+        run: |
+          mkdir -p "$RUNNER_TEMP/tor-client" && chmod 700 "$RUNNER_TEMP/tor-client"
+          nohup tor --SocksPort 127.0.0.1:9150 --DataDirectory "$RUNNER_TEMP/tor-client" > /dev/null 2>&1 &
+          python3 scripts/wait-onion.py "$PM_TEST_ONION_A" 900 127.0.0.1:9150
+          python3 scripts/wait-onion.py "$PM_TEST_ONION_B" 900 127.0.0.1:9150
+      # Nouvelle tentative (3 au plus) seulement si le test échoue par « relais injoignable » (panne du
+      # réseau Tor) ; toute autre cause, une affirmation fausse par exemple, échoue à la première.
       - name: Test sur le réseau Tor (amorçage d'Arti, conversation via le service onion)
-        run: cargo test --locked -p pm-e2e --features tor-network-tests --test tor_network -- --nocapture
+        run: scripts/ci-retry.sh 3 tor-reseau -- cargo test --locked -p pm-e2e --features tor-network-tests --test tor_network -- --nocapture
       - name: Bout en bout complet via Tor, deux relais onion (tâche 14)
-        run: cargo test --locked -p pm-e2e --features tor-network-tests --test tor_e2e -- --nocapture
+        run: scripts/ci-retry.sh 3 tor-reseau -- cargo test --locked -p pm-e2e --features tor-network-tests --test tor_e2e -- --nocapture
       - name: Sauvegarde, destruction puis réinstallation du relais - même adresse
         run: |
           key=$(sudo pm-relay-backup)
