@@ -307,6 +307,11 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
   `docs/LOCAL_EMULATOR.md` §6). Le second émulateur est passé à Android 16 (API 36). Acceptez-vous cet
   écart, Android 17 étant essayé sur le Pixel ?
 
+- **Question 30** : la CI échoue parfois parce que Maven Central limite le débit des machines de GitHub
+  (HTTP 429). Trois parades : (a) garder les relances manuelles ; (b) accepter aussi l'empreinte du
+  fichier servi par le portail Gradle ; (c) un cache de dépendances en CI (écarté jusqu'ici parce qu'il
+  repose sur un service de GitHub). Laquelle voulez-vous ?
+
 ## Récapitulatif des questions, avec ma réponse proposée
 
 | N° | Question | Ma proposition |
@@ -340,3 +345,4 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
 | 27 | Téléphone sans verrouillage d'écran : l'exiger partout ? | Oui, partout |
 | 28 | Avertir que retirer le code d'écran peut rendre le coffre illisible ? | Oui, après vérification sur appareil |
 | 29 | Émulateur Android 17 inutilisable (défaut de l'image de Google) : accepter Android 16 à la place, et Android 17 sur le Pixel ? | Oui |
+| 30 | Panne Gradle en CI (Maven Central limite le débit) : cache de dépendances, seconde empreinte, ou relances manuelles ? | Relances manuelles pour l'instant |

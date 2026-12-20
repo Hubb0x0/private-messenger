@@ -1982,3 +1982,12 @@ découpage en modules, ces tests vivaient dans `core/src/{messenger,group}/tests
 `no-unwrap-expect-in-production` ne les reconnaissait plus comme des tests et échouait (oubli de ma
 part : semgrep n'avait pas été relancé après le découpage). La règle n'est pas modifiée : les fichiers
 sont déplacés, sans changement de contenu, dans un dossier `tests/` que la règle exclut déjà.
+
+**Panne Gradle en CI : cause trouvée, non corrigée (2026-12-20).** L'échec répété « greffon
+`org.jetbrains.kotlin.android` introuvable » est expliqué par le diagnostic ajouté à
+`scripts/android-build.sh` : Maven Central répond HTTP 429 (limitation de débit visant l'adresse du
+runner) pour ce fichier, et trois tentatives espacées (30 s, 2 min) ne suffisent pas. Essai écarté :
+placer le portail Gradle avant Maven Central. Le portail sert un fichier `.pom` différent de celui de
+Maven Central ; la vérification des dépendances le refuse, et accepter une seconde empreinte est un
+choix de chaîne logicielle qui revient au propriétaire (question 30 de
+`docs/studies/DECISIONS_A_PRENDRE.md`). État : panne intermittente, relancer le job suffit en général.

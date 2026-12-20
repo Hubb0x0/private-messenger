@@ -476,7 +476,7 @@ aucun canal de mise à jour).
 ### Décisions attendues du propriétaire
 
 Toutes les études et leurs questions sont résumées dans `docs/studies/DECISIONS_A_PRENDRE.md`
-(29 questions), puis tout `docs/OWNER_CHECKLIST.md`. Rien n'est codé sur ces points et rien n'est publié.
+(30 questions), puis tout `docs/OWNER_CHECKLIST.md`. Rien n'est codé sur ces points et rien n'est publié.
 
 ## Suite du plan : émulateurs, RT-21, relecture indépendante (2026-12-20)
 
