@@ -26,6 +26,7 @@ grep -q 'hook input priority filter; policy drop;' <<< "$rules" || fail "le traf
 systemctl is-enabled -q nftables || fail "pare-feu non rétabli au démarrage"
 if has_ssh_key; then
   grep -q 'tcp dport 22 accept' <<< "$rules" || fail "SSH fermé malgré une clé"
+  install -d -m 755 /run/sshd
   sshd -T 2> /dev/null | grep -qx 'passwordauthentication no' || fail "SSH accepte les mots de passe"
   sshd -T 2> /dev/null | grep -qx 'loglevel QUIET' || fail "SSH journalise les connexions"
 else

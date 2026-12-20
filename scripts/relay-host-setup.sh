@@ -124,6 +124,7 @@ X11Forwarding no
 LogLevel QUIET
 EOF
     chmod 644 /etc/ssh/sshd_config.d/10-pm-relay.conf
+    install -d -m 755 /run/sshd
     sshd -t
     systemctl try-reload-or-restart ssh.service 2> /dev/null || true
   else
