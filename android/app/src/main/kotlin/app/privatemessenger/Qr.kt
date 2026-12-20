@@ -2,24 +2,16 @@
 package app.privatemessenger
 
 import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
-import com.google.zxing.LuminanceSource
-import com.google.zxing.NotFoundException
-import com.google.zxing.ChecksumException
-import com.google.zxing.FormatException
-import com.google.zxing.ResultMetadataType
 import com.google.zxing.common.BitMatrix
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * QR codes (zxing, traitement local uniquement) : liens d'invitation et QR de vérification. Les octets
- * sont encodés en mode binaire (ISO-8859-1 : un caractère par octet) pour être relus à l'identique.
+ * QR codes affichés (zxing, traitement local uniquement) : liens d'invitation et QR de vérification. Les
+ * octets sont encodés en mode binaire (ISO-8859-1 : un caractère par octet) pour être relus à l'identique.
+ * La **lecture** d'un QR se fait dans le processus isolé des médias (`sandbox.QrSandbox`), jamais ici.
  */
 object Qr {
     /** Matrice du QR de `bytes`. */
@@ -35,32 +27,6 @@ object Qr {
                 EncodeHintType.MARGIN to 2,
             ),
         )
-
-    /** Octets du QR présent dans l'image, ou `null`. */
-    fun decode(source: LuminanceSource): ByteArray? {
-        val result = try {
-            QRCodeReader().decode(
-                BinaryBitmap(HybridBinarizer(source)),
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.CHARACTER_SET to "ISO-8859-1",
-                ),
-            )
-        } catch (e: NotFoundException) {
-            return null
-        } catch (e: ChecksumException) {
-            return null
-        } catch (e: FormatException) {
-            return null
-        }
-        @Suppress("UNCHECKED_CAST")
-        val segments = result.resultMetadata?.get(ResultMetadataType.BYTE_SEGMENTS) as? List<ByteArray>
-        // Taille bornée avant toute copie ou tout envoi au cœur.
-        val size = segments?.sumOf { it.size } ?: result.text.length
-        if (size > QrPolicy.MAX_QR_BYTES) return null
-        return segments?.fold(ByteArray(0)) { acc, s -> acc + s }
-            ?: result.text.toByteArray(Charsets.ISO_8859_1)
-    }
 }
 
 /**
@@ -69,7 +35,7 @@ object Qr {
  */
 object QrPolicy {
     /** Taille maximale du contenu d'un QR (= `pm_ffi::MAX_QR_BYTES`, longueur maximale d'un lien). */
-    const val MAX_QR_BYTES = 4096
+    const val MAX_QR_BYTES = app.privatemessenger.sandbox.QrSandbox.MAX_QR_BYTES
 
     /** Taille maximale d'un QR de vérification (`pm_core::session::MAX_SCANNED_LEN`). */
     const val MAX_VERIFICATION_BYTES = 1024

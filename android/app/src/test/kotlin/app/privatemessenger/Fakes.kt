@@ -461,6 +461,22 @@ class FakeMedia : MediaSandbox {
         voices += data
         return voiceResult
     }
+
+    var qrOpened = 0
+    var qrClosed = 0
+    var qrResult: ByteArray? = null
+
+    override fun openQrScan(): QrScan = object : QrScan {
+        init {
+            qrOpened++
+        }
+
+        override fun decode(frame: ByteArray, rowStride: Int, width: Int, height: Int): ByteArray? = qrResult
+
+        override fun close() {
+            qrClosed++
+        }
+    }
 }
 
 /** Faux codec vocal : mêmes paliers que le cœur ; conteneur « VOIX » + durée audible. */

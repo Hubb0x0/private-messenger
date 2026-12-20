@@ -744,6 +744,12 @@ class AppModel(
     }
 
     /**
+     * Séance de lecture de QR dans le bac à sable (appel bloquant : fil d'analyse de la caméra). `null`
+     * sans bac à sable : aucun QR n'est alors lu, jamais de décodage dans ce processus.
+     */
+    fun openQrScan(): QrScan? = media?.openQrScan()
+
+    /**
      * Ouvre une image reçue ou envoyée, à la demande de l'utilisateur (rien n'est affiché d'office) :
      * décodage dans le bac à sable, pixels bruts redessinés ici.
      */

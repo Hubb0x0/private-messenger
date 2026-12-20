@@ -1895,3 +1895,35 @@ faux par sa taille d'échantillon, pas le code mesuré. Correction : 24 jours (�
 4 écarts-types) ; le seuil de 10 % et la valeur attendue ne changent pas. Trois passes locales : 91, 94, 94 s.
 Les passes donnent une moyenne un peu au-dessus de 90 s (Discret : 452 à 476 s pour 450) : biais possible de
 quelques pour cent du modèle « 60 s + 30 s », à regarder ; il reste loin du seuil.
+
+## Suite du plan — partie B : relecture indépendante, QR isolé
+
+**Décodage des QR codes dans le processus isolé (B5, accord du propriétaire).** Le décodeur zxing
+analysait les images de la caméra dans le processus principal, celui qui détient le coffre. Une image de
+caméra est une donnée choisie par un tiers (il suffit de présenter un QR fabriqué). Le décodage passe
+dans le service isolé `:medias`, déjà utilisé pour les photos et les messages vocaux :
+- `sandbox.QrSandbox.decode(plan de luminance, pas de ligne, largeur, hauteur)` : dimensions vérifiées
+  contre la taille reçue, image bornée à 8 Mo et 4 096 px de côté, contenu borné à 4 096 octets ;
+- nouvelle transaction Binder `DECODE_QR` (image en mémoire partagée en lecture seule ; réponse dans la
+  transaction) ; refusée hors d'un processus isolé, comme les deux autres ;
+- **un processus isolé par séance de scan** (et non par image, comme pour les photos) : la caméra donne
+  des dizaines d'images par seconde et lier un processus prend plusieurs centaines de millisecondes.
+  Conséquence acceptée : un décodeur compromis par une image garde la main pendant la séance ; il ne
+  peut toujours rendre que 4 096 octets, que `QrPolicy` puis le cœur (`scan_qr`) reclassent strictement,
+  et l'écran de confirmation avec empreinte reste obligatoire ;
+- hors du bac à sable, zxing ne sert plus qu'à dessiner des QR ; la règle semgrep
+  `qr-decoder-only-in-sandbox` l'impose. Sans bac à sable disponible, aucun QR n'est lu (jamais de repli
+  dans le processus principal).
+Aucune dépendance ajoutée. Limite : le chemin réel (liaison du service isolé, caméra) n'est exercé que
+sur appareil ; les tests locaux couvrent le décodeur, la transaction et les réponses hostiles.
+
+**Relecture indépendante (B2).** Un sous-agent qui n'a pas écrit le code a relu `messenger.rs` et
+`group.rs` avec le dépôt, PROTOCOL.md et THREAT_MODEL.md pour seules sources (`docs/INDEPENDENT_REVIEW.md`).
+Corrections et choix : voir `docs/REDTEAM.md`, « Relecture indépendante ». Choix notables : un message
+applicatif d'une époque passée n'est accepté que si la feuille de l'émetteur porte toujours le même
+certificat (G1) ; trois époques de graines d'envoi sont gardées pour les dépôts de groupe (G2) ; les
+messages qui changent l'état d'une conversation sont enregistrés avant d'être acquittés (M1, partiel).
+
+**Second relais d'essai.** `relay/tests/torrc.second` est une copie de `relay/tor/torrc` à l'adresse
+interne près (le script des relais vérifie l'égalité). La première version passait l'adresse en ligne de
+commande, ce que tor refuse pour un service onion ; et le script masquait l'échec (`echo "…$(…)"`).

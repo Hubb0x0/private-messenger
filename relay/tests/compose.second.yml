@@ -17,12 +17,12 @@ services:
   tor:
     image: pm-relay-tor
     depends_on: [pm-relay]
-    # Même torrc ; seule l'adresse interne du relais change (une option en ligne de commande remplace
-    # celle du fichier).
-    entrypoint: ["/usr/bin/tor", "-f", "/etc/tor/torrc", "HiddenServicePort", "5223 172.30.54.10:5223"]
+    # Même torrc, où seule l'adresse interne du relais change (scripts/emulator-relays.sh vérifie que
+    # torrc.second ne diffère de relay/tor/torrc que par cette adresse).
     networks: [onion, internet]
     volumes:
       - tor-data:/var/lib/tor
+      - ./torrc.second:/etc/tor/torrc:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

@@ -359,7 +359,10 @@ Tor), dans son propre processus.
   là : red team RT-08) et **empreinte de notre clé**, à faire comparer. « Accepter » : lien collé ou QR
   scanné, puis **écran de confirmation** obligatoire (empreinte de la clé du contact, relais ; « Accepter »
   ou « Annuler ») : aucun QR ni lien ne déclenche d'action automatique. Lecteur QR : CameraX limité à
-  l'aperçu et à l'analyse en mémoire (aucune capture, règle semgrep `no-camera-capture-android`),
+  l'aperçu et à l'analyse en mémoire (aucune capture, règle semgrep `no-camera-capture-android`) ;
+  **le décodage du QR se fait dans le processus isolé des médias** (`sandbox.QrSandbox`, un processus
+  neuf par ouverture de la caméra, détruit à sa fermeture ; règle semgrep `qr-decoder-only-in-sandbox`) :
+  le processus qui détient le coffre ne reçoit que le contenu du QR, borné à 4 096 octets,
   décodage local zxing, chaque image effacée après décodage, contenu borné à 4 096 octets avant le cœur,
   seuls les QR du type attendu sont retenus (invitation ici, vérification sur l'écran du numéro de
   sécurité ; tout autre QR est ignoré sans détail et le scan continue), caméra coupée dès le premier QR

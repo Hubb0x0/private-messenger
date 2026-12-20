@@ -498,6 +498,60 @@ places ne servent que quelques centaines d'utilisateurs.
 la connexion). Recommandation : éviction + plus de places, sans changement de protocole. **Rien n'est
 codé** : décision du propriétaire attendue.
 
+### Relecture indépendante de `messenger.rs` et `group.rs` (suite du plan, partie B2, 2026-12-20)
+
+Un relecteur qui n'a pas écrit le code, et n'a reçu que le dépôt, `PROTOCOL.md` et `THREAT_MODEL.md`, a
+relu la poignée de main et sa reprise, `Move`, `Renew`, la rotation et les boîtes de groupe. Son rapport
+complet est dans `docs/INDEPENDENT_REVIEW.md` (les « présentations » n'existaient pas encore). Il a rendu
+14 constats et 8 remarques mineures. Chaque constat traité a d'abord un test qui échoue, puis sa
+correction ; le test reste.
+
+| N° | Gravité | Constat | État | Test gardé |
+|---|---|---|---|---|
+| G1 | haute | Un membre retiré peut encore faire accepter un message d'une ancienne époque : il détourne la boîte du nouveau venu qui a pris sa feuille, ou parle sous son nom | **corrigé** : un message d'une ancienne époque n'est retenu que si la feuille appartient au même membre ; une annonce de boîte d'une ancienne époque n'est jamais suivie | `group::tests::g1_a_removed_member_cannot_act_as_the_newcomer_who_took_its_leaf` |
+| G2 | haute | Un membre en retard de deux changements (ou pas encore entré) perd le commit après 32 relèves de l'administrateur et reste désynchronisé | **corrigé** : les dépôts essaient aussi les graines des trois époques passées et celle de la carte ; le commit arrive tout de suite | `groups::g2_a_member_two_epochs_behind_still_gets_the_commit` |
+| M1 | haute (fiabilité) | Les blobs sont acquittés avant que l'état et l'historique soient enregistrés : un arrêt brutal en pleine relève perd des messages, un `Move` ou un « prêt » | **atténué** (voir ci-dessous), reste ouvert pour les messages ordinaires | `messenger::tests::m1_*` |
+| M2 | moyenne-haute | Identifiants de file en double (choisis par un contact ou un relais) : le facteur refuse toute la table | **corrigé** : annonce ignorée si l'identifiant sert déjà ; table toujours sans doublon | `messenger::tests::m2_duplicate_queue_identifiers_never_reach_the_courier_table` |
+| G3 | moyenne-haute | La boîte injoignable d'un seul membre ralentit toutes les relèves et peut évincer des dépôts honnêtes | **atténué** (voir ci-dessous) | `groups::g3_*` |
+| M3 | moyenne | `Renew` n'est limité que sur réussite : un contact peut déclencher des créations de file (preuve de travail) à volonté | **corrigé** : la limite compte les tentatives | `messenger::tests::m3_renew_requests_are_rate_limited_even_when_they_fail` |
+| M4 | moyenne | Un second remplacement de file pendant le délai de grâce détruit l'ancienne file encore utilisée | **corrigé** : un remplacement volontaire attend la fin du délai de grâce | `messenger::tests::m4_a_second_replacement_during_grace_keeps_the_retiring_queue` |
+| M5 | moyenne | Poignée de main inachevée : les messages authentifiés du contact sont déchiffrés puis jetés, la conversation ne s'établit jamais | **corrigé** : un message ordinaire du contact prouve l'étape manquante | `messenger::tests::m5_an_application_message_completes_an_unfinished_handshake` |
+| G4 | moyenne | Tampon des messages « en avance » rempli pour toujours par des époques lointaines | **corrigé** : fenêtre de 4 époques, le plus ancien cède la place | `group::tests::g4_far_future_messages_do_not_poison_the_early_buffer` |
+| M6 | moyenne (lien direct), basse (facteur) | Retour en arrière de `replace_recv` après un échec ambigu : le contact écrit dans une file détruite | **ouvert** | — |
+| M7 | moyenne (métadonnées) | « Renouveler toutes mes files » et le rétablissement RT-13 créent toutes les files d'un coup : un relais peut les regrouper par l'heure | **ouvert** | — |
+| G5 | moyenne | Commit fusionné avant de savoir s'il est livrable | **corrigé en partie** : sérialisation et découpage vérifiés avant la fusion ; l'échec d'enregistrement après fusion reste possible | couvert par les tests de groupe existants |
+| G6 | basse-moyenne | `GroupBox` et `Move` sans fraîcheur ; une annonce de boîte perdue n'est pas réparée avant l'époque suivante | **ouvert** (demande un compteur dans le format) | — |
+| G7 | basse-moyenne | Invitation de groupe acceptée même si elle ne vient pas de l'administrateur ; noms de membres non authentifiés | **corrigé** pour l'invitation ; les noms de groupe restent libres (limite documentée) | `group::tests::g7_a_welcome_from_a_non_administrator_is_refused` |
+
+**M1, ce qui est fait et ce qui reste.** Les messages qui changent l'état d'une conversation (`Move`,
+« prêt », fin de poignée de main constatée par un message ordinaire) sont maintenant enregistrés avant
+que leur blob soit acquitté, et un échec d'enregistrement empêche l'acquittement
+(`m1_state_changing_messages_are_saved_before_they_are_acknowledged`). Reste ouvert : un message
+ordinaire déchiffré puis acquitté pendant une relève est perdu si l'application est tuée avant la fin de
+cette relève (l'historique est écrit après). La correction propre est un acquittement en deux temps
+(« dû » dans l'état, envoyé à la relève suivante) ; elle touche le cœur de la relève et sera faite après
+le découpage en modules. Gravité : perte d'un message dans une fenêtre de quelques secondes, sans gain
+pour un attaquant.
+
+**G3, ce qui est fait et ce qui reste.** Après un échec de réseau vers un relais, les autres dépôts en
+attente pour ce relais attendent la relève suivante (`g3_an_unreachable_box_costs_one_attempt_per_poll`).
+Reste ouvert : `send_group` répond « réseau » dès qu'un seul membre est injoignable, alors que les autres
+ont reçu le message ; et une file d'attente pleine (256) évince le plus ancien dépôt, quel que soit son
+destinataire.
+
+Remarques mineures (L1 à L8) : une file en échec interrompt toute la relève en lien direct (L1) ;
+invitations expirées sans `forget` (L2) ; re-dépôt de chiffrés déjà produits pendant un changement de clé
+en attente (L3) ; pertes silencieuses dans `reseal_pending` (L4) ; ancienne boîte de groupe re-clée au
+mieux (L5) ; poignées de main inachevées jamais ramassées (L6) ; PROTOCOL § 3.1 dit qu'aucune clé privée
+ne voyage alors que `Move` et la carte de membre portent une graine d'authentification d'expéditeur (L7) ;
+un membre peut annoncer la boîte d'un autre comme la sienne, ce qui double les dépôts chez la victime
+(L8). **Ouvertes**, à traiter après le découpage en modules ; L7 est corrigée dans `PROTOCOL.md`.
+
+Ce que le relecteur juge sain : machine à états de la poignée de main, authentification de `Move` et
+`Renew` par la session, épinglage d'identité (C11) et blocage de l'envoi (C9), liaison de `GroupBox` à
+la feuille dans l'époque courante, commits du seul administrateur, absence de destinataire caché, bornes
+et absence de panique sur données externes.
+
 ## Scénarios essayés sans faille trouvée
 
 | Scénario | Ce qui a été tenté | Résultat | Test |

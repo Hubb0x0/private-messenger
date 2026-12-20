@@ -72,10 +72,18 @@ const FRAME_CAPACITY: usize = MAX_BLOB_PAYLOAD - FRAME_HEADER;
 const MAX_FRAMES: usize = 8;
 const MAX_PARTIALS: usize = 8;
 const MAX_EARLY: usize = 32;
+/// Avance maximale (en époques) d'un message mis de côté en attendant son commit (relecture
+/// indépendante, G4) : au-delà, le message est jeté — il ne pourrait être lu qu'après autant de
+/// changements de membres, et un tampon plein de messages d'époques lointaines ne se viderait jamais.
+const MAX_EARLY_AHEAD: u64 = 4;
 const MAX_OUTBOX: usize = 256;
 /// Relèves au plus pendant lesquelles un dépôt refusé est retenté (la boîte du destinataire n'a peut-être
 /// pas encore adopté la clé de l'époque ; au-delà, le membre est considéré comme parti).
 const MAX_DEPOSIT_TRIES: u8 = 32;
+/// Époques passées dont les graines d'envoi sont gardées pour atteindre un membre en retard.
+const PAST_SEED_EPOCHS: usize = 3;
+/// Borne de la liste des graines passées.
+const MAX_PREVIOUS: usize = PAST_SEED_EPOCHS * MAX_GROUP_MEMBERS;
 /// Libellé de l'exporteur MLS qui dérive la graine d'envoi d'une boîte pour l'époque courante (RT-12).
 const INBOX_SENDER_LABEL: &str = "pm-inbox-sender-v1";
 /// Nombre maximal de groupes relus d'un instantané (garde-fou).
@@ -570,13 +578,19 @@ struct Retiring {
 
 impl GroupState {
     /// Retient les graines de l'époque courante, juste avant d'en changer.
+    /// Les graines des [`PAST_SEED_EPOCHS`] dernières époques sont gardées, les plus récentes en
+    /// tête (relecture indépendante, G2 : un membre en retard de plusieurs changements a encore sa
+    /// boîte sur une époque plus ancienne que la précédente).
     fn remember_epoch(&mut self, provider: &MlsProvider) {
         let own = self.mls.own_leaf_index();
-        self.previous = epoch_targets(&self.mls, provider, &self.moved, &[own])
+        let mut seeds: Vec<_> = epoch_targets(&self.mls, provider, &self.moved, &[own])
             .unwrap_or_default()
             .into_iter()
             .map(|(card, seed)| (card.send_id, seed))
             .collect();
+        seeds.append(&mut self.previous);
+        seeds.truncate(MAX_PREVIOUS);
+        self.previous = seeds;
     }
 
     /// Oublie les boîtes déplacées des feuilles données et de celles qui ne sont plus membres.
@@ -752,7 +766,7 @@ impl Groups {
                 _ => return Err(Error::Corrupted),
             };
             let n_previous = r.count()?;
-            if n_previous > MAX_GROUP_MEMBERS {
+            if n_previous > MAX_PREVIOUS {
                 return Err(Error::Corrupted);
             }
             let mut previous = Vec::new();
@@ -965,16 +979,37 @@ fn deposit(
     )
 }
 
-/// Graine de l'époque précédente pour cette boîte, si elle diffère de `tried`.
-fn previous_seed<'a>(
-    previous: &'a [(SendId, Zeroizing<[u8; SEED_LEN]>)],
-    send_id: &SendId,
-    tried: &[u8; SEED_LEN],
-) -> Option<&'a [u8; SEED_LEN]> {
-    previous
+/// Dépose un bloc en essayant, tant que la boîte refuse, les graines que le destinataire a pu garder :
+/// d'abord `first`, puis `others` (époque courante), puis celles des époques passées connues pour
+/// cette boîte, enfin celle de sa carte (boîte d'un membre qui n'a pas encore relevé son invitation).
+/// Relecture indépendante, G2. Aucune graine nouvelle n'est exposée : toutes sont déjà connues de
+/// l'expéditeur, et seule celle que la boîte a enregistrée est acceptée par le relais.
+fn deposit_any(
+    link: &mut dyn RelayLink,
+    card: &MemberCard,
+    first: &[u8; SEED_LEN],
+    others: &[&[u8; SEED_LEN]],
+    previous: &[(SendId, Zeroizing<[u8; SEED_LEN]>)],
+    frame: &[u8],
+) -> Result<Deposit> {
+    let mut tried: Vec<&[u8; SEED_LEN]> = vec![first];
+    let mut outcome = deposit(link, card, first, frame);
+    let past = previous
         .iter()
-        .find(|(id, seed)| id == send_id && **seed != *tried)
-        .map(|(_, seed)| &**seed)
+        .filter(|(id, _)| *id == card.send_id)
+        .map(|(_, seed)| &**seed);
+    let card_seed: &[u8; SEED_LEN] = &card.sender_seed;
+    for seed in others.iter().copied().chain(past).chain([card_seed]) {
+        if !matches!(outcome, Ok(Deposit::Refused)) {
+            break;
+        }
+        if tried.contains(&seed) {
+            continue;
+        }
+        tried.push(seed);
+        outcome = deposit(link, card, seed, frame);
+    }
+    outcome
 }
 
 /// Destinataire d'un envoi : sa carte et la graine qui signe les dépôts dans sa boîte.
@@ -1010,12 +1045,7 @@ fn fan_out(
     let mut offline = false;
     for (card, seed) in targets {
         for frame in &frames {
-            let mut outcome = deposit(link, card, seed, frame);
-            if let Ok(Deposit::Refused) = outcome
-                && let Some(old) = previous_seed(previous, &card.send_id, seed)
-            {
-                outcome = deposit(link, card, old, frame);
-            }
+            let outcome = deposit_any(link, card, seed, &[], previous, frame);
             let retry = match outcome {
                 Ok(Deposit::Later { offline: now }) => {
                     offline |= now;
@@ -1273,15 +1303,22 @@ impl Messenger {
             .mls
             .add_members(&groups.provider, &state.signer, &[kp])
             .map_err(|_| Error::Crypto)?;
+        // Relecture indépendante, G5 : rien n'est fusionné tant que le commit et l'invitation ne sont
+        // pas sérialisés et découpables ; sinon l'administrateur avancerait seul d'une époque.
+        let wires = welcome
+            .tls_serialize_detached()
+            .ok()
+            .zip(commit.tls_serialize_detached().ok())
+            .filter(|(w, c)| split_frames(w).is_ok() && split_frames(c).is_ok());
+        let Some((welcome, commit)) = wires else {
+            let _ = state.mls.clear_pending_commit(groups.provider.storage());
+            return Err(Error::GroupFull);
+        };
         state.remember_epoch(&groups.provider);
         state
             .mls
             .merge_pending_commit(&groups.provider)
             .map_err(|_| Error::Crypto)?;
-        let welcome = welcome
-            .tls_serialize_detached()
-            .map_err(|_| Error::Crypto)?;
-        let commit = commit.tls_serialize_detached().map_err(|_| Error::Crypto)?;
         // Nouvelle époque rendue durable avant tout dépôt (red team RT-11).
         link.checkpoint(self)?;
         let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
@@ -1566,25 +1603,36 @@ impl Messenger {
         events: &mut Vec<Event>,
     ) -> Result<()> {
         let provider = &self.groups.provider;
+        // Relecture indépendante, G3 : relais injoignables pendant cette relève. Après un échec de
+        // réseau, les autres dépôts en attente pour ce relais attendent la relève suivante, au lieu de
+        // coûter chacun une tentative de connexion.
+        let mut down: Vec<RelayAddress> = Vec::new();
         for state in self.groups.groups.values_mut() {
             // Clé de l'époque sur sa boîte (si un essai précédent a échoué faute de réseau).
             let _ = rekey_inbox(link, provider, state);
             let pending = std::mem::take(&mut state.outbox);
             for mut item in pending {
-                let mut outcome = deposit(link, &item.card, &item.seed, &item.frame);
-                // Refusé avec la graine de l'époque d'envoi : le destinataire a peut-être déjà adopté
-                // une époque plus récente, que l'on connaît aussi.
-                if let Ok(Deposit::Refused) = outcome
-                    && let Ok(current) = epoch_seed(&state.mls, provider, &item.card.send_id)
-                    && *current != *item.seed
-                {
-                    outcome = deposit(link, &item.card, &current, &item.frame);
+                if down.contains(&item.card.relay) {
+                    state.outbox.push(item);
+                    continue;
                 }
-                if let Ok(Deposit::Refused) = outcome
-                    && let Some(old) =
-                        previous_seed(&state.previous, &item.card.send_id, &item.seed)
-                {
-                    outcome = deposit(link, &item.card, old, &item.frame);
+                // Refusé avec la graine de l'époque d'envoi : le destinataire a peut-être déjà adopté
+                // une époque plus récente, que l'on connaît aussi, ou n'a pas quitté une plus ancienne.
+                let current = epoch_seed(&state.mls, provider, &item.card.send_id).ok();
+                let others: Vec<&[u8; SEED_LEN]> = current.iter().map(|s| &**s).collect();
+                let outcome = deposit_any(
+                    link,
+                    &item.card,
+                    &item.seed,
+                    &others,
+                    &state.previous,
+                    &item.frame,
+                );
+                if matches!(
+                    outcome,
+                    Ok(Deposit::Later { offline: true }) | Err(Error::Network)
+                ) {
+                    down.push(item.card.relay.clone());
                 }
                 let keep = match outcome {
                     Ok(Deposit::Later { .. }) | Err(Error::Network) => true,
@@ -1751,7 +1799,13 @@ impl Messenger {
         let processed = match state.mls.process_message(&groups.provider, message) {
             Ok(p) => p,
             Err(_) => {
-                if epoch > state.mls.epoch() && state.early.len() < MAX_EARLY {
+                let ahead = epoch.as_u64().saturating_sub(state.mls.epoch().as_u64());
+                if (1..=MAX_EARLY_AHEAD).contains(&ahead) {
+                    // Tampon plein : le plus ancien cède la place (un flot de messages illisibles
+                    // ne bloque pas durablement les messages légitimes arrivés avant leur commit).
+                    if state.early.len() >= MAX_EARLY {
+                        state.early.remove(0);
+                    }
                     state.early.push(bytes);
                 }
                 return;
@@ -1760,11 +1814,26 @@ impl Messenger {
         let Sender::Member(sender) = *processed.sender() else {
             return;
         };
+        // Relecture indépendante, G1 : OpenMLS déchiffre encore les messages des époques passées
+        // récentes, y compris ceux d'un membre retiré depuis. Un message d'une ancienne époque n'est
+        // retenu que si sa feuille appartient toujours au même membre (même identité MLS) ; une
+        // annonce de boîte d'une ancienne époque n'est jamais suivie.
+        let stale = epoch != state.mls.epoch();
+        let same_member = state
+            .mls
+            .members()
+            .any(|m| m.index == sender && m.credential == *processed.credential());
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(app) => {
+                if stale && !same_member {
+                    return;
+                }
                 let Ok(message) = AppMessage::decode(&Zeroizing::new(app.into_bytes())) else {
                     return;
                 };
+                if stale && matches!(message.body(), Body::GroupBox { .. }) {
+                    return;
+                }
                 // Boîte déplacée : un membre ne peut annoncer que la sienne (le message est signé par
                 // sa feuille MLS). La carte est conservée, les dépôts en attente pour l'ancienne boîte
                 // sont redirigés ; rien n'est envoyé, rien n'est affiché (règle A4).
@@ -1865,10 +1934,14 @@ fn try_welcome(provider: &MlsProvider, bytes: &[u8]) -> Option<MlsGroup> {
     else {
         return None;
     };
-    StagedWelcome::new_from_welcome(provider, &join_config(), welcome, None)
-        .ok()?
-        .into_group(provider)
-        .ok()
+    let staged = StagedWelcome::new_from_welcome(provider, &join_config(), welcome, None).ok()?;
+    // Relecture indépendante, G7 : seul l'administrateur (feuille 0) invite. Une invitation fabriquée
+    // par un simple membre sur une branche à lui ferait croire au nouveau venu qu'il a rejoint le
+    // vrai groupe.
+    if staged.welcome_sender_index().u32() != 0 {
+        return None;
+    }
+    staged.into_group(provider).ok()
 }
 
 /// Relève un blob d'une boîte, en acquittant au passage le blob précédent (`ack`) : `None` si la boîte
@@ -2100,6 +2173,71 @@ mod tests {
         );
     }
 
+    /// Relecture indépendante, G7 : Bob, simple membre, contourne l'API et invite Dave sur une
+    /// branche du groupe qu'il est seul à connaître. Dave ne doit pas croire qu'il a rejoint le groupe.
+    #[test]
+    fn g7_a_welcome_from_a_non_administrator_is_refused() {
+        let (mut net, _alice, mut bob, _carol, g) = world();
+        let mut dave = user();
+        let (d, b_d) = connect(&mut net, &mut bob, &mut dave);
+        dave.share_key_package(&mut net, &b_d, &relay(), "Dave")
+            .unwrap();
+        bob.poll(&mut net, NOW).unwrap();
+        let groups = &mut bob.groups;
+        let kp = groups.received.remove(&d).unwrap();
+        let st = groups.groups.get_mut(&g).unwrap();
+        let (_, welcome, _) = st
+            .mls
+            .add_members(&groups.provider, &st.signer, &[kp])
+            .unwrap();
+        let welcome = welcome.tls_serialize_detached().unwrap();
+        assert!(try_welcome(&dave.groups.provider, &welcome).is_none());
+    }
+
+    /// Relecture indépendante, G4 : des messages d'époques lointaines ne s'installent pas dans le
+    /// tampon des messages « en avance », et un tampon plein laisse entrer le message le plus récent.
+    #[test]
+    fn g4_far_future_messages_do_not_poison_the_early_buffer() {
+        let (mut net, _alice, mut bob, mut carol, g) = world();
+        let groups = &mut bob.groups;
+        let st = groups.groups.get_mut(&g).unwrap();
+        let wire = st
+            .mls
+            .create_message(&groups.provider, &st.signer, &text("x").encode().unwrap())
+            .unwrap()
+            .tls_serialize_detached()
+            .unwrap();
+        // L'époque est en clair dans l'en-tête : version (2), format (2), identifiant du groupe
+        // (longueur sur un octet), puis l'époque sur huit octets.
+        let at = 5 + usize::from(wire[4]);
+        let current = carol.group_epoch(&g).unwrap();
+        let with_epoch = |epoch: u64, mark: u8| {
+            let mut w = wire.clone();
+            w[at..at + 8].copy_from_slice(&epoch.to_be_bytes());
+            *w.last_mut().unwrap() = mark;
+            w
+        };
+        let mut events = Vec::new();
+        for i in 0..40u8 {
+            carol.on_group_message(&mut net, &g, with_epoch(1 << 60, i), &mut events);
+        }
+        assert!(
+            carol.groups.groups[&g].early.is_empty(),
+            "époque lointaine jetée"
+        );
+        for i in 0..40u8 {
+            carol.on_group_message(&mut net, &g, with_epoch(current + 1, i), &mut events);
+        }
+        let early = &carol.groups.groups[&g].early;
+        assert_eq!(early.len(), MAX_EARLY);
+        assert_eq!(
+            early.last().unwrap().last(),
+            Some(&39),
+            "le plus récent est gardé"
+        );
+        assert!(events.is_empty());
+    }
+
     /// Un membre ne peut annoncer que sa propre boîte : Bob, qui contourne l'API, ne détourne pas les
     /// dépôts destinés à Alice vers une boîte qu'il contrôle.
     #[test]
@@ -2145,6 +2283,66 @@ mod tests {
         let moved = &carol.groups.groups[&g].moved;
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].0, 1);
+    }
+
+    /// Relecture indépendante, G1 : OpenMLS garde les secrets de trois époques passées, et un membre
+    /// retiré y figurait. Son message tardif ne doit ni rediriger la boîte du nouveau venu qui occupe
+    /// sa feuille, ni s'afficher sous le nom de ce nouveau venu.
+    #[test]
+    fn g1_a_removed_member_cannot_act_as_the_newcomer_who_took_its_leaf() {
+        let (mut net, mut alice, mut bob, mut carol, g) = world();
+        let mut dave = user();
+        let (d, a_d) = connect(&mut net, &mut alice, &mut dave);
+        dave.share_key_package(&mut net, &a_d, &relay(), "Dave")
+            .unwrap();
+        alice.poll(&mut net, NOW).unwrap();
+        let carol_index = carol.groups.groups[&g].mls.own_leaf_index().u32();
+        // Carol prépare, tant qu'elle est membre, une annonce de boîte et un texte.
+        let groups = &mut carol.groups;
+        let st = groups.groups.get_mut(&g).unwrap();
+        let own = st
+            .mls
+            .own_leaf_node()
+            .and_then(MemberCard::of_leaf)
+            .unwrap();
+        let notice = AppMessage::new(
+            MessageId::random().unwrap(),
+            None,
+            0,
+            Body::GroupBox {
+                leaf: carol_index,
+                card: own.encode().unwrap().to_vec(),
+            },
+        )
+        .unwrap();
+        let mut forge = |m: &AppMessage| {
+            st.mls
+                .create_message(&groups.provider, &st.signer, &m.encode().unwrap())
+                .unwrap()
+                .tls_serialize_detached()
+                .unwrap()
+        };
+        let late_notice = forge(&notice);
+        let late_text = forge(&text("je suis Dave"));
+        // Carol est retirée, Dave prend sa feuille ; Bob suit les deux changements.
+        alice.remove_member(&mut net, &g, carol_index).unwrap();
+        alice.add_member(&mut net, &g, &d).unwrap();
+        bob.poll(&mut net, NOW).unwrap();
+        dave.poll(&mut net, NOW).unwrap();
+        assert_eq!(
+            dave.groups.groups[&g].mls.own_leaf_index().u32(),
+            carol_index,
+            "Dave occupe l'ancienne feuille de Carol"
+        );
+        for late in [late_notice, late_text] {
+            let mut events = Vec::new();
+            bob.on_group_message(&mut net, &g, late, &mut events);
+            assert!(events.is_empty(), "rien n'est affiché au nom de Dave");
+            assert!(
+                bob.groups.groups[&g].moved.is_empty(),
+                "boîte de Dave intacte"
+            );
+        }
     }
 
     #[test]

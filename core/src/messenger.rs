@@ -1035,6 +1035,12 @@ impl Messenger {
             }
         }
         recv.extend(self.groups.courier_entries());
+        // Relecture indépendante, M2 : jamais deux fois le même identifiant (le facteur refuserait
+        // la table entière ; un relais ou un contact malveillant bloquerait ainsi toute mise à jour).
+        let mut seen = HashSet::new();
+        recv.retain(|e| seen.insert(*e.recv_id.as_bytes()));
+        seen.clear();
+        send.retain(|e| seen.insert(*e.send_id.as_bytes()));
         recv.truncate(pm_courier::table::MAX_QUEUES);
         send.truncate(pm_courier::table::MAX_QUEUES);
         let mut spares: Vec<pm_courier::SpareEntry> = self
@@ -1818,11 +1824,13 @@ impl Messenger {
                 read_from = Some(c.recv.recv_id);
                 let wire = open_blob(&c.recv.key, &c.recv.send_id, &blob);
                 if let Ok(wire) = wire {
-                    match self.process(link, &id, &wire, now) {
+                    match self.process(link, &id, &wire, now, events) {
                         Ok(Some(ev)) => events.push(ev),
                         // Relais injoignable : le blob n'est pas acquitté, il sera relu (puis rejeté
                         // par libsignal comme doublon).
                         Err(Error::Network) => return Err(Error::Network),
+                        // M1 : état non enregistré, blob non acquitté.
+                        Err(Error::Storage) => return Err(Error::Storage),
                         Ok(None) | Err(_) => {}
                     }
                 }
@@ -1889,9 +1897,10 @@ impl Messenger {
             };
             let wire = open_blob(&q.key, &q.send_id, &blob);
             if let Ok(wire) = wire {
-                match self.process(link, id, &wire, now) {
+                match self.process(link, id, &wire, now, events) {
                     Ok(Some(ev)) => events.push(ev),
                     Err(Error::Network) => return Err(Error::Network),
+                    Err(Error::Storage) => return Err(Error::Storage),
                     Ok(None) | Err(_) => {}
                 }
             }
@@ -2089,6 +2098,7 @@ impl Messenger {
         id: &ContactId,
         wire: &[u8],
         now: u64,
+        events: &mut Vec<Event>,
     ) -> Result<Option<Event>> {
         let plain = match self.client.decrypt(id, wire) {
             Ok(plain) => plain,
@@ -2107,8 +2117,26 @@ impl Messenger {
         // Signe de vie : tout message authentifié par la session du contact (y compris le bruit).
         c.last_seen = c.last_seen.max(now);
         c.warned = false;
-        let stage = c.stage;
+        let mut stage = c.stage;
         if !is_handshake(&plain) {
+            // Relecture indépendante, M5 : le contact n'écrit un message ordinaire qu'une fois la
+            // poignée de main finie de son côté. Ce message, authentifié par sa session et déposé
+            // avec la clé d'expéditeur que notre file a donc bien enregistrée, prouve l'étape dont la
+            // confirmation nous manquait (« prêt » perdu, ou réponse du relais à notre « prêt »).
+            if matches!(
+                stage,
+                Stage::AwaitingReady | Stage::Accepting | Stage::Finishing
+            ) {
+                c.step = None;
+                c.stage = Stage::Ready;
+                stage = Stage::Ready;
+                // M1 : l'étape franchie est enregistrée avant l'acquittement du blob.
+                link.checkpoint(self)?;
+                self.open_timer(link, id);
+                events.push(Event::ContactConnected {
+                    contact: id.clone(),
+                });
+            }
             if stage != Stage::Ready {
                 return Ok(None);
             }
@@ -2221,6 +2249,11 @@ impl Messenger {
                     sender_seed,
                 },
             ) => {
+                // Relecture indépendante, M2 : l'identifiant annoncé ne doit pas être celui d'une
+                // autre de nos files d'envoi (le facteur refuserait toute la table).
+                if self.send_id_taken(&send_id, id) {
+                    return Ok(None);
+                }
                 let old = match self.contacts.get_mut(id) {
                     Some(c) => c.send.replace(SendQueue {
                         relay,
@@ -2233,6 +2266,10 @@ impl Messenger {
                 if let Some(old) = old {
                     self.reseal_pending(link, id, &old);
                 }
+                // Relecture indépendante, M1 : la nouvelle file d'envoi est enregistrée avant que
+                // l'annonce soit acquittée (sinon un arrêt brutal ferait écrire dans l'ancienne file,
+                // que le contact détruit à la fin du délai de grâce).
+                link.checkpoint(self)?;
                 Ok(None)
             }
             // Le contact demande que nous changions notre file pour lui (« renouveler toutes mes
@@ -2245,11 +2282,13 @@ impl Messenger {
                     .map_or(u64::MAX, |c| c.upkeep.renew_served);
                 let allowed = served == 0
                     || now >= served.saturating_add(crate::courier::RENEW_MIN_INTERVAL_SECS);
-                if allowed
-                    && matches!(self.replace_recv(link, id, Some(now)), Ok(true))
-                    && let Some(c) = self.contacts.get_mut(id)
-                {
-                    c.upkeep.renew_served = now;
+                if allowed {
+                    // Relecture indépendante, M3 : la limite compte les tentatives. Un contact dont
+                    // la file refuse nos dépôts ne nous fait pas créer une file par demande.
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        c.upkeep.renew_served = now.max(1);
+                    }
+                    let _ = self.replace_recv(link, id, Some(now));
                 }
                 Ok(None)
             }
@@ -2260,6 +2299,8 @@ impl Messenger {
                     c.step = None;
                 }
                 self.set_stage(id, Stage::Ready);
+                // M1 : conversation établie, enregistrée avant l'acquittement du « prêt ».
+                link.checkpoint(self)?;
                 self.open_timer(link, id);
                 Ok(Some(Event::ContactConnected {
                     contact: id.clone(),
@@ -2482,6 +2523,11 @@ impl Messenger {
         if c.stage != Stage::Ready || c.send.is_none() {
             return Ok(false);
         }
+        // Relecture indépendante, M4 : un remplacement volontaire attend la fin du délai de grâce du
+        // précédent ; sinon l'ancienne file, où le contact écrit peut-être encore, serait détruite.
+        if retire_at.is_some() && c.upkeep.retiring.is_some() {
+            return Ok(false);
+        }
         let relay = c.recv.relay.clone();
         let new = match create_queue(link, &relay, self.queue_lifetime) {
             Ok(q) => q,
@@ -2561,6 +2607,9 @@ impl Messenger {
         queue_key: QueueKey,
         sender_pub: [u8; pm_proto::PUB_LEN],
     ) -> Result<Option<Event>> {
+        if self.send_id_taken(&send_id, id) {
+            return Ok(None);
+        }
         let sender = random_auth()?;
         let accept = Handshake::Accept {
             sender_pub: sender.key().public(),
@@ -2658,6 +2707,13 @@ impl Messenger {
             },
             Some(c.recv.auth.key()),
         ))
+    }
+
+    /// Vrai si une autre conversation dépose déjà dans la file `send_id` (relecture indépendante, M2).
+    fn send_id_taken(&self, send_id: &SendId, except: &ContactId) -> bool {
+        self.contacts.iter().any(|(other, c)| {
+            other != except && c.send.as_ref().is_some_and(|q| q.send_id == *send_id)
+        })
     }
 
     fn set_stage(&mut self, id: &ContactId, stage: Stage) {
@@ -2814,6 +2870,40 @@ mod tests {
         (RecvId::from_bytes([n; 32]), SendId::from_bytes([n; 32]))
     }
 
+    /// Conversation établie dont les files portent les identifiants `n` (réception) et `n + 1` (envoi).
+    fn ready_contact(n: u8) -> Contact {
+        let relay = RelayAddress::new("relais.test:1").unwrap();
+        let (recv_id, send_id) = queue_ids(n);
+        let (_, their_send) = queue_ids(n.saturating_add(1));
+        Contact {
+            name: String::new(),
+            bundle: None,
+            stage: Stage::Ready,
+            recv: RecvQueue {
+                relay: relay.clone(),
+                recv_id,
+                send_id,
+                auth: random_auth().unwrap(),
+                key: QueueKey::random().unwrap(),
+            },
+            send: Some(SendQueue {
+                relay,
+                send_id: their_send,
+                auth: random_auth().unwrap(),
+                key: QueueKey::random().unwrap(),
+            }),
+            incoming: Vec::new(),
+            ephemeral: 0,
+            timer_open: false,
+            last_seen: 0,
+            warned: false,
+            wake: None,
+            wake_told: None,
+            upkeep: Upkeep::new(0),
+            step: None,
+        }
+    }
+
     /// Alice (messagerie) a une conversation établie avec Bob (client libsignal nu, qui peut donc
     /// chiffrer n'importe quel clair, comme un contact compromis).
     fn established() -> (Messenger, ContactId, Client, ContactId) {
@@ -2825,40 +2915,218 @@ mod tests {
         let hello = AppMessage::new(MessageId::random().unwrap(), None, 0, Body::Noise).unwrap();
         let w = bob.encrypt(&a, &hello.encode().unwrap()).unwrap();
         alice.client.decrypt(&b, &w).unwrap();
-        let relay = RelayAddress::new("relais.test:1").unwrap();
-        let (recv_id, send_id) = queue_ids(1);
-        let (_, their_send) = queue_ids(2);
-        alice.contacts.insert(
-            b.clone(),
-            Contact {
-                name: String::new(),
-                bundle: None,
-                stage: Stage::Ready,
-                recv: RecvQueue {
-                    relay: relay.clone(),
-                    recv_id,
-                    send_id,
-                    auth: random_auth().unwrap(),
-                    key: QueueKey::random().unwrap(),
-                },
-                send: Some(SendQueue {
-                    relay,
-                    send_id: their_send,
-                    auth: random_auth().unwrap(),
-                    key: QueueKey::random().unwrap(),
-                }),
-                incoming: Vec::new(),
-                ephemeral: 0,
-                timer_open: false,
-                last_seen: 0,
-                warned: false,
-                wake: None,
-                wake_told: None,
-                upkeep: Upkeep::new(0),
-                step: None,
-            },
-        );
+        alice.contacts.insert(b.clone(), ready_contact(1));
         (alice, b, bob, a)
+    }
+
+    /// Lien de relais complaisant sauf pour les dépôts, tous refusés ; compte les créations de file.
+    #[derive(Default)]
+    struct RefusingSends {
+        news: usize,
+        dels: usize,
+        accept_sends: bool,
+    }
+
+    impl RelayLink for RefusingSends {
+        fn request(
+            &mut self,
+            _: &RelayAddress,
+            command: Command,
+            _: Option<&AuthKey>,
+        ) -> Result<Response> {
+            Ok(match command {
+                Command::New { .. } => {
+                    self.news = self.news.saturating_add(1);
+                    let (recv_id, send_id) =
+                        queue_ids(u8::try_from(self.news).unwrap().saturating_add(100));
+                    Response::Ids { recv_id, send_id }
+                }
+                Command::Send { .. } if !self.accept_sends => {
+                    Response::Err(pm_proto::ErrorCode::Refused)
+                }
+                Command::Del { .. } => {
+                    self.dels = self.dels.saturating_add(1);
+                    Response::Ok
+                }
+                _ => Response::Ok,
+            })
+        }
+    }
+
+    /// Relecture indépendante, M3 : un contact dont la file refuse nos dépôts ne peut pas nous faire
+    /// créer une file (preuve de travail comprise) à chaque `Renew` : la limite d'une demande par jour
+    /// compte les tentatives, pas seulement les réussites.
+    #[test]
+    fn m3_renew_requests_are_rate_limited_even_when_they_fail() {
+        let (mut alice, b, mut bob, a) = established();
+        let mut link = RefusingSends::default();
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            let wire = bob
+                .encrypt(&a, &Handshake::Renew.encode().unwrap())
+                .unwrap();
+            let _ = alice.process(&mut link, &b, &wire, 1_000, &mut events);
+        }
+        assert!(link.news <= 1, "{} files créées", link.news);
+    }
+
+    /// Lien dont l'enregistrement de l'état est compté, et peut échouer.
+    #[derive(Default)]
+    struct Saving {
+        saved: usize,
+        broken: bool,
+    }
+
+    impl RelayLink for Saving {
+        fn request(
+            &mut self,
+            _: &RelayAddress,
+            _: Command,
+            _: Option<&AuthKey>,
+        ) -> Result<Response> {
+            Ok(Response::Ok)
+        }
+
+        fn checkpoint(&mut self, _: &Messenger) -> Result<()> {
+            if self.broken {
+                return Err(Error::Storage);
+            }
+            self.saved = self.saved.saturating_add(1);
+            Ok(())
+        }
+    }
+
+    /// Relecture indépendante, M1 : un `Move`, un « prêt » ou la fin d'une poignée de main changent
+    /// l'état de la conversation. Cet état est enregistré avant que le blob soit acquitté ; si
+    /// l'enregistrement échoue, l'erreur remonte et le blob n'est pas acquitté (il sera relu).
+    #[test]
+    fn m1_state_changing_messages_are_saved_before_they_are_acknowledged() {
+        let moved = || Handshake::Move {
+            relay: RelayAddress::new("ailleurs.test:1").unwrap(),
+            send_id: queue_ids(50).1,
+            queue_key: QueueKey::random().unwrap(),
+            sender_seed: Zeroizing::new([3; 32]),
+        };
+        let text = AppMessage::new(
+            MessageId::random().unwrap(),
+            None,
+            0,
+            Body::Text("x".into()),
+        )
+        .unwrap()
+        .encode()
+        .unwrap()
+        .to_vec();
+        let cases: [(Stage, Vec<u8>); 3] = [
+            (Stage::Ready, moved().encode().unwrap().to_vec()),
+            (
+                Stage::AwaitingReady,
+                Handshake::Ready.encode().unwrap().to_vec(),
+            ),
+            (Stage::AwaitingReady, text),
+        ];
+        for broken in [false, true] {
+            for (stage, plain) in &cases {
+                let (mut alice, b, mut bob, a) = established();
+                alice.contacts.get_mut(&b).unwrap().stage = *stage;
+                let wire = bob.encrypt(&a, plain).unwrap();
+                let mut link = Saving {
+                    broken,
+                    ..Default::default()
+                };
+                let got = alice.process(&mut link, &b, &wire, 0, &mut Vec::new());
+                if broken {
+                    assert!(matches!(got, Err(Error::Storage)));
+                } else {
+                    assert!(got.is_ok());
+                    assert!(link.saved >= 1, "état non enregistré");
+                }
+            }
+        }
+    }
+
+    /// Relecture indépendante, M4 : tant que l'ancienne file est encore relevée (délai de grâce), un
+    /// second remplacement volontaire ne la détruit pas — le contact y écrit peut-être encore.
+    #[test]
+    fn m4_a_second_replacement_during_grace_keeps_the_retiring_queue() {
+        let (mut alice, b, _bob, _a) = established();
+        let mut link = RefusingSends {
+            accept_sends: true,
+            ..Default::default()
+        };
+        let first = alice.contacts[&b].recv.recv_id;
+        assert!(matches!(
+            alice.replace_recv(&mut link, &b, Some(10)),
+            Ok(true)
+        ));
+        let second = alice.contacts[&b].recv.recv_id;
+        assert!(matches!(
+            alice.replace_recv(&mut link, &b, Some(20)),
+            Ok(false)
+        ));
+        let c = &alice.contacts[&b];
+        assert!(c.recv.recv_id == second, "file courante inchangée");
+        assert!(
+            c.upkeep
+                .retiring
+                .as_ref()
+                .is_some_and(|(q, _)| q.recv_id == first)
+        );
+        assert_eq!((link.news, link.dels), (1, 0));
+    }
+
+    /// Relecture indépendante, M5 : un message ordinaire du contact prouve qu'il a fini la poignée de
+    /// main. Si son « prêt » s'est perdu (ou la confirmation du nôtre), la conversation s'établit quand
+    /// même et le message n'est pas jeté.
+    #[test]
+    fn m5_an_application_message_completes_an_unfinished_handshake() {
+        for stage in [Stage::AwaitingReady, Stage::Accepting, Stage::Finishing] {
+            let (mut alice, b, mut bob, a) = established();
+            alice.contacts.get_mut(&b).unwrap().stage = stage;
+            let text = AppMessage::new(
+                MessageId::random().unwrap(),
+                None,
+                0,
+                Body::Text("x".into()),
+            )
+            .unwrap();
+            let wire = bob.encrypt(&a, &text.encode().unwrap()).unwrap();
+            let mut events = Vec::new();
+            let got = alice.process(&mut Recorder::default(), &b, &wire, 0, &mut events);
+            assert!(matches!(got, Ok(Some(Event::Message { .. }))));
+            assert_eq!(events, vec![Event::ContactConnected { contact: b.clone() }]);
+            assert!(alice.contacts[&b].stage == Stage::Ready);
+        }
+    }
+
+    /// Relecture indépendante, M2 : un contact qui annonce pour sa nouvelle file l'identifiant de
+    /// dépôt d'un autre contact est ignoré, et la table confiée au facteur ne contient jamais de
+    /// doublon (le facteur refuserait la table entière).
+    #[test]
+    fn m2_duplicate_queue_identifiers_never_reach_the_courier_table() {
+        let (mut alice, b, mut bob, a) = established();
+        alice
+            .contacts
+            .insert(ContactId::random().unwrap(), ready_contact(7));
+        let stolen = queue_ids(8).1;
+        let moved = Handshake::Move {
+            relay: RelayAddress::new("ailleurs.test:1").unwrap(),
+            send_id: stolen,
+            queue_key: QueueKey::random().unwrap(),
+            sender_seed: Zeroizing::new([3; 32]),
+        };
+        let wire = bob.encrypt(&a, &moved.encode().unwrap()).unwrap();
+        let mut events = Vec::new();
+        let _ = alice.process(&mut Recorder::default(), &b, &wire, 0, &mut events);
+        assert_ne!(alice.contacts[&b].send.as_ref().unwrap().send_id, stolen);
+        // Même si un doublon existait (relais qui rend deux fois le même identifiant de lecture),
+        // la table reste acceptable.
+        let mut twin = ready_contact(1);
+        twin.send = None;
+        alice.contacts.insert(ContactId::random().unwrap(), twin);
+        let table = alice.courier_table(crate::courier::Mode::Discreet);
+        let bytes = pm_courier::Request::SetTable(table).encode().unwrap();
+        assert!(pm_courier::Request::decode(&bytes).is_ok(), "table refusée");
     }
 
     /// Le facteur ne reçoit que relais, identifiants et graines d'authentification : aucune clé de file
@@ -2954,13 +3222,16 @@ mod tests {
         let mut link = Recorder::default();
         for plain in &variants {
             let wire = bob.encrypt(&a, plain).unwrap();
-            assert!(matches!(alice.process(&mut link, &b, &wire, 0), Ok(None)));
+            assert!(matches!(
+                alice.process(&mut link, &b, &wire, 0, &mut Vec::new()),
+                Ok(None)
+            ));
         }
         assert_eq!(link.0, 0);
         // La conversation n'a pas changé d'état et reste utilisable.
         let wire = bob.encrypt(&a, &valid).unwrap();
         assert!(matches!(
-            alice.process(&mut link, &b, &wire, 0),
+            alice.process(&mut link, &b, &wire, 0, &mut Vec::new()),
             Ok(Some(Event::Message { .. }))
         ));
         assert_eq!(link.0, 0);

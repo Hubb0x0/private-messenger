@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import com.google.zxing.RGBLuminanceSource
+import app.privatemessenger.sandbox.QrSandbox
 import java.time.LocalDate
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -11,10 +11,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UnitTest {
+    private fun luminance(m: com.google.zxing.common.BitMatrix) =
+        ByteArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) 0 else -1 }
+
     private fun roundTrip(bytes: ByteArray): ByteArray? {
         val m = Qr.encode(bytes, 400)
-        val pixels = IntArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) 0xFF000000.toInt() else -1 }
-        return Qr.decode(RGBLuminanceSource(m.width, m.height, pixels))
+        return QrSandbox.decode(luminance(m), m.width, m.width, m.height)
     }
 
     @Test
@@ -27,7 +29,26 @@ class UnitTest {
 
     @Test
     fun an_image_without_qr_code_decodes_to_nothing() {
-        assertNull(Qr.decode(RGBLuminanceSource(100, 100, IntArray(100 * 100) { -1 })))
+        assertNull(QrSandbox.decode(ByteArray(100 * 100) { -1 }, 100, 100, 100))
+    }
+
+    /** Le décodeur du bac à sable refuse des dimensions qui ne tiennent pas dans l'image reçue. */
+    @Test
+    fun the_qr_decoder_refuses_inconsistent_frame_dimensions() {
+        val m = Qr.encode(ByteArray(40) { 3 }, 300)
+        val frame = luminance(m)
+        assertArrayEquals(ByteArray(40) { 3 }, QrSandbox.decode(frame, m.width, m.width, m.height))
+        // Dernière ligne sans bourrage (cas réel des plans de caméra) : acceptée.
+        val padded = ByteArray((m.height - 1) * (m.width + 8) + m.width)
+        for (y in 0 until m.height) frame.copyInto(padded, y * (m.width + 8), y * m.width, (y + 1) * m.width)
+        assertArrayEquals(ByteArray(40) { 3 }, QrSandbox.decode(padded, m.width + 8, m.width, m.height))
+        for ((stride, w, h) in listOf(
+            Triple(m.width, m.width, m.height + 1), // plus haut que les données
+            Triple(m.width - 1, m.width, m.height), // ligne plus courte que la largeur
+            Triple(m.width, 0, m.height), Triple(m.width, m.width, 0), Triple(m.width, -4, m.height),
+            Triple(Int.MAX_VALUE, m.width, m.height), Triple(5000, 5000, 1), Triple(60_000, 4, 60_000),
+        )) assertNull(QrSandbox.decode(frame, stride, w, h))
+        assertNull(QrSandbox.decode(ByteArray(0), 1, 1, 1))
     }
 
     /** Scan QR : deux formes seulement, taille bornée avant le cœur ; le reste est ignoré. */

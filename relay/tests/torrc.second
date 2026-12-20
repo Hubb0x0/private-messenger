@@ -1,0 +1,16 @@
+# Configuration de Tor pour le relais pm-relay (service onion v3). Voir docs/BUILD.md, « Relais en service
+# onion ». Aucun port SOCKS : ce démon ne sert qu'à publier le service.
+SocksPort 0
+DataDirectory /var/lib/tor
+# Journaux de production désactivés par défaut (règle 5) : seules les erreurs fatales sont écrites.
+Log err stderr
+
+HiddenServiceDir /var/lib/tor/pm-relay
+# Adresse fixe du relais sur le réseau Docker interne (voir relay/compose.yml).
+HiddenServicePort 5223 172.30.54.10:5223
+# Défenses anti-déni de service de Tor (points d'introduction, preuve de travail côté client Tor).
+HiddenServiceEnableIntroDoSDefense 1
+HiddenServicePoWDefensesEnabled 1
+# Un client du relais ouvre un flux par circuit (une file = un circuit) : au-delà, le circuit est fermé.
+HiddenServiceMaxStreams 8
+HiddenServiceMaxStreamsCloseCircuit 1

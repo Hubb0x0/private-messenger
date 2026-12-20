@@ -96,6 +96,18 @@ rules:
       include: ["android/app/src/main/**/*.kt", "android.kt"]
       exclude: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**"]
 
+  - id: qr-decoder-only-in-sandbox
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Les QR codes ne se décodent que dans le bac à sable isolé (paquet sandbox) : une image de caméra
+      est une donnée hostile, jamais analysée dans le processus qui détient le coffre. Hors du bac à
+      sable, zxing ne sert qu'à dessiner des QR (QRCodeWriter).
+    pattern-regex: '\b(QRCodeReader|MultiFormatReader|QRCodeMultiReader|BinaryBitmap|HybridBinarizer|GlobalHistogramBinarizer|LuminanceSource|PlanarYUVLuminanceSource|RGBLuminanceSource|qrcode\.decoder\.Decoder|qrcode\.detector\.\w+)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**"]
+
   - id: no-call-libraries-android
     languages: [regex]
     severity: ERROR

@@ -175,6 +175,55 @@ class MediaTest {
         assertNull(decodeVoiceThroughBinder(echo, ByteArray((1 shl 20) + 1)))
     }
 
+    // --- QR codes : le décodeur tourne dans le bac à sable (suite du plan, B5) ---
+
+    private fun qrFrame(content: ByteArray): Triple<ByteArray, Int, Int> {
+        val m = Qr.encode(content, 320)
+        return Triple(ByteArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) 0 else -1 }, m.width, m.height)
+    }
+
+    @Test
+    fun a_qr_code_is_decoded_in_the_sandbox_and_only_its_content_comes_back() {
+        val content = ByteArray(120) { (it * 7).toByte() }
+        val (frame, w, h) = qrFrame(content)
+        // Décodeur réel, à travers la transaction Binder.
+        val real = SandboxBinder(isolated = { true })
+        assertTrue(content.contentEquals(decodeQrThroughBinder(real, frame, w, w, h)))
+        assertNull(decodeQrThroughBinder(real, ByteArray(w * h) { -1 }, w, w, h))
+        // Hors d'un processus isolé : refus, le décodeur n'est pas appelé.
+        var calls = 0
+        val exposed = SandboxBinder(isolated = { false }, qr = { _, _, _, _ -> calls++; ByteArray(2) })
+        assertNull(decodeQrThroughBinder(exposed, frame, w, w, h))
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun a_qr_decoder_that_fails_dies_or_lies_yields_no_qr_code() {
+        val (frame, w, h) = qrFrame(ByteArray(16) { 1 })
+        fun lying(answer: (ByteArray, Int, Int, Int) -> ByteArray?) = SandboxBinder(isolated = { true }, qr = answer)
+        assertNull(decodeQrThroughBinder(lying { _, _, _, _ -> null }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(lying { _, _, _, _ -> error("panique") }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(lying { _, _, _, _ -> ByteArray(0) }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(lying { _, _, _, _ -> ByteArray(4097) }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(hostile { throw DeadObjectException() }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(hostile { }, frame, w, w, h))
+        // Processus isolé compromis : contenu vide, démesuré ou absent malgré « OK ».
+        assertNull(decodeQrThroughBinder(hostile { it.writeInt(SandboxBinder.OK); it.writeByteArray(ByteArray(0)) }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(hostile { it.writeInt(SandboxBinder.OK); it.writeByteArray(ByteArray(4097)) }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(hostile { it.writeInt(SandboxBinder.OK); it.writeByteArray(null) }, frame, w, w, h))
+        assertNull(decodeQrThroughBinder(hostile { it.writeInt(SandboxBinder.OK) }, frame, w, w, h))
+        // Le client refuse d'envoyer des dimensions incohérentes : le bac à sable n'est pas sollicité.
+        var calls = 0
+        val counting = lying { _, _, _, _ -> calls++; ByteArray(2) }
+        assertNull(decodeQrThroughBinder(counting, frame, w, w, h + 1))
+        assertNull(decodeQrThroughBinder(counting, ByteArray(0), w, w, h))
+        assertEquals(0, calls)
+        // Le bac à sable, lui, reçoit bien les dimensions annoncées.
+        var seen: List<Int>? = null
+        decodeQrThroughBinder(lying { f, s, x, y -> seen = listOf(f.size, s, x, y); null }, frame, w, w, h)
+        assertEquals(listOf(frame.size, w, w, h), seen)
+    }
+
     @Test
     fun the_main_process_codec_hands_decoding_to_the_sandbox() {
         val sandbox = FakeMedia()

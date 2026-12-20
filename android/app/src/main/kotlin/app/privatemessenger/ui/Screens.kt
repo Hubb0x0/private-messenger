@@ -347,7 +347,7 @@ private fun AcceptScreen(model: AppModel) {
             IncognitoField(name, stringResource(R.string.accept_name_hint), "contact-name")
             IncognitoField(link, stringResource(R.string.accept_link_hint), "invite-input")
             if (scanning) {
-                QrScanner(expected = QrPolicy.Kind.INVITATION, onResult = {
+                QrScanner(expected = QrPolicy.Kind.INVITATION, open = { model.openQrScan() }, onResult = {
                     scanning = false
                     model.reviewInvitation(String(it, Charsets.ISO_8859_1), name.text())
                 })
@@ -998,7 +998,7 @@ private fun SafetyScreen(model: AppModel, contactId: String) {
                 }
                 OutlinedButton(onClick = { model.cancelVerification() }) { Text(stringResource(R.string.common_cancel)) }
             } else if (scanning) {
-                QrScanner(expected = QrPolicy.Kind.VERIFICATION, onResult = {
+                QrScanner(expected = QrPolicy.Kind.VERIFICATION, open = { model.openQrScan() }, onResult = {
                     scanning = false
                     model.scannedVerification(it)
                 })

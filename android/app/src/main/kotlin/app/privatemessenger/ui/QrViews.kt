@@ -33,9 +33,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.privatemessenger.Qr
+import app.privatemessenger.QrScan
 import app.privatemessenger.R
-import com.google.zxing.PlanarYUVLuminanceSource
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Image du QR de `bytes`. */
 @Composable
@@ -56,12 +58,18 @@ fun QrImage(bytes: ByteArray, modifier: Modifier = Modifier) {
 
 /**
  * Lecteur de QR : caméra arrière (CameraX : aperçu et analyse seulement, aucune capture), décodage
- * local (zxing). Aucune image n'est enregistrée : chaque image est effacée après décodage
+ * dans le processus isolé des médias (`open` ouvre la séance, fermée avec la caméra) : le décodeur ne
+ * tourne jamais dans le processus qui détient le coffre. Aucune image n'est enregistrée : chaque image est effacée après décodage
  * ([QrFrameHandler]). Seuls les QR de type `expected` sont retenus ; au premier, la caméra est coupée,
  * puis `onResult` est appelé une seule fois, sur le fil principal.
  */
 @Composable
-fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray) -> Unit, modifier: Modifier = Modifier) {
+fun QrScanner(
+    expected: app.privatemessenger.QrPolicy.Kind,
+    open: () -> QrScan?,
+    onResult: (ByteArray) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -81,7 +89,11 @@ fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray
     val callback by rememberUpdatedState(onResult)
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewView = remember { PreviewView(context) }
+    val opener by rememberUpdatedState(open)
     DisposableEffect(owner) {
+        // Séance ouverte à la première image, sur le fil d'analyse (la liaison au service est bloquante).
+        val session = AtomicReference<QrScan?>()
+        val closed = AtomicBoolean(false)
         val future = ProcessCameraProvider.getInstance(context)
         val main = ContextCompat.getMainExecutor(context)
         val handler = app.privatemessenger.QrFrameHandler(
@@ -101,7 +113,12 @@ fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray
                     val buffer = plane.buffer
                     val data = ByteArray(buffer.remaining()).also { d -> buffer.get(d) }
                     handler.onFrame(data) { frame ->
-                        Qr.decode(PlanarYUVLuminanceSource(frame, plane.rowStride, it.height, 0, 0, it.width, it.height, false))
+                        val scan = session.get() ?: opener()?.also { opened ->
+                            session.set(opened)
+                            // La caméra a été fermée pendant l'ouverture : la séance l'est aussitôt.
+                            if (closed.get()) session.getAndSet(null)?.close()
+                        }
+                        scan?.decode(frame, plane.rowStride, it.width, it.height)
                     }
                 }
             }
@@ -112,6 +129,8 @@ fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray
         onDispose {
             if (future.isDone) future.get().unbindAll()
             executor.shutdown()
+            closed.set(true)
+            session.getAndSet(null)?.close()
         }
     }
     AndroidView(factory = { previewView }, modifier = modifier.fillMaxWidth().aspectRatio(1f))

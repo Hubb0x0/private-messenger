@@ -97,8 +97,15 @@ Une file est créée par son destinataire, qui génère `recipient_auth` : paire
 (Ed25519, RustCrypto) pour lire/supprimer la file.
 
 L'expéditeur génère **lui-même** `sender_auth` (Ed25519) et n'en transmet que la clé publique, dans son
-premier message chiffré ; le destinataire l'enregistre auprès du relais par `KEY`. **Aucune clé privée ne
-circule jamais** (ni dans une invitation, ni dans un message).
+premier message chiffré ; le destinataire l'enregistre auprès du relais par `KEY`. **Aucune clé d'identité,
+de session ou de lecture de file ne circule jamais** (ni dans une invitation, ni dans un message).
+
+Deux exceptions, limitées à une *graine d'authentification d'expéditeur* (elle ne permet que de signer des
+dépôts dans une file donnée, ni de la lire ni de déchiffrer quoi que ce soit), et toujours à l'intérieur
+d'un message chiffré de bout en bout : `Handshake::Move`, où celui qui remplace sa file de réception
+fournit à son contact la graine avec laquelle déposer dans la nouvelle ; et la carte de membre
+d'un groupe, qui porte la graine de dépôt initiale de la boîte du membre, remplacée par une graine
+dérivée de l'époque MLS dès que le membre a rejoint le groupe (RT-12). Relecture indépendante, L7.
 
 Le relais attribue deux identifiants **aléatoires indépendants** de 32 octets : `recv_id` (lecture) et
 `send_id` (dépôt). L'expéditeur ne connaît que `send_id` ; le relais ne connaît que les clés publiques.

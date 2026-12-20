@@ -16,7 +16,7 @@ import android.system.OsConstants
 import java.io.ByteArrayInputStream
 
 /**
- * Décodage des images, **uniquement** dans le processus isolé `:medias` (`android:isolatedProcess`) :
+ * Décodage des images (les QR codes : `QrSandbox`), **uniquement** dans le processus isolé `:medias` (`android:isolatedProcess`) :
  * aucune permission, aucun réseau, aucun accès au stockage ni au coffre. Une image est une donnée hostile
  * (elle vient d'un contact, ou d'un fichier que l'utilisateur a reçu ailleurs) : son décodeur est le
  * code le plus exposé de l'application, il ne tourne donc jamais dans le processus qui détient les clés.
@@ -110,10 +110,12 @@ class SandboxBinder(
     private val isolated: () -> Boolean = { Process.isIsolated() },
     private val decode: (ByteArray) -> Bitmap? = ImageSandbox::decode,
     private val voice: (ByteArray) -> ByteArray? = VoiceSandbox::decode,
+    private val qr: (ByteArray, Int, Int, Int) -> ByteArray? = QrSandbox::decode,
 ) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (reply == null) return super.onTransact(code, data, reply, flags)
         if (code == DECODE_VOICE) return decodeVoice(data, reply)
+        if (code == DECODE_QR) return decodeQr(data, reply)
         if (code != DECODE_IMAGE) return super.onTransact(code, data, reply, flags)
         val bitmap = runCatching { read(data, ImageSandbox.MAX_INPUT)?.let(decode) }.getOrNull()
         if (bitmap == null) {
@@ -160,6 +162,28 @@ class SandboxBinder(
         return true
     }
 
+    /**
+     * Image de caméra (plan de luminance) → contenu du QR qu'elle montre. La copie de l'image est
+     * effacée aussitôt ; la réponse, bornée, tient dans la transaction.
+     */
+    private fun decodeQr(data: Parcel, reply: Parcel): Boolean {
+        val content = runCatching {
+            val frame = read(data, QrSandbox.MAX_FRAME) ?: return@runCatching null
+            try {
+                qr(frame, data.readInt(), data.readInt(), data.readInt())
+            } finally {
+                frame.fill(0)
+            }
+        }.getOrNull()
+        if (content == null || content.isEmpty() || content.size > QrSandbox.MAX_QR_BYTES) {
+            reply.writeInt(REFUSED)
+            return true
+        }
+        reply.writeInt(OK)
+        reply.writeByteArray(content)
+        return true
+    }
+
     /** Copie les octets reçus hors de la mémoire partagée ; `null` si la demande est mal formée. */
     private fun read(data: Parcel, max: Int): ByteArray? {
         if (!isolated()) return null
@@ -184,6 +208,9 @@ class SandboxBinder(
 
         /** Transaction « décoder un message vocal » : mémoire partagée, longueur → état, longueur, son. */
         const val DECODE_VOICE = FIRST_CALL_TRANSACTION + 1
+
+        /** Transaction « lire un QR » : mémoire partagée, longueur, pas de ligne, largeur, hauteur → état, contenu. */
+        const val DECODE_QR = FIRST_CALL_TRANSACTION + 2
         const val OK = 0
         const val REFUSED = 1
     }

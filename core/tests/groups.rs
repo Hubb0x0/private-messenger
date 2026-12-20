@@ -30,6 +30,8 @@ struct Net {
     sends: HashMap<String, usize>,
     /// Files détruites (`DEL` accepté par le relais).
     deleted: Vec<pm_proto::RecvId>,
+    /// Demandes adressées à un relais coupé.
+    unreachable: usize,
 }
 
 impl RelayLink for Net {
@@ -40,6 +42,7 @@ impl RelayLink for Net {
         key: Option<&AuthKey>,
     ) -> pm_core::Result<Response> {
         if self.offline.contains(relay.as_str()) {
+            self.unreachable += 1;
             return Err(Error::Network);
         }
         let state = self.relays.get_mut(relay.as_str()).ok_or(Error::Network)?;
@@ -79,6 +82,7 @@ fn net() -> Net {
         offline: HashSet::new(),
         sends: HashMap::new(),
         deleted: Vec::new(),
+        unreachable: 0,
     }
 }
 
@@ -684,4 +688,75 @@ fn a_box_notice_is_refused_outside_its_only_use() {
     let alice_at_bob = bob.contacts().first().cloned().unwrap();
     bob.send(&mut net, &alice_at_bob, &notice).unwrap();
     assert!(poll(&mut net, &mut alice).is_empty());
+}
+
+/// Relecture indépendante, G2 : Bob, ajouté au groupe, n'a pas encore relevé son invitation quand
+/// l'administratrice ajoute Carol. Le commit de ce second changement doit lui parvenir, même si son
+/// téléphone ne se réveille que bien après (40 relèves de l'administratrice).
+#[test]
+fn g2_a_member_two_epochs_behind_still_gets_the_commit() {
+    let mut net = net();
+    let (mut alice, mut bob, mut carol) = (user(), user(), user());
+    let (b, a_b) = connect(&mut net, &mut alice, &mut bob);
+    let (c, a_c) = connect(&mut net, &mut alice, &mut carol);
+    bob.share_key_package(&mut net, &a_b, &r(R2), "Bob")
+        .unwrap();
+    carol
+        .share_key_package(&mut net, &a_c, &r(R1), "Carol")
+        .unwrap();
+    poll(&mut net, &mut alice);
+    let group = alice.create_group(&mut net, &r(R1), "Alice").unwrap();
+    alice.add_member(&mut net, &group, &b).unwrap();
+    // Bob ne relève rien entre les deux ajouts.
+    alice.add_member(&mut net, &group, &c).unwrap();
+    for _ in 0..40 {
+        poll(&mut net, &mut alice);
+    }
+    let ev = poll(&mut net, &mut bob);
+    assert!(ev.contains(&Event::GroupJoined {
+        group: group.clone()
+    }));
+    alice
+        .send_group(&mut net, &group, &text("à trois"))
+        .unwrap();
+    poll(&mut net, &mut alice);
+    let mut ev2 = ev;
+    ev2.extend(poll(&mut net, &mut bob));
+    assert!(
+        ev2.contains(&Event::GroupMembersChanged {
+            group: group.clone()
+        }),
+        "{ev2:?}"
+    );
+    assert_eq!(group_texts(&ev2, &group), vec![(0, "à trois".to_owned())]);
+}
+
+/// Relecture indépendante, G3 : la boîte de Bob est sur un relais injoignable. Les dépôts en attente
+/// pour lui ne sont pas retentés un par un à chaque relève (chacun coûterait une tentative de connexion
+/// par Tor, jusqu'à une minute) : après un échec de réseau, ce relais est laissé de côté jusqu'à la
+/// relève suivante.
+#[test]
+fn g3_an_unreachable_box_costs_one_attempt_per_poll() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    net.offline.insert(R2.to_owned());
+    for i in 0..6 {
+        let sent = alice.send_group(&mut net, &group, &text(&format!("m{i}")));
+        assert!(matches!(sent, Err(Error::Network)));
+    }
+    assert_eq!(alice.group_outbox_len(&group).unwrap(), 6);
+    net.unreachable = 0;
+    poll(&mut net, &mut alice);
+    assert!(net.unreachable <= 1, "{} tentatives", net.unreachable);
+    // Carol, joignable, a tout reçu ; Bob rattrape quand son relais revient.
+    assert_eq!(group_texts(&poll(&mut net, &mut carol), &group).len(), 6);
+    net.offline.clear();
+    poll(&mut net, &mut alice);
+    assert_eq!(alice.group_outbox_len(&group).unwrap(), 0);
+    assert_eq!(group_texts(&poll(&mut net, &mut bob), &group).len(), 6);
 }

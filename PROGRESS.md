@@ -1560,3 +1560,32 @@ Résultat boucle : n.a. (documentation) ; CI rejouée sur le commit étiqueté.
 Notes : les nombres de tests cités (environ 430 côté Rust, 87 côté Android) viennent de la dernière
 boucle locale complète et de la construction Android du point 5.6. Rien n'a tourné sur un vrai
 téléphone ; rien n'est publié.
+
+## Suite du plan — partie A : faire tourner l'app
+Statut : en cours
+Plan :
+- [x] A3 CI fiable : `scripts/ci-retry.sh` (tentatives bornées, pannes de réseau seulement, testé par
+      `ci-retry-test.sh`), `wait-onion.py`, `--refresh-dependencies` à la nouvelle tentative, test de
+      latence du facteur stabilisé (échantillon agrandi, expliqué dans DECISIONS).
+- [x] A2 `docs/LOCAL_EMULATOR.md`, `scripts/emulator-run.sh` (commande unique), `emulator-diagnose.sh`.
+- [ ] A1 Workflow « Émulateurs » : construction ✅, relais ✅ (premier), émulateurs ✅ ; second relais
+      corrigé (torrc) ; scénarios pas encore exécutés en CI.
+- [ ] A4 Corrections révélées par les émulateurs (à venir).
+Risques sécurité : artefacts de CI (liens d'invitation et adresses onion retirés) ; dépendances de test
+uniquement dans `androidTest`.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (CI émulateurs)
+
+## Suite du plan — partie B : sécurité du relais et relecture indépendante
+Statut : en cours
+Plan :
+- [x] B1 RT-21 : test d'attaque (constat ouvert) et étude `docs/studies/RT21_CONNEXIONS_MUETTES.md`.
+- [x] B2 Relecture indépendante : G1, G2, G4, G7, M2, M3, M4, M5 corrigés ; M1, G3, G5 atténués ; reste
+      consigné dans REDTEAM (M6, M7, G6, L1–L8). G4 et G7 : tests écrits avec leur correction, non vus
+      en échec avant.
+- [ ] B3 Découpage de `messenger.rs` et `group.rs`.
+- [x] B4 Étude Opus et rapport de bug préparé (non envoyé).
+- [x] B5 Décodage des QR codes dans le processus isolé (91 tests Android, APK conforme, semgrep ✅).
+- [ ] B6 Réduction des dépendances.
+Résultat boucle (B1, B2, B5) : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ (tests)
+Notes : revue §7 du lot : aucune primitive nouvelle ; entrées réseau bornées (tampon d'époques futures,
+dimensions d'image) ; aucun secret journalisé ; aucune métadonnée nouvelle vers le relais.

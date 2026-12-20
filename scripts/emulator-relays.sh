@@ -18,18 +18,29 @@ address() { # commande compose… → adresse onion du service, attendue 3 minut
     [ -n "$host" ] && break
     sleep 1
   done
-  [[ "$host" =~ ^[a-z2-7]{56}\.onion$ ]] || { echo "adresse onion absente ou mal formée" >&2; return 1; }
+  if [[ ! "$host" =~ ^[a-z2-7]{56}\.onion$ ]]; then
+    echo "adresse onion absente ou mal formée ; état et journal du service tor :" >&2
+    "$@" ps -a >&2 || true
+    "$@" logs --tail 30 tor >&2 || true
+    return 1
+  fi
   echo "$host:5223"
 }
 
 case "${1:-}" in
   up)
+    # Le second torrc doit rester la copie du premier, à l'adresse interne près.
+    sed 's/172\.30\.53\.10/172.30.54.10/' relay/tor/torrc | cmp -s - relay/tests/torrc.second \
+      || { echo "relay/tests/torrc.second ne correspond plus à relay/tor/torrc" >&2; exit 1; }
     "${first[@]}" up -d --build >&2
     "${second[@]}" up -d >&2
     # Le premier relais est vérifié comme un déploiement réel (aucun port publié, réseau interne…).
     scripts/check-onion-relay.sh relay/compose.yml > /dev/null
-    echo "PM_RELAY_1=$(address "${first[@]}")"
-    echo "PM_RELAY_2=$(address "${second[@]}")"
+    # Affectations séparées : avec `echo "…$(…)"`, un échec de `address` passerait inaperçu.
+    one=$(address "${first[@]}")
+    two=$(address "${second[@]}")
+    echo "PM_RELAY_1=$one"
+    echo "PM_RELAY_2=$two"
     ;;
   down)
     "${second[@]}" down -v >&2 || true

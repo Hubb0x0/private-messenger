@@ -13,6 +13,7 @@ import android.os.SharedMemory
 import android.system.OsConstants
 import app.privatemessenger.sandbox.ImageSandbox
 import app.privatemessenger.sandbox.MediaSandboxService
+import app.privatemessenger.sandbox.QrSandbox
 import app.privatemessenger.sandbox.SandboxBinder
 import app.privatemessenger.sandbox.VoiceSandbox
 import java.io.ByteArrayOutputStream
@@ -33,6 +34,50 @@ interface MediaSandbox {
 
     /** Échantillons bruts (mono, 16 bits) du message vocal, ou `null` (mêmes cas). */
     fun decodeVoice(data: ByteArray): ByteArray?
+
+    /**
+     * Ouvre une séance de lecture de QR : un processus isolé neuf, gardé le temps du scan puis détruit
+     * ([QrScan.close]). `null` si le bac à sable ne démarre pas.
+     */
+    fun openQrScan(): QrScan?
+}
+
+/** Séance de lecture de QR dans le bac à sable (une par ouverture de la caméra). */
+interface QrScan : AutoCloseable {
+    /** Contenu du QR visible dans cette image de caméra (plan de luminance), ou `null`. */
+    fun decode(frame: ByteArray, rowStride: Int, width: Int, height: Int): ByteArray?
+}
+
+/**
+ * Lecture d'un QR par Binder. La réponse est tenue pour hostile : seule une suite d'octets bornée est
+ * acceptée ; elle sera encore filtrée ([QrPolicy]) puis reclassée strictement par le cœur.
+ */
+fun decodeQrThroughBinder(binder: IBinder, frame: ByteArray, rowStride: Int, width: Int, height: Int): ByteArray? {
+    if (!QrSandbox.sound(frame.size, rowStride, width, height)) return null
+    val data = Parcel.obtain()
+    val reply = Parcel.obtain()
+    val input = SharedMemory.create(null, frame.size)
+    try {
+        val buffer = input.mapReadWrite()
+        buffer.put(frame)
+        SharedMemory.unmap(buffer)
+        input.setProtect(OsConstants.PROT_READ)
+        input.writeToParcel(data, 0)
+        data.writeInt(frame.size)
+        data.writeInt(rowStride)
+        data.writeInt(width)
+        data.writeInt(height)
+        if (!binder.transact(SandboxBinder.DECODE_QR, data, reply, 0)) return null
+        if (reply.readInt() != SandboxBinder.OK) return null
+        // Une transaction Binder est bornée par le système (1 Mo) ; le contenu l'est ici à 4 096 octets.
+        return reply.createByteArray()?.takeIf { it.size in 1..QrSandbox.MAX_QR_BYTES }
+    } catch (_: Exception) {
+        return null
+    } finally {
+        input.close()
+        data.recycle()
+        reply.recycle()
+    }
 }
 
 /**
@@ -139,7 +184,24 @@ class AndroidMediaSandbox(private val context: Context) : MediaSandbox {
     override fun decodeVoice(data: ByteArray): ByteArray? =
         inFreshProcess("voix") { decodeVoiceThroughBinder(it, data) }
 
-    private fun <T : Any> inFreshProcess(kind: String, call: (IBinder) -> T?): T? {
+    /**
+     * Séance de scan : un processus isolé neuf pour toute la durée d'ouverture de la caméra (des
+     * dizaines d'images par seconde), détruit à la fermeture. Appel bloquant (liaison au service).
+     */
+    override fun openQrScan(): QrScan? {
+        val (binder, connection) = bindFresh("qr") ?: return null
+        return object : QrScan {
+            override fun decode(frame: ByteArray, rowStride: Int, width: Int, height: Int): ByteArray? =
+                decodeQrThroughBinder(binder, frame, rowStride, width, height)
+
+            override fun close() {
+                runCatching { context.unbindService(connection) }
+            }
+        }
+    }
+
+    /** Lie un processus isolé neuf ; `null` (et rien de lié) s'il ne répond pas à temps. */
+    private fun bindFresh(kind: String): Pair<IBinder, ServiceConnection>? {
         val bound = AtomicReference<IBinder?>()
         val ready = CountDownLatch(1)
         val connection = object : ServiceConnection {
@@ -162,9 +224,17 @@ class AndroidMediaSandbox(private val context: Context) : MediaSandbox {
         } else {
             context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         }
+        val binder = if (started && ready.await(BIND_TIMEOUT_S, TimeUnit.SECONDS)) bound.get() else null
+        if (binder == null) {
+            runCatching { context.unbindService(connection) }
+            return null
+        }
+        return binder to connection
+    }
+
+    private fun <T : Any> inFreshProcess(kind: String, call: (IBinder) -> T?): T? {
+        val (binder, connection) = bindFresh(kind) ?: return null
         try {
-            if (!started || !ready.await(BIND_TIMEOUT_S, TimeUnit.SECONDS)) return null
-            val binder = bound.get() ?: return null
             val job = worker.submit<T?> { call(binder) }
             return runCatching { job.get(DECODE_TIMEOUT_S, TimeUnit.SECONDS) }.getOrElse {
                 job.cancel(true)

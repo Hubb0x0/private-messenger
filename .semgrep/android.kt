@@ -53,6 +53,15 @@ fun images(data: ByteArray) {
     val pixels = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
 }
 
+fun qrCodes(frame: ByteArray) {
+    // ruleid: qr-decoder-only-in-sandbox
+    val r = com.google.zxing.qrcode.QRCodeReader()
+    // ruleid: qr-decoder-only-in-sandbox
+    val s = com.google.zxing.PlanarYUVLuminanceSource(frame, 4, 4, 0, 0, 4, 4, false)
+    // ok: qr-decoder-only-in-sandbox
+    val w = com.google.zxing.qrcode.QRCodeWriter()
+}
+
 fun calls() {
     // ruleid: no-call-libraries-android
     val pc = org.webrtc.PeerConnectionFactory.builder()
