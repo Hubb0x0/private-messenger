@@ -1,0 +1,3 @@
+#!/bin/sh
+# Affiche l'adresse du relais (à saisir dans l'application : Réglages, Relais). Voir docs/RELAY_DEPLOY.md.
+exec cat /etc/pm-relay/address

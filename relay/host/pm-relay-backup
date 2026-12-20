@@ -1,0 +1,9 @@
+#!/bin/sh
+# Affiche la sauvegarde de la clé du service onion (une ligne de texte). C'est un SECRET : qui la détient
+# peut se faire passer pour ce relais. À garder dans un gestionnaire de mots de passe ; à coller dans
+# PM_ONION_KEY du fichier cloud-init pour recréer le relais à la même adresse. Voir docs/RELAY_DEPLOY.md.
+set -eu
+cd /opt/pm-relay/src
+docker compose -f relay/compose.yml exec -T tor \
+  tar -czf - -C /var/lib/tor/pm-relay hostname hs_ed25519_public_key hs_ed25519_secret_key | base64 -w0
+echo

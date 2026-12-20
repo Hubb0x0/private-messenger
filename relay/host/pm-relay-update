@@ -1,0 +1,27 @@
+#!/bin/bash
+# Met le relais à jour vers un commit précis du dépôt : pm-relay-update <commit de 40 caractères> --oui
+# ATTENTION : le relais redémarre et ses files (en mémoire) sont effacées ; les applications les recréent
+# à leur prochaine ouverture. Mettre à jour un relais à la fois. Voir docs/RELAY_DEPLOY.md.
+set -euo pipefail
+ref=${1:-}
+[[ "$ref" =~ ^[0-9a-f]{40}$ ]] && [ "${2:-}" = "--oui" ] || {
+  echo "usage : pm-relay-update <commit de 40 caractères> --oui" >&2
+  echo "Le relais redémarre : ses files en attente sont effacées." >&2
+  exit 2
+}
+PM_REPO=""
+PM_TOKEN=""
+# shellcheck disable=SC1091
+. /etc/pm-relay/deploy.env
+cd /opt/pm-relay/src
+auth=()
+if [ -n "$PM_TOKEN" ]; then
+  auth=(-c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$PM_TOKEN" | base64 -w0)")
+fi
+git "${auth[@]}" fetch -q --depth 1 "$PM_REPO" "$ref"
+[ "$(git rev-parse FETCH_HEAD)" = "$ref" ]
+git checkout -q --detach FETCH_HEAD
+sed -i "s/^PM_REF=.*/PM_REF=\"$ref\"/" /etc/pm-relay/deploy.env
+scripts/relay-host-setup.sh updates
+docker compose -f relay/compose.yml up -d --build
+scripts/relay-host-setup.sh address

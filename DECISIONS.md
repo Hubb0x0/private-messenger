@@ -1478,3 +1478,45 @@ Tests modifiés (règle 6 : ils décrivaient l'ancien protocole, pas une propri�
 - Test Android du texte des rythmes : nouveau chiffre et nouvelle phrase d'avertissement du mode Rapide.
 
 Aucune dépendance ajoutée.
+
+## Partie 2 — déploiement du relais depuis un téléphone (cloud-init)
+
+Demande du propriétaire : installer un relais sans ordinateur ni commande. Choix de mise en œuvre :
+
+- **Un fichier cloud-init court + un script du dépôt.** `relay/cloud-init.yaml` ne fait que télécharger le
+  dépôt à un **commit exact** (vérifié après téléchargement) et lancer `scripts/relay-host-setup.sh`. Le
+  script vit dans le dépôt : il est relu, versionné et exécuté tel quel par la CI. Écarté : tout mettre
+  dans le fichier collé (long, non testable ligne à ligne) ; image Docker publiée sur un registre (une
+  publication, donc soumise à l'accord du propriétaire, et un tiers de confiance de plus).
+- **Le relais est compilé sur le serveur** (10 à 20 minutes, fichier d'échange de 2 Gio sous 3,5 Gio de
+  mémoire) : aucune image binaire à croire.
+- **Docker des paquets de la distribution** (`docker.io`, greffon compose), pas le dépôt apt de Docker :
+  un seul fournisseur de mises à jour, couvert par `unattended-upgrades`.
+- **Même déploiement que celui déjà testé** (`relay/compose.yml` : relais sans port publié, réseau
+  interne, Tor en conteneur). Le conteneur Tor est reconstruit chaque semaine (paquets à jour) sans
+  toucher au relais.
+- **Pare-feu nftables, table à part** (`inet pm_filter`, entrée refusée par défaut) pour ne pas effacer
+  les règles de Docker. **SSH fermé par défaut** : il n'est ouvert que si une clé publique a été fournie
+  à la création du serveur, et alors par clé uniquement, `LogLevel QUIET`. Sans SSH, l'adresse `.onion`
+  s'affiche sur la console de l'hébergeur (`/etc/issue`).
+- **Journaux** : journald en mémoire (16 Mio, un jour), rsyslog retiré, registres de connexion vers
+  `/dev/null`, pilote de journaux Docker `none`.
+- **Redémarrages (point de sécurité signalé au propriétaire).** Le relais est sans état durable
+  (CLAUDE.md §3) : un redémarrage efface ses files. `unattended-upgrades` ne redémarre donc jamais seul ;
+  un minuteur redémarre au plus une fois par mois, au jour `PM_REBOOT_DAY`, seulement si une mise à jour
+  le demande, et Docker est en `live-restore` (sa propre mise à jour n'arrête pas le relais). Deux relais
+  reçoivent des jours éloignés. Compromis assumé : un correctif du noyau peut attendre jusqu'à un mois ;
+  le serveur n'a aucun port entrant. L'alternative (état du relais sur disque) contredirait « sans état
+  durable » : question laissée au propriétaire.
+- **Sauvegarde de la clé onion** : facultative, par SSH (`pm-relay-backup`), restaurée par `PM_ONION_KEY`.
+  Le jeton de lecture et la clé restaurée sont effacés de `deploy.env` après usage ; ils restent dans les
+  données cloud-init détenues par l'hébergeur (documenté).
+- **Test** : la tâche CI « Tor réel » installe désormais le relais A par le fichier cloud-init lui-même
+  (`scripts/cloud-init-local.py` imite les trois sections utilisées et refuse les autres), vérifie le
+  serveur (`scripts/check-relay-host.sh`, dont un essai réel de connexion entrante), fait passer les tests
+  Tor de bout en bout par ce relais, puis sauvegarde, détruit et réinstalle (même adresse). Les noms de
+  paquets sont vérifiés dans des conteneurs Debian 13 et Ubuntu 24.04. Non testé en CI : un vrai
+  démarrage cloud-init chez un hébergeur (à faire par le propriétaire, `docs/RELAY_DEPLOY.md`).
+
+Aucune dépendance Rust ajoutée. Outils du serveur : paquets Debian/Ubuntu `docker.io`, `docker-compose`
+ou `docker-compose-v2`, `docker-buildx`, `nftables`, `unattended-upgrades`, `git`, `python3`.

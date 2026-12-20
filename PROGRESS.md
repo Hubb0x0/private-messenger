@@ -1190,3 +1190,17 @@ conversation, Équilibré 116,7, Rapide 93,9 ; latence moyenne 472 s et 92 s (ry
 Reste ouvert (signalé au propriétaire) : Rapide ne baisse presque pas tant que deux échanges par relève
 sont imposés ; la durée du retrait d'une ancienne file dépend de ce qui y restait ; les relèves directes
 du processus principal (invitations, boîtes de groupe) n'ont pas la forme d'un créneau.
+
+## Plan de travail complet — Partie 2 : déploiement du relais depuis un téléphone
+Statut : en cours
+Plan :
+- [x] Test d'abord : `scripts/check-relay-host.sh` (pare-feu avec essai réel, journaux, mises à jour,
+      relais conforme, adresse affichée, secrets à usage unique effacés) et étapes CI.
+- [x] `relay/cloud-init.yaml` (à coller) + `scripts/relay-host-setup.sh` + commandes `relay/host/pm-relay-*`
+      (adresse, sauvegarde, mise à jour, rafraîchissement de Tor, destruction).
+- [x] CI : tâche « Tor réel » déployée par cloud-init ; aller-retour sauvegarde/destruction/réinstallation.
+- [x] `docs/RELAY_DEPLOY.md` : pas à pas, deux hébergeurs, adresse depuis le téléphone, ajout dans
+      l'application, mises à jour, sauvegarde, destruction, coût et trafic, limites.
+- [ ] CI verte, fusion.
+Risques sécurité : redémarrage du relais = files effacées (redémarrage mensuel au plus, jours décalés) ;
+jeton de lecture dans les données cloud-init (courte durée, lecture seule) ; SSH (fermé par défaut).

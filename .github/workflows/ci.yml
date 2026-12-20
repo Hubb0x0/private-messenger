@@ -243,8 +243,13 @@ jobs:
         run: rustup toolchain install
       - name: protoc et tor
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler tor
-      - name: Construire le déploiement du relais (images Docker)
-        run: docker compose -f relay/compose.yml build
+      - name: Fichier cloud-init valide ; paquets du script d'installation présents sous Debian 13 et Ubuntu 24.04
+        run: |
+          sudo apt-get install -y --no-install-recommends cloud-init
+          cloud-init schema --config-file relay/cloud-init.yaml
+          for image in debian:13 ubuntu:24.04; do
+            docker run --rm -v "$PWD:/src:ro" "$image" /src/scripts/relay-host-setup.sh packages
+          done
       - name: Construire l'image du relais de réveil (pm-wake)
         run: docker build -f wake/Dockerfile -t pm-wake .
       - name: Construire les tests et le relais B
@@ -252,10 +257,15 @@ jobs:
           cargo build --locked -p pm-relay
           cargo test --locked -p pm-e2e --features tor-network-tests --test tor_network --no-run
           cargo test --locked -p pm-e2e --features tor-network-tests --test tor_e2e --no-run
-      - name: Démarrer le relais en service onion et vérifier le déploiement
+      # Partie 2 : le relais A est installé exactement comme sur un serveur loué, par le fichier cloud-init
+      # (pare-feu, journaux, mises à jour, relais en service onion), puis le serveur est vérifié.
+      - name: Installer le relais par cloud-init (comme en production) et vérifier le serveur
         run: |
-          docker compose -f relay/compose.yml up -d
-          out=$(scripts/check-onion-relay.sh)
+          git config uploadpack.allowAnySHA1InWant true
+          sudo git config --system --add safe.directory '*'
+          sudo scripts/cloud-init-local.py relay/cloud-init.yaml \
+            "PM_REPO=file://$PWD" "PM_REF=$(git rev-parse HEAD)" PM_TOKEN=jeton-fictif PM_REBOOT_DAY=15
+          out=$(sudo scripts/check-relay-host.sh)
           echo "$out" >> "$GITHUB_ENV"
           echo "PM_TEST_ONION_A=${out#PM_TEST_ONION=}" >> "$GITHUB_ENV"
       - name: Démarrer le relais B (binaire seul, service onion du démon tor du système)
@@ -279,6 +289,17 @@ jobs:
         run: cargo test --locked -p pm-e2e --features tor-network-tests --test tor_network -- --nocapture
       - name: Bout en bout complet via Tor, deux relais onion (tâche 14)
         run: cargo test --locked -p pm-e2e --features tor-network-tests --test tor_e2e -- --nocapture
+      - name: Sauvegarde, destruction puis réinstallation du relais - même adresse
+        run: |
+          key=$(sudo pm-relay-backup)
+          sudo pm-relay-destroy --oui
+          test ! -e /etc/pm-relay/address
+          sudo scripts/cloud-init-local.py relay/cloud-init.yaml \
+            "PM_REPO=file://$PWD" "PM_REF=$(git rev-parse HEAD)" "PM_ONION_KEY=$key"
+          out=$(sudo scripts/check-relay-host.sh)
+          test "$out" = "PM_TEST_ONION=$PM_TEST_ONION_A"
+          sudo pm-relay-refresh
+          test "$(sudo scripts/check-relay-host.sh)" = "PM_TEST_ONION=$PM_TEST_ONION_A"
       - name: Un déploiement fautif (port publié, réseau non interne) doit être refusé
         run: |
           docker compose -f relay/compose.yml -f relay/tests/compose.exposed.yml up -d

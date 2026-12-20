@@ -1,0 +1,8 @@
+#!/bin/sh
+# Reconstruit le conteneur Tor avec les paquets à jour et ne redémarre que lui (lancé chaque semaine par
+# pm-relay-refresh.timer). Le relais lui-même n'est pas touché : il garde ses files en mémoire.
+set -eu
+cd /opt/pm-relay/src
+docker compose -f relay/compose.yml build --pull --no-cache tor
+docker compose -f relay/compose.yml up -d --no-deps tor
+docker image prune -f > /dev/null

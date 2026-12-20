@@ -35,6 +35,21 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - `scripts/check-onion-relay.sh` : vérifie un déploiement en cours (aucun port publié, réseau interne
   uniquement, durcissement, relais non root, adresse onion v3, dossier du service privé) et affiche
   l'adresse onion. Code ≠ 0 au premier écart.
+- Installation d'un serveur loué sans commande à taper (partie 2, guide `docs/RELAY_DEPLOY.md`) :
+  - `relay/cloud-init.yaml` : texte à coller à la création du serveur ; télécharge le dépôt au commit
+    `PM_REF` (vérifié), puis lance le script d'installation. Paramètres : `PM_REPO`, `PM_REF`, `PM_TOKEN`
+    (lecture du dépôt tant qu'il est privé), `PM_REBOOT_DAY`, `PM_ONION_KEY` (restauration).
+  - `scripts/relay-host-setup.sh` : Docker de la distribution, fichier d'échange si peu de mémoire,
+    pare-feu nftables (entrée refusée ; SSH seulement si une clé publique existe, sans mot de passe),
+    journaux en mémoire uniquement, mises à jour de sécurité automatiques, redémarrage au plus mensuel
+    (`pm-relay-reboot.timer`), conteneur Tor reconstruit chaque semaine (`pm-relay-refresh.timer`),
+    démarrage de `relay/compose.yml`, adresse écrite dans `/etc/pm-relay/address` et sur la console
+    (`/etc/issue`).
+  - Commandes installées sur le serveur (`relay/host/`) : `pm-relay-address` (affiche l'adresse),
+    `pm-relay-backup` (affiche la clé du service onion, secret), `pm-relay-update <commit> --oui`,
+    `pm-relay-refresh`, `pm-relay-destroy --oui` (efface conteneurs et clé).
+  - `scripts/check-relay-host.sh` : vérifie un serveur installé ; `scripts/cloud-init-local.py` : applique
+    le fichier cloud-init sur une machine jetable (outil de test de la CI).
 
 ## Relais de réveil (`pm-wake`, tâches 21/22 bis)
 

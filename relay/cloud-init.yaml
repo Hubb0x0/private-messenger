@@ -1,0 +1,40 @@
+#cloud-config
+# Relais pm-relay en service onion, installé tout seul au premier démarrage du serveur.
+# Mode d'emploi pas à pas (depuis un téléphone) : docs/RELAY_DEPLOY.md.
+# À coller tel quel dans le champ « cloud-init » ou « user data » du formulaire de création du serveur
+# (Debian 13 ou Ubuntu 24.04). Les seules lignes à adapter sont dans le bloc « deploy.env » ci-dessous.
+write_files:
+  - path: /etc/pm-relay/deploy.env
+    permissions: "0600"
+    content: |
+      # Dépôt et commit exact à installer (40 caractères ; le commit est vérifié après téléchargement).
+      PM_REPO="https://github.com/Hubb0x0/private-messenger.git"
+      PM_REF="0000000000000000000000000000000000000000"
+      # Tant que le dépôt est privé : jeton GitHub en lecture seule sur ce seul dépôt, à révoquer après
+      # l'installation. Laisser vide quand le dépôt est public.
+      PM_TOKEN=""
+      # Jour du mois (1 à 28) où le serveur peut redémarrer après une mise à jour de sécurité.
+      # Deux relais : deux jours éloignés (par exemple 1 et 15).
+      PM_REBOOT_DAY="1"
+      # Facultatif : sauvegarde de la clé du relais (pm-relay-backup), pour retrouver la même adresse.
+      PM_ONION_KEY=""
+package_update: true
+packages:
+  - ca-certificates
+  - git
+runcmd:
+  - |
+    set -eu
+    . /etc/pm-relay/deploy.env
+    mkdir -p /opt/pm-relay/src
+    cd /opt/pm-relay/src
+    git init -q .
+    if [ -n "$PM_TOKEN" ]; then
+      git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$PM_TOKEN" | base64 -w0)" \
+        fetch -q --depth 1 "$PM_REPO" "$PM_REF"
+    else
+      git fetch -q --depth 1 "$PM_REPO" "$PM_REF"
+    fi
+    [ "$(git rev-parse FETCH_HEAD)" = "$PM_REF" ]
+    git checkout -q --detach FETCH_HEAD
+    exec scripts/relay-host-setup.sh

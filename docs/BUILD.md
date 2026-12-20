@@ -76,3 +76,5 @@ docker compose -f relay/compose.yml down   # arrêt (ajouter -v efface la clé, 
 - Sauvegarder le volume `pm-relay_tor-data` (clé du service onion) : le perdre change l'adresse du relais,
   et les contacts devront être réinvités. Le protéger : sa copie permet d'usurper cette adresse.
 - Configuration du relais : `relay/docker.toml` ; de Tor : `relay/tor/torrc`.
+- Installation complète d'un serveur loué, sans commande à taper (cloud-init, pare-feu, mises à jour) :
+  `docs/RELAY_DEPLOY.md`.

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Détruit le relais : conteneurs, files en mémoire et clé du service onion (l'adresse disparaît pour
+# toujours, sauf sauvegarde). À lancer avant de supprimer le serveur chez l'hébergeur : pm-relay-destroy --oui
+set -eu
+[ "${1:-}" = "--oui" ] || {
+  echo "usage : pm-relay-destroy --oui   (efface la clé du relais ; son adresse est perdue)" >&2
+  exit 2
+}
+cd /opt/pm-relay/src
+docker compose -f relay/compose.yml down -v
+rm -f /etc/pm-relay/address
+[ ! -e /etc/issue.pm-orig ] || cp -p /etc/issue.pm-orig /etc/issue
+echo "Relais détruit. Supprimez maintenant le serveur dans l'espace client de l'hébergeur."
