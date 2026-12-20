@@ -172,6 +172,24 @@ class Steps {
             false
         }
 
+    /**
+     * Action réseau sans effet en cas d'échec (invitation, acceptation, renouvellement). Le lanceur de
+     * tests arrête l'application et le facteur entre deux étapes : Tor redémarre à chaque étape et la
+     * première opération peut dépasser le délai réseau de 60 s. Comme un utilisateur devant « Réseau
+     * Tor indisponible ; réessayez plus tard », on réessaie : trois fois au plus, et seulement sur cette
+     * erreur. Toute autre erreur, ou un troisième échec, reste visible de l'appelant.
+     */
+    private fun network(what: String, done: () -> Boolean, action: () -> Unit) {
+        val unavailable = rule.activity.getString(app.privatemessenger.R.string.error_network)
+        for (attempt in 1..3) {
+            action()
+            waitFor(what, NETWORK, present = true) { done() || (model.error != null && !model.busy) }
+            if (done() || model.error != unavailable || attempt == 3) return
+            report("pm_retry", "$what-$attempt")
+            ui { model.dismissNotice() }
+        }
+    }
+
     /** Ouvre le coffre avec la phrase de passe de test, si l'application est verrouillée. */
     private fun open() {
         if (model.unlocked) return
@@ -296,10 +314,7 @@ class Steps {
     @Test
     fun invite() {
         open()
-        click("invite")
-        waitFor("invitation créée (Tor, relais, preuve de travail)", NETWORK, present = true) {
-            model.screen is Screen.Invite || model.error != null
-        }
+        network("invitation créée (Tor, relais, preuve de travail)", { model.screen is Screen.Invite }) { click("invite") }
         val screen = model.screen
         assertTrue("invitation refusée ; ${state()}", screen is Screen.Invite)
         report("pm_invite", (screen as Screen.Invite).link)
@@ -318,20 +333,7 @@ class Steps {
         click("accept-review")
         waitFor("écran de confirmation", SLOW) { model.screen is Screen.ConfirmInvitation }
         assertTrue(shown("confirm-fingerprint"))
-        // Tor vient de redémarrer avec l'étape (le lanceur de tests arrête l'application entre deux
-        // étapes) : une première tentative peut dépasser le délai réseau. Comme un utilisateur, on
-        // réessaie, trois fois au plus, et seulement sur l'erreur « réseau » ; toute autre erreur échoue.
-        val network = rule.activity.getString(app.privatemessenger.R.string.error_network)
-        for (attempt in 1..3) {
-            click("accept-confirm")
-            waitFor("invitation acceptée (Tor)", NETWORK, present = true) {
-                model.contacts.size == before + 1 || (model.error != null && !model.busy)
-            }
-            if (model.contacts.size == before + 1 || model.error != network) break
-            if (model.screen !is Screen.ConfirmInvitation) break
-            report("pm_retry", "accept-$attempt")
-            if (attempt < 3) ui { model.dismissNotice() }
-        }
+        network("invitation acceptée (Tor)", { model.contacts.size == before + 1 }) { click("accept-confirm") }
         assertEquals("invitation refusée ; ${state()}", before + 1, model.contacts.size)
         linger()
     }
@@ -524,8 +526,7 @@ class Steps {
         open()
         click("settings")
         ui { model.dismissNotice() }
-        click("renew-queues")
-        waitFor("files renouvelées (Tor)", NETWORK, present = true) { (model.notice != null && !model.busy) || model.error != null }
+        network("files renouvelées (Tor)", { model.notice != null && !model.busy }) { click("renew-queues") }
         assertEquals(null, model.error)
         linger()
     }
@@ -537,8 +538,7 @@ class Steps {
         val id = contact()
         showConversation(id)
         ui { model.dismissNotice() }
-        ui { model.shareGroupKey(id, arg("alias")) }
-        waitFor("consentement envoyé", NETWORK, present = true) { (model.notice != null && !model.busy) || model.error != null }
+        network("consentement envoyé", { model.notice != null && !model.busy }) { ui { model.shareGroupKey(id, arg("alias")) } }
         assertEquals(null, model.error)
         linger()
     }
