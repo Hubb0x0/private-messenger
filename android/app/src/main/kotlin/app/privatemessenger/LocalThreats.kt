@@ -46,18 +46,15 @@ data class LocalThreats(val keyboard: LocalComponent?, val accessibility: List<L
             .sorted().joinToString("|")
 
     /** Avertissement « clavier », ou `null`. */
-    fun keyboardWarning(): String? = thirdPartyKeyboard?.let {
-        "Votre clavier vient d'une application installée : ${it.shown()}. Un clavier voit tout ce que " +
-            "vous tapez, phrase de passe comprise, et pourrait l'enregistrer ou l'envoyer. Préférez le " +
-            "clavier fourni avec le système (réglages du téléphone, « Clavier à l'écran »)."
-    }
+    fun keyboardWarning(texts: Texts): String? =
+        thirdPartyKeyboard?.let { texts.get(R.string.threats_keyboard, it.shown()) }
 
     /** Avertissement « accessibilité », ou `null`. */
-    fun accessibilityWarning(): String? = accessibility.takeIf { it.isNotEmpty() }?.let { list ->
-        val names = list.joinToString(", ") { it.shown() + if (it.system) " [fourni avec le système]" else "" }
-        "Service d'accessibilité actif : $names. Un tel service peut lire l'écran et ce que vous tapez " +
-            "dans toutes les applications, celle-ci comprise. Si vous ne l'avez pas activé vous-même " +
-            "(lecteur d'écran, par exemple), désactivez-le dans les réglages du téléphone, « Accessibilité »."
+    fun accessibilityWarning(texts: Texts): String? = accessibility.takeIf { it.isNotEmpty() }?.let { list ->
+        val names = list.joinToString(", ") {
+            if (it.system) texts.get(R.string.threats_system_suffix, it.shown()) else it.shown()
+        }
+        texts.get(R.string.threats_accessibility, names)
     }
 
     companion object {

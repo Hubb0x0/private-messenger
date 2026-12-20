@@ -80,8 +80,8 @@ restant avant un audit. Protocoles détaillés dans `docs/DEVICE_TESTING.md`.
 - [ ] §7 Clavier tiers et services d'accessibilité.
 - [ ] Parcours complet : création du compte, invitation par QR en personne, vérification du numéro de
       sécurité, messages, verrouillage, redémarrage du téléphone (le facteur doit repartir seul).
-- [ ] TalkBack et grande taille de police : voir `docs/ACCESSIBILITY.md`, si ce fichier existe au moment
-      où vous lisez ceci.
+- [ ] TalkBack, grande taille de police et anglais : les cinq vérifications de `docs/ACCESSIBILITY.md`
+      (« À vérifier sur un téléphone »).
 - [ ] Me transmettre les résultats (ce qui marche, ce qui ne marche pas, marque, modèle, version
       d'Android) : ils iront dans `docs/EXTERNAL_AUDIT.md`.
 
@@ -117,6 +117,7 @@ questions.
 | Ponts Tor (obfs4, Snowflake) et règle D12 | `docs/studies/P4_6_PONTS_TOR.md` |
 | Retour en arrière du coffre (RT-14) | `docs/studies/P4_7_RETOUR_ARRIERE_COFFRE.md` |
 | Vérification formelle | `docs/studies/P5_2_VERIFICATION_FORMELLE.md` |
+| Signaler à l'auteur du décodeur Opus le défaut trouvé par le fuzzing (envoi extérieur : votre accord) | `docs/REDTEAM.md`, RT-20 |
 
 ## 7. Avant toute diffusion
 

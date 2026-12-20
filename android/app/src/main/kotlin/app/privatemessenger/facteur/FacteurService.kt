@@ -196,8 +196,8 @@ class FacteurService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = Notification.Builder(this, CHANNEL_COURIER)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("Facteur actif")
-            .setContentText("Dépôts et relèves chiffrés par Tor")
+            .setContentTitle(getString(R.string.notif_courier_title))
+            .setContentText(getString(R.string.notif_courier_text))
             .setOngoing(true)
             .build()
         try {
@@ -266,11 +266,19 @@ class FacteurService : Service() {
     private fun createChannels() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_COURIER, "Facteur (dépôts et relèves)", NotificationManager.IMPORTANCE_MIN)
+            NotificationChannel(
+                CHANNEL_COURIER,
+                getString(R.string.notif_channel_courier),
+                NotificationManager.IMPORTANCE_MIN,
+            )
                 .apply { setShowBadge(false) },
         )
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(
+                CHANNEL_MESSAGES,
+                getString(R.string.notif_channel_messages),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setShowBadge(false)
             },
@@ -287,7 +295,8 @@ class FacteurService : Service() {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         val builder = Notification.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle(POSSIBLE_MESSAGE_TEXT)
+            // Seul texte de notification du facteur (mode Rapide, application verrouillée).
+            .setContentTitle(getString(R.string.notif_possible_message))
             .setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
         if (launch != null) {
@@ -301,8 +310,6 @@ class FacteurService : Service() {
     private fun now(): Long = SystemClock.elapsedRealtime()
 
     companion object {
-        /** Seul texte de notification du facteur (mode Rapide, application verrouillée). */
-        const val POSSIBLE_MESSAGE_TEXT = "Nouveau message possible"
         internal const val CHANNEL_COURIER = "facteur"
         internal const val CHANNEL_MESSAGES = "messages"
         internal const val ID_MESSAGES = 1

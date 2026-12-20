@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 
 /** Lecture du clavier actif et des services d'accessibilité actifs dans les réglages du système. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = TestApplication::class, sdk = [36])
+@Config(application = TestApplication::class, sdk = [36], qualifiers = "fr")
 class LocalThreatsTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
@@ -101,11 +101,12 @@ class LocalThreatsTest {
         assertTrue(shown.length <= 48 + 48 + 3)
         assertEquals("com.example.a", LocalComponent("com.example.a", "com.example.a", false).shown())
         assertEquals("com.example.a", LocalComponent("com.example.a", "  ", false).shown())
+        val texts = (context as TestApplication).model.texts
         val threats = LocalThreats(LocalComponent("k", "K", false), listOf(LocalComponent("a", "A", true)))
         assertEquals("a:a|k:k", threats.signature())
-        assertTrue(requireNotNull(threats.keyboardWarning()).contains("K (k)"))
-        assertTrue(requireNotNull(threats.accessibilityWarning()).contains("A (a) [fourni avec le système]"))
-        assertNull(LocalThreats.NONE.keyboardWarning())
-        assertNull(LocalThreats.NONE.accessibilityWarning())
+        assertTrue(requireNotNull(threats.keyboardWarning(texts)).contains("K (k)"))
+        assertTrue(requireNotNull(threats.accessibilityWarning(texts)).contains("A (a) [fourni avec le système]"))
+        assertNull(LocalThreats.NONE.keyboardWarning(texts))
+        assertNull(LocalThreats.NONE.accessibilityWarning(texts))
     }
 }

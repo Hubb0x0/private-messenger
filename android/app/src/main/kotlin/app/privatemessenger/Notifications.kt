@@ -61,7 +61,11 @@ class AndroidNotifier(private val context: Context) : Notifier {
 
     init {
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(
+                CHANNEL_MESSAGES,
+                context.getString(R.string.notif_channel_messages),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setShowBadge(false)
             },
@@ -74,11 +78,13 @@ class AndroidNotifier(private val context: Context) : Notifier {
         ) {
             return
         }
-        val generic = builder(CHANNEL_MESSAGES).setContentTitle(MESSAGE_TEXT).build()
+        // Seul texte jamais affiché dans une notification de message.
+        val text = context.getString(R.string.notif_new_message)
+        val generic = builder(CHANNEL_MESSAGES).setContentTitle(text).build()
         manager.notify(
             ID_MESSAGES,
             builder(CHANNEL_MESSAGES)
-                .setContentTitle(MESSAGE_TEXT)
+                .setContentTitle(text)
                 .setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(generic)
@@ -89,8 +95,6 @@ class AndroidNotifier(private val context: Context) : Notifier {
     override fun clearMessages() = manager.cancel(ID_MESSAGES)
 
     companion object {
-        /** Seul texte jamais affiché dans une notification de message. */
-        const val MESSAGE_TEXT = "Nouveau message"
         internal const val CHANNEL_MESSAGES = "messages"
         internal const val ID_MESSAGES = 1
 

@@ -170,3 +170,10 @@ Ces avertissements ne sont vérifiés ici que par simulation (Robolectric). Sur 
 5. Remettre le clavier d'origine et désactiver le service. Attendu : plus aucun avertissement.
 6. À noter si le clavier d'origine du téléphone est signalé à tort, ou si un clavier installé ne l'est
    pas (avec la marque, le modèle et la version d'Android).
+
+## 8. Lecteur d'écran, taille de police, anglais (partie 5)
+
+Les cinq vérifications de `docs/ACCESSIBILITY.md`, « À vérifier sur un téléphone ». Résultat à noter
+ici (marque, modèle, version d'Android, ce qui marche, ce qui ne marche pas).
+
+Résultat : non fait.

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import app.privatemessenger.ui.duration
 import com.google.zxing.RGBLuminanceSource
 import java.time.LocalDate
 import org.junit.Assert.assertArrayEquals
@@ -117,14 +116,6 @@ class UnitTest {
         assertFalse(PmApplication.isMainProcessName("app.privatemessenger:facteur"))
         assertFalse(PmApplication.isMainProcessName("app.privatemessenger:medias"))
         assertFalse(PmApplication.isMainProcessName("app.privatemessenger:medias:image7"))
-    }
-
-    @Test
-    fun durations_are_readable() {
-        assertEquals("5 min", duration(300))
-        assertEquals("1 h", duration(3_600))
-        assertEquals("1 j", duration(86_400))
-        assertEquals("4 sem.", duration(2_419_200))
     }
 
     @Test

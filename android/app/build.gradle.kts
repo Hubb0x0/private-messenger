@@ -58,6 +58,8 @@ android {
         warningsAsErrors = false
         abortOnError = true
         checkReleaseBuilds = true
+        // Traductions : une clé absente d'une langue, ou présente dans une seule, fait échouer le lint.
+        error += listOf("MissingTranslation", "ExtraTranslation")
     }
     packaging { jniLibs { useLegacyPackaging = false } }
     dependenciesInfo {

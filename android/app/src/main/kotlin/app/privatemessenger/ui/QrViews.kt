@@ -28,10 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.privatemessenger.Qr
+import app.privatemessenger.R
 import com.google.zxing.PlanarYUVLuminanceSource
 import java.util.concurrent.Executors
 
@@ -47,7 +49,7 @@ fun QrImage(bytes: ByteArray, modifier: Modifier = Modifier) {
     }
     Image(
         bitmap = bitmap.asImageBitmap(),
-        contentDescription = "QR code",
+        contentDescription = stringResource(R.string.qr_description),
         modifier = modifier.fillMaxWidth().aspectRatio(1f).testTag("qr"),
     )
 }
@@ -72,7 +74,7 @@ fun QrScanner(expected: app.privatemessenger.QrPolicy.Kind, onResult: (ByteArray
     }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
     if (!granted) {
-        Column(modifier) { Text("Autorisez la caméra pour scanner un QR code.") }
+        Column(modifier) { Text(stringResource(R.string.qr_camera_permission)) }
         return
     }
     val owner = LocalLifecycleOwner.current

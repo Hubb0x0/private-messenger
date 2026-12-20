@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.horizontalScroll
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -57,6 +65,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,9 +73,11 @@ import app.privatemessenger.AppModel
 import app.privatemessenger.MicrophonePermission
 import app.privatemessenger.QrPolicy
 import app.privatemessenger.POW_RUNS
+import app.privatemessenger.R
 import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.Screen
 import app.privatemessenger.SecurityPatch
+import app.privatemessenger.Texts
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -121,24 +132,40 @@ private fun Banner(text: String, error: Boolean, onDismiss: () -> Unit) {
             .background(if (error) colors.errorContainer else colors.secondaryContainer)
             .clickable(onClick = onDismiss)
             .padding(12.dp)
+            // Lecteur d'écran : le message est annoncé dès qu'il apparaît.
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .testTag(if (error) "error" else "notice"),
     )
 }
 
 @Composable
 private fun Header(title: String, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) TextButton(onClick = onBack) { Text("‹ Retour") }
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-        )
-        actions()
+    // Titre sur une ligne, actions sur la suivante (défilable) : avec une grande taille de police, les
+    // boutons ne chassent pas le titre et restent tous atteignables.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { actions() }
     }
+}
+
+/** Bouton réduit à un symbole : le lecteur d'écran lit `description`, pas le symbole. */
+@Composable
+private fun SymbolButton(symbol: String, description: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.testTag(tag).semantics { contentDescription = description },
+    ) { Text(symbol, Modifier.clearAndSetSemantics { }) }
 }
 
 @Composable
@@ -157,20 +184,18 @@ private fun OnboardingScreen(model: AppModel) {
     val confirm = remember { FieldHandle() }
     val relay = remember { FieldHandle() }
     Page {
-        Text("Messagerie privée", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Aucun numéro, aucun e-mail : votre identité est créée sur cet appareil. " +
-                "Choisissez une phrase de passe ; elle ne peut pas être récupérée si vous l'oubliez.",
-        )
+        Text(stringResource(R.string.onboarding_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.onboarding_intro))
         ThreatBanner(model)
-        IncognitoField(pass, "Phrase de passe (12 caractères au moins)", "passphrase", password = true)
-        IncognitoField(confirm, "Confirmez la phrase de passe", "confirm", password = true)
-        IncognitoField(relay, "Relais (adresse .onion:port)", "relay")
+        IncognitoField(pass, stringResource(R.string.onboarding_passphrase_hint), "passphrase", password = true)
+        IncognitoField(confirm, stringResource(R.string.onboarding_confirm_hint), "confirm", password = true)
+        IncognitoField(relay, stringResource(R.string.onboarding_relay_hint), "relay")
+        Text(stringResource(R.string.onboarding_relay_help), style = MaterialTheme.typography.bodySmall)
         Button(
             onClick = { model.createAccount(pass.takeSecret(), confirm.takeSecret(), relay.text()) },
             enabled = !model.busy,
             modifier = Modifier.testTag("create"),
-        ) { Text("Créer mon identité") }
+        ) { Text(stringResource(R.string.onboarding_create)) }
     }
 }
 
@@ -178,14 +203,14 @@ private fun OnboardingScreen(model: AppModel) {
 private fun UnlockScreen(model: AppModel) {
     val pass = remember { FieldHandle() }
     Page {
-        Text("Application verrouillée", style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.unlock_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
         ThreatBanner(model)
-        IncognitoField(pass, "Phrase de passe", "passphrase", password = true)
+        IncognitoField(pass, stringResource(R.string.unlock_passphrase_hint), "passphrase", password = true)
         Button(
             onClick = { model.unlock(pass.takeSecret()) },
             enabled = !model.busy,
             modifier = Modifier.testTag("unlock"),
-        ) { Text("Déverrouiller") }
+        ) { Text(stringResource(R.string.unlock_button)) }
     }
 }
 
@@ -194,16 +219,15 @@ private fun UnlockScreen(model: AppModel) {
 @Composable
 private fun ContactsScreen(model: AppModel) {
     Column(Modifier.fillMaxSize()) {
-        Header("Contacts") {
-            TextButton(onClick = { model.pollNow() }, Modifier.testTag("poll")) { Text("Relever") }
-            TextButton(onClick = { model.show(Screen.Groups) }, Modifier.testTag("groups")) { Text("Groupes") }
-            TextButton(onClick = { model.show(Screen.Settings) }, Modifier.testTag("settings")) { Text("Réglages") }
-            TextButton(onClick = { model.lock() }, Modifier.testTag("lock")) { Text("Verrouiller") }
+        Header(stringResource(R.string.contacts_title)) {
+            TextButton(onClick = { model.pollNow() }, Modifier.testTag("poll")) { Text(stringResource(R.string.contacts_collect)) }
+            TextButton(onClick = { model.show(Screen.Groups) }, Modifier.testTag("groups")) { Text(stringResource(R.string.contacts_groups)) }
+            TextButton(onClick = { model.show(Screen.Settings) }, Modifier.testTag("settings")) { Text(stringResource(R.string.contacts_settings)) }
+            TextButton(onClick = { model.lock() }, Modifier.testTag("lock")) { Text(stringResource(R.string.contacts_lock)) }
         }
         if (SecurityPatch.tooOld(Build.VERSION.SECURITY_PATCH, LocalDate.now())) {
             Text(
-                "Le correctif de sécurité du système date de plus de ${SecurityPatch.MAX_AGE_DAYS} jours. " +
-                    "Mettez l'appareil à jour (GrapheneOS recommandé).",
+                stringResource(R.string.contacts_patch_warning, SecurityPatch.MAX_AGE_DAYS),
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("patch-warning"),
             )
@@ -214,24 +238,28 @@ private fun ContactsScreen(model: AppModel) {
         }
         Text(
             when (model.online) {
-                null -> "Facteur : démarrage…"
-                true -> "Facteur : actif (dépôts et relèves par Tor)"
-                false -> "Facteur : injoignable"
+                null -> stringResource(R.string.contacts_courier_starting)
+                true -> stringResource(R.string.contacts_courier_active)
+                false -> stringResource(R.string.contacts_courier_unreachable)
             },
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
-        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Défilable : avec une grande police, les deux boutons ne s'écrasent pas l'un l'autre.
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Button(onClick = { model.invite() }, enabled = !model.busy, modifier = Modifier.testTag("invite")) {
-                Text("Inviter")
+                Text(stringResource(R.string.contacts_invite))
             }
             OutlinedButton(onClick = { model.show(Screen.Accept) }, modifier = Modifier.testTag("accept")) {
-                Text("Accepter une invitation")
+                Text(stringResource(R.string.contacts_accept_invitation))
             }
         }
         if (model.pending > 0) {
             Text(
-                "Invitations en attente de réponse : ${model.pending}",
+                stringResource(R.string.contacts_pending, model.pending),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
@@ -248,10 +276,17 @@ private fun ContactsScreen(model: AppModel) {
 private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp).testTag("contact-${contact.name}")) {
         Text(contact.name, fontWeight = FontWeight.Bold)
+        val pending = stringResource(R.string.contacts_state_pending)
+        val trust = when {
+            contact.identityChanged -> stringResource(R.string.contacts_state_key_changed)
+            contact.verified -> stringResource(R.string.contacts_state_verified)
+            else -> stringResource(R.string.contacts_state_unverified)
+        }
+        val ephemeral = stringResource(R.string.contacts_state_ephemeral, duration(contact.ephemeralSecs.toLong()))
         val states = buildList {
-            if (!contact.connected) add("en attente")
-            if (contact.identityChanged) add("⚠ clé changée") else if (contact.verified) add("vérifié") else add("non vérifié")
-            if (contact.ephemeralSecs > 0u) add("éphémère ${duration(contact.ephemeralSecs.toLong())}")
+            if (!contact.connected) add(pending)
+            add(trust)
+            if (contact.ephemeralSecs > 0u) add(ephemeral)
         }
         Text(
             states.joinToString(" · "),
@@ -264,17 +299,14 @@ private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
 @Composable
 private fun InviteScreen(model: AppModel, link: String, fingerprint: String) {
     Column(Modifier.fillMaxSize()) {
-        Header("Invitation", onBack = { model.back() })
+        Header(stringResource(R.string.invite_title), onBack = { model.back() })
         Page {
-            Text(
-                "Faites scanner ce QR code en personne, ou transmettez le lien par un canal de confiance. " +
-                    "Il ne sert qu'une fois et expire dans 7 jours.",
-            )
+            Text(stringResource(R.string.invite_explanation))
             QrImage(link.toByteArray(Charsets.ISO_8859_1))
             Text(link, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("invite-link"))
             CopyButton(link)
             if (fingerprint.isNotEmpty()) {
-                Text("Votre empreinte (votre contact doit voir la même avant d'accepter) :")
+                Text(stringResource(R.string.invite_own_fingerprint))
                 Text(fingerprint, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("own-fingerprint"))
             }
         }
@@ -301,7 +333,7 @@ private fun CopyButton(text: String) {
             val label = clipboard?.primaryClipDescription?.label
             if (label == null || label == "invitation") clipboard?.clearPrimaryClip()
         }, CLIPBOARD_WIPE_MS)
-    }, modifier = Modifier.testTag("copy-link")) { Text("Copier le lien") }
+    }, modifier = Modifier.testTag("copy-link")) { Text(stringResource(R.string.invite_copy_link)) }
 }
 
 @Composable
@@ -310,23 +342,23 @@ private fun AcceptScreen(model: AppModel) {
     val link = remember { FieldHandle() }
     var scanning by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Header("Accepter une invitation", onBack = { model.back() })
+        Header(stringResource(R.string.accept_title), onBack = { model.back() })
         Page {
-            IncognitoField(name, "Nom du contact (sur cet appareil seulement)", "contact-name")
-            IncognitoField(link, "Lien d'invitation", "invite-input")
+            IncognitoField(name, stringResource(R.string.accept_name_hint), "contact-name")
+            IncognitoField(link, stringResource(R.string.accept_link_hint), "invite-input")
             if (scanning) {
                 QrScanner(expected = QrPolicy.Kind.INVITATION, onResult = {
                     scanning = false
                     model.reviewInvitation(String(it, Charsets.ISO_8859_1), name.text())
                 })
             } else {
-                OutlinedButton(onClick = { scanning = true }) { Text("Scanner le QR code") }
+                OutlinedButton(onClick = { scanning = true }) { Text(stringResource(R.string.accept_scan)) }
             }
             Button(
                 onClick = { model.reviewInvitation(link.text(), name.text()) },
                 enabled = !model.busy,
                 modifier = Modifier.testTag("accept-review"),
-            ) { Text("Continuer") }
+            ) { Text(stringResource(R.string.common_continue)) }
         }
     }
 }
@@ -334,27 +366,24 @@ private fun AcceptScreen(model: AppModel) {
 @Composable
 private fun ConfirmInvitationScreen(model: AppModel, s: Screen.ConfirmInvitation) {
     Column(Modifier.fillMaxSize()) {
-        Header("Confirmer le contact", onBack = { model.back() })
+        Header(stringResource(R.string.confirm_title), onBack = { model.back() })
         Page {
-            Text(
-                "Avant d'accepter, comparez cette empreinte avec celle affichée sur le téléphone de " +
-                    "${s.name}. Si elles diffèrent, n'acceptez pas.",
-            )
-            Text("Empreinte de la clé du contact :")
+            Text(stringResource(R.string.confirm_explanation, s.name))
+            Text(stringResource(R.string.confirm_fingerprint_label))
             Text(
                 s.fingerprint,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("confirm-fingerprint"),
             )
-            Text("Relais du contact : ${s.relay}", modifier = Modifier.testTag("confirm-relay"))
+            Text(stringResource(R.string.confirm_relay, s.relay), modifier = Modifier.testTag("confirm-relay"))
             Button(
                 onClick = { model.confirmInvitation(s) },
                 enabled = !model.busy,
                 modifier = Modifier.testTag("accept-confirm"),
-            ) { Text("Accepter") }
+            ) { Text(stringResource(R.string.confirm_accept)) }
             OutlinedButton(onClick = { model.back() }, modifier = Modifier.testTag("accept-cancel")) {
-                Text("Annuler")
+                Text(stringResource(R.string.common_cancel))
             }
         }
     }
@@ -373,6 +402,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var sharing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
+    val attachmentName = stringResource(R.string.conversation_attachment_filename)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         val resolver = context.contentResolver
@@ -391,14 +421,14 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Header(contact?.name ?: "Conversation", onBack = { model.back() }) {
-            TextButton(onClick = { model.show(Screen.Safety(contactId)) }, Modifier.testTag("safety")) { Text("Sécurité") }
+        Header(contact?.name ?: stringResource(R.string.conversation_title_default), onBack = { model.back() }) {
+            TextButton(onClick = { model.show(Screen.Safety(contactId)) }, Modifier.testTag("safety")) { Text(stringResource(R.string.conversation_safety)) }
             Box {
-                TextButton(onClick = { menu = true }, Modifier.testTag("menu")) { Text("⋮") }
+                SymbolButton("⋮", stringResource(R.string.conversation_menu), "menu") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     EPHEMERAL_CHOICES.forEach { secs ->
                         DropdownMenuItem(
-                            text = { Text(if (secs == 0L) "Messages éphémères : non" else "Éphémères : ${duration(secs)}") },
+                            text = { Text(if (secs == 0L) stringResource(R.string.conversation_ephemeral_off) else stringResource(R.string.conversation_ephemeral_choice, duration(secs))) },
                             onClick = {
                                 menu = false
                                 model.setEphemeral(contactId, secs.toUInt())
@@ -406,39 +436,39 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text(if (model.viewOnce) "Vue unique : oui" else "Vue unique : non") },
+                        text = { Text(stringResource(if (model.viewOnce) R.string.conversation_view_once_yes else R.string.conversation_view_once_no)) },
                         onClick = {
                             menu = false
                             model.toggleViewOnce()
                         },
                         modifier = Modifier.testTag("view-once-toggle"),
                     )
-                    DropdownMenuItem(text = { Text("Joindre un fichier") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_attach)) }, onClick = {
                         menu = false
                         pick.launch(arrayOf("*/*"))
                     })
-                    DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; renaming = true })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.common_rename)) }, onClick = { menu = false; renaming = true })
                     DropdownMenuItem(
-                        text = { Text("Autoriser à m'ajouter à un groupe") },
+                        text = { Text(stringResource(R.string.conversation_allow_group)) },
                         onClick = { menu = false; sharing = true },
                         modifier = Modifier.testTag("share-group-key"),
                     )
-                    DropdownMenuItem(text = { Text("Repousser l'expiration") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_postpone_expiry)) }, onClick = {
                         menu = false
                         model.postponeExpiry(contactId)
                     })
-                    DropdownMenuItem(text = { Text("Supprimer le contact") }, onClick = { menu = false; deleting = true })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_contact)) }, onClick = { menu = false; deleting = true })
                 }
             }
         }
         if (contact?.identityChanged == true) {
             Text(
-                "La clé de ce contact a changé. Les envois sont bloqués : comparez le numéro de sécurité.",
+                stringResource(R.string.conversation_key_changed),
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 16.dp).clickable { model.show(Screen.Safety(contactId)) },
             )
         } else if (contact != null && !contact.connected) {
-            Text("En attente de la réponse du contact.", modifier = Modifier.padding(horizontal = 16.dp))
+            Text(stringResource(R.string.conversation_waiting), modifier = Modifier.padding(horizontal = 16.dp))
         }
         val listState = rememberLazyListState()
         LaunchedEffect(model.history.size) {
@@ -468,21 +498,20 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     onDelete = { model.deleteForEveryone(contactId, message.id) },
                     onSave = { data ->
                         saving = data
-                        save.launch((message.content as? Content.Attachment)?.name ?: "piece-jointe")
+                        save.launch((message.content as? Content.Attachment)?.name ?: attachmentName)
                     },
                 )
             }
         }
         if (editing != null) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Modification d'un message", Modifier.weight(1f))
-                TextButton(onClick = { editing = null; input.clear() }) { Text("Annuler") }
+                Text(stringResource(R.string.conversation_editing), Modifier.weight(1f))
+                TextButton(onClick = { editing = null; input.clear() }) { Text(stringResource(R.string.common_cancel)) }
             }
         }
         if (model.viewOnce) {
             Text(
-                "Vue unique : la prochaine photo ou le prochain message vocal ne pourra être ouvert " +
-                    "qu'une fois. Cela n'empêche pas votre contact de photographier son écran.",
+                stringResource(R.string.conversation_view_once_notice),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("view-once-on"),
             )
@@ -491,27 +520,27 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             // Enregistrement : rien d'autre à l'écran que l'arrêt, l'abandon et l'avertissement.
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Text(
-                    "Votre voix et les bruits autour de vous peuvent permettre de reconnaître une " +
-                        "personne ou un lieu.",
+                    stringResource(R.string.conversation_voice_warning),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("voice-warning"),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("● Enregistrement…", Modifier.weight(1f))
+                    Text(stringResource(R.string.conversation_recording), Modifier.weight(1f))
                     TextButton(
                         onClick = { model.finishRecording(contactId, send = false) },
                         modifier = Modifier.testTag("voice-cancel"),
-                    ) { Text("Abandonner") }
+                    ) { Text(stringResource(R.string.conversation_discard)) }
                     Button(
                         onClick = { model.finishRecording(contactId, send = true) },
                         modifier = Modifier.testTag("voice-send"),
-                    ) { Text("Envoyer") }
+                    ) { Text(stringResource(R.string.common_send)) }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { IncognitoField(input, "Message", "message-input", multiLine = true) }
+            Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.conversation_message_hint), "message-input", multiLine = true) }
             if (model.canRecord && !model.recording && editing == null) {
+                val recordLabel = stringResource(R.string.conversation_record)
                 TextButton(
                     onClick = {
                         // Le microphone n'est demandé qu'ici, au moment d'enregistrer.
@@ -519,8 +548,8 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         else microphone.launch(MicrophonePermission.NAME)
                     },
                     enabled = !model.busy,
-                    modifier = Modifier.testTag("voice-record"),
-                ) { Text("🎤") }
+                    modifier = Modifier.testTag("voice-record").semantics { contentDescription = recordLabel },
+                ) { Text("🎤", Modifier.clearAndSetSemantics { }) }
             }
             Button(
                 onClick = {
@@ -531,55 +560,52 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 },
                 enabled = !model.busy && !model.recording,
                 modifier = Modifier.padding(start = 8.dp).testTag("send"),
-            ) { Text("Envoyer") }
+            ) { Text(stringResource(R.string.common_send)) }
         }
     }
     if (renaming) {
         val name = remember { FieldHandle() }
         AlertDialog(
             onDismissRequest = { renaming = false },
-            title = { Text("Renommer") },
-            text = { IncognitoField(name, "Nom", "rename-input", initial = contact?.name.orEmpty()) },
+            title = { Text(stringResource(R.string.common_rename)) },
+            text = { IncognitoField(name, stringResource(R.string.conversation_name_hint), "rename-input", initial = contact?.name.orEmpty()) },
             confirmButton = {
-                TextButton(onClick = { model.rename(contactId, name.takeText()); renaming = false }) { Text("Enregistrer") }
+                TextButton(onClick = { model.rename(contactId, name.takeText()); renaming = false }) { Text(stringResource(R.string.common_save)) }
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     if (sharing) {
         val alias = remember { FieldHandle() }
         AlertDialog(
             onDismissRequest = { sharing = false },
-            title = { Text("Autoriser ce contact à vous ajouter à un groupe ?") },
+            title = { Text(stringResource(R.string.conversation_share_title)) },
             text = {
                 Column {
-                    Text(
-                        "Il pourra vous ajouter à un groupe qu'il administre. Les membres du groupe verront " +
-                            "le nom ci-dessous et sauront que vous en faites partie.",
-                    )
-                    IncognitoField(alias, "Votre nom dans le groupe", "group-alias", initial = model.settings.groupAlias)
+                    Text(stringResource(R.string.conversation_share_text))
+                    IncognitoField(alias, stringResource(R.string.conversation_share_alias_hint), "group-alias", initial = model.settings.groupAlias)
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = { model.shareGroupKey(contactId, alias.takeText()); sharing = false },
                     modifier = Modifier.testTag("share-group-key-confirm"),
-                ) { Text("Autoriser") }
+                ) { Text(stringResource(R.string.conversation_share_confirm)) }
             },
-            dismissButton = { TextButton(onClick = { sharing = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { sharing = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     if (deleting) {
         AlertDialog(
             onDismissRequest = { deleting = false },
-            title = { Text("Supprimer le contact ?") },
-            text = { Text("La conversation, les clés et les files de ce contact seront détruites.") },
+            title = { Text(stringResource(R.string.conversation_delete_title)) },
+            text = { Text(stringResource(R.string.conversation_delete_text)) },
             confirmButton = {
                 TextButton(onClick = { deleting = false; model.deleteContact(contactId) }, Modifier.testTag("delete-confirm")) {
-                    Text("Supprimer")
+                    Text(stringResource(R.string.common_delete))
                 }
             },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -617,8 +643,8 @@ private fun MessageBubble(
                 when (val c = message.content) {
                     is Content.Text -> Text(c.text)
                     is Content.EphemeralTimer -> Text(
-                        if (c.seconds == 0u) "Messages éphémères désactivés"
-                        else "Messages éphémères : ${duration(c.seconds.toLong())}",
+                        if (c.seconds == 0u) stringResource(R.string.conversation_ephemeral_disabled)
+                        else stringResource(R.string.conversation_ephemeral_set, duration(c.seconds.toLong())),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     is Content.Attachment ->
@@ -629,7 +655,8 @@ private fun MessageBubble(
                         }
                 }
                 Text(
-                    time(message.at.toLong()) + (message.expiresAt?.let { " · s'efface à " + time(it.toLong()) } ?: ""),
+                    message.expiresAt?.let { stringResource(R.string.conversation_time_expires, time(message.at.toLong()), time(it.toLong())) }
+                        ?: time(message.at.toLong()),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -637,9 +664,9 @@ private fun MessageBubble(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val text = (message.content as? Content.Text)?.text
                 if (text != null) {
-                    DropdownMenuItem(text = { Text("Modifier") }, onClick = { menu = false; onEdit(text) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_edit)) }, onClick = { menu = false; onEdit(text) })
                 }
-                DropdownMenuItem(text = { Text("Supprimer pour tous") }, onClick = { menu = false; onDelete() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_for_everyone)) }, onClick = { menu = false; onDelete() })
             }
         }
     }
@@ -661,12 +688,12 @@ private fun AttachmentView(
         if (opened != null) {
             Image(
                 opened.asImageBitmap(),
-                contentDescription = "Photo",
+                contentDescription = stringResource(R.string.conversation_photo),
                 modifier = Modifier.width(220.dp).testTag("image-opened"),
             )
         } else {
             TextButton(onClick = onOpen, modifier = Modifier.testTag("image-open")) {
-                Text("🖼 Photo (${c.data.size / 1024 + 1} Kio) — toucher pour afficher")
+                Text(stringResource(R.string.conversation_photo_open, c.data.size / 1024 + 1))
             }
         }
     } else if (c.kind == AttachmentType.VOICE) {
@@ -674,17 +701,17 @@ private fun AttachmentView(
         // conteneur n'est lisible que par l'application).
         val seconds = voice.seconds
         if (seconds == null) {
-            Text("🎤 Message vocal illisible", Modifier.testTag("voice-unreadable"))
+            Text(stringResource(R.string.conversation_voice_unreadable), Modifier.testTag("voice-unreadable"))
         } else {
             TextButton(onClick = voice.onPlay, modifier = Modifier.testTag("voice-play")) {
-                Text(if (voice.playing) "⏹ Arrêter" else "🎤 Message vocal (≈ $seconds s) — toucher pour écouter")
+                Text(if (voice.playing) stringResource(R.string.conversation_voice_stop) else stringResource(R.string.conversation_voice_play, seconds))
             }
         }
         return
     } else {
-        Text("📎 ${c.name ?: c.mime} (${c.data.size / 1024 + 1} Kio)")
+        Text(stringResource(R.string.conversation_file, c.name ?: c.mime, c.data.size / 1024 + 1))
     }
-    TextButton(onClick = { onSave(c.data) }) { Text("Enregistrer") }
+    TextButton(onClick = { onSave(c.data) }) { Text(stringResource(R.string.common_save)) }
 }
 
 /**
@@ -700,21 +727,21 @@ private fun OnceView(
     onOpen: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val what = if (c.kind == AttachmentType.VOICE) "Message vocal" else "Photo"
+    val what = stringResource(if (c.kind == AttachmentType.VOICE) R.string.conversation_voice_message else R.string.conversation_photo)
     when {
-        outgoing -> Text("$what à vue unique — envoi sans copie", Modifier.testTag("once-sent"))
+        outgoing -> Text(stringResource(R.string.conversation_once_sent, what), Modifier.testTag("once-sent"))
         opened != null -> {
             Image(
                 opened.asImageBitmap(),
-                contentDescription = "Photo",
+                contentDescription = stringResource(R.string.conversation_photo),
                 modifier = Modifier.width(220.dp).testTag("image-opened"),
             )
-            TextButton(onClick = onClose, modifier = Modifier.testTag("once-close")) { Text("Fermer (définitif)") }
+            TextButton(onClick = onClose, modifier = Modifier.testTag("once-close")) { Text(stringResource(R.string.conversation_once_close)) }
         }
-        playing -> Text("$what à vue unique — écoute en cours", Modifier.testTag("once-playing"))
-        c.opened -> Text("$what à vue unique — déjà ouvert", Modifier.testTag("once-opened"))
+        playing -> Text(stringResource(R.string.conversation_once_playing, what), Modifier.testTag("once-playing"))
+        c.opened -> Text(stringResource(R.string.conversation_once_opened, what), Modifier.testTag("once-opened"))
         else -> TextButton(onClick = onOpen, modifier = Modifier.testTag("once-open")) {
-            Text("$what à vue unique — toucher pour ouvrir (une seule fois)")
+            Text(stringResource(R.string.conversation_once_open, what))
         }
     }
 }
@@ -728,9 +755,7 @@ private class VoiceView(val seconds: Int?, val playing: Boolean, val onPlay: () 
 @Composable
 private fun GroupsLessDiscreet() {
     Text(
-        "Les groupes sont moins discrets que les conversations à deux : un message de groupe part tout " +
-            "de suite, sans attendre le rythme du facteur. Le relais ne voit ni le contenu ni la liste " +
-            "des membres, mais il voit à quels moments un membre écrit.",
+        stringResource(R.string.groups_less_discreet),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("groups-less-discreet"),
@@ -741,17 +766,16 @@ private fun GroupsLessDiscreet() {
 private fun GroupsScreen(model: AppModel) {
     var creating by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Header("Groupes", onBack = { model.back() })
+        Header(stringResource(R.string.groups_title), onBack = { model.back() })
         GroupsLessDiscreet()
         Row(Modifier.padding(16.dp)) {
             Button(onClick = { creating = true }, enabled = !model.busy, modifier = Modifier.testTag("group-create")) {
-                Text("Créer un groupe")
+                Text(stringResource(R.string.groups_create))
             }
         }
         if (model.groups.isEmpty()) {
             Text(
-                "Aucun groupe. Pour être ajouté à celui d'un contact, autorisez-le depuis votre " +
-                    "conversation avec lui (menu ⋮).",
+                stringResource(R.string.groups_empty),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
@@ -774,13 +798,13 @@ private fun GroupsScreen(model: AppModel) {
         val alias = remember { FieldHandle() }
         AlertDialog(
             onDismissRequest = { creating = false },
-            title = { Text("Créer un groupe") },
+            title = { Text(stringResource(R.string.groups_create)) },
             text = {
                 Column {
-                    IncognitoField(name, "Nom du groupe (visible de vous seul)", "group-name")
+                    IncognitoField(name, stringResource(R.string.groups_name_hint), "group-name")
                     IncognitoField(
                         alias,
-                        "Votre nom dans le groupe (visible des membres)",
+                        stringResource(R.string.groups_alias_hint),
                         "group-alias",
                         initial = model.settings.groupAlias,
                     )
@@ -790,9 +814,9 @@ private fun GroupsScreen(model: AppModel) {
                 TextButton(
                     onClick = { model.createGroup(name.takeText(), alias.takeText()); creating = false },
                     modifier = Modifier.testTag("group-create-confirm"),
-                ) { Text("Créer") }
+                ) { Text(stringResource(R.string.groups_create_confirm)) }
             },
-            dismissButton = { TextButton(onClick = { creating = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { creating = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -806,17 +830,17 @@ private fun GroupScreen(model: AppModel, groupId: String) {
     var renaming by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Header(group?.name ?: "Groupe", onBack = { model.back() }) {
+        Header(group?.name ?: stringResource(R.string.groups_title_default), onBack = { model.back() }) {
             Box {
-                TextButton(onClick = { menu = true }, Modifier.testTag("group-menu")) { Text("⋮") }
+                SymbolButton("⋮", stringResource(R.string.groups_menu), "group-menu") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
-                        text = { Text("Renommer (sur cet appareil)") },
+                        text = { Text(stringResource(R.string.groups_rename_local)) },
                         onClick = { menu = false; renaming = true },
                         modifier = Modifier.testTag("group-rename"),
                     )
                     DropdownMenuItem(
-                        text = { Text("Quitter le groupe") },
+                        text = { Text(stringResource(R.string.groups_leave)) },
                         onClick = { menu = false; leaving = true },
                         modifier = Modifier.testTag("group-leave"),
                     )
@@ -832,15 +856,16 @@ private fun GroupScreen(model: AppModel, groupId: String) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
             item {
                 Text(
-                    "Membres (noms choisis par eux, non vérifiés)",
+                    stringResource(R.string.groups_members_header),
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             items(model.groupMembers, key = { "m" + it.index }) { member ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val role = if (member.admin) stringResource(R.string.groups_member_admin, member.name) else member.name
                     Text(
-                        member.name + (if (member.admin) " · administrateur" else "") + (if (member.me) " · vous" else ""),
+                        if (member.me) stringResource(R.string.groups_member_me, role) else role,
                         modifier = Modifier.weight(1f).testTag("member"),
                     )
                     if (admin && !member.me) {
@@ -848,23 +873,22 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                             onClick = { model.removeGroupMember(groupId, member.index) },
                             enabled = !model.busy,
                             modifier = Modifier.testTag("member-remove-${member.index}"),
-                        ) { Text("Retirer") }
+                        ) { Text(stringResource(R.string.common_remove)) }
                     }
                 }
             }
             if (admin) {
                 items(model.groupCandidates, key = { "c$it" }) { contactId ->
-                    val name = model.contacts.firstOrNull { it.id == contactId }?.name ?: "Contact"
+                    val name = model.contacts.firstOrNull { it.id == contactId }?.name ?: stringResource(R.string.groups_contact_default)
                     TextButton(
                         onClick = { model.addGroupMember(groupId, contactId) },
                         enabled = !model.busy,
                         modifier = Modifier.padding(horizontal = 8.dp).testTag("member-add-$contactId"),
-                    ) { Text("Ajouter $name") }
+                    ) { Text(stringResource(R.string.groups_add_member, name)) }
                 }
                 item {
                     Text(
-                        "Pour ajouter quelqu'un, il doit d'abord vous y autoriser depuis sa conversation " +
-                            "avec vous (menu ⋮, « Autoriser à m'ajouter à un groupe »).",
+                        stringResource(R.string.groups_add_hint),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
@@ -872,7 +896,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
             } else {
                 item {
                     Text(
-                        "Seul l'administrateur ajoute ou retire des membres.",
+                        stringResource(R.string.groups_admin_only),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
@@ -883,8 +907,15 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                 val text = (entry.message.content as? Content.Text)?.text ?: return@items
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("group-message")) {
                     Text(
-                        (if (entry.message.outgoing) "Vous" else entry.sender.ifEmpty { "Membre" }) +
-                            " · " + time(entry.message.at.toLong()),
+                        stringResource(
+                            R.string.groups_message_header,
+                            when {
+                                entry.message.outgoing -> stringResource(R.string.groups_you)
+                                entry.sender.isEmpty() -> stringResource(R.string.groups_member_default)
+                                else -> entry.sender
+                            },
+                            time(entry.message.at.toLong()),
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Text(text)
@@ -892,45 +923,42 @@ private fun GroupScreen(model: AppModel, groupId: String) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { IncognitoField(input, "Message au groupe", "group-input", multiLine = true) }
+            Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.groups_message_hint), "group-input", multiLine = true) }
             Button(
                 onClick = { model.sendGroup(groupId, input.takeText()) },
                 enabled = !model.busy,
                 modifier = Modifier.testTag("group-send"),
-            ) { Text("Envoyer") }
+            ) { Text(stringResource(R.string.common_send)) }
         }
     }
     if (renaming) {
         val name = remember { FieldHandle() }
         AlertDialog(
             onDismissRequest = { renaming = false },
-            title = { Text("Renommer le groupe") },
-            text = { IncognitoField(name, "Nom (visible de vous seul)", "group-rename-input", initial = group?.name.orEmpty()) },
+            title = { Text(stringResource(R.string.groups_rename_title)) },
+            text = { IncognitoField(name, stringResource(R.string.groups_rename_hint), "group-rename-input", initial = group?.name.orEmpty()) },
             confirmButton = {
                 TextButton(
                     onClick = { model.renameGroup(groupId, name.takeText()); renaming = false },
                     modifier = Modifier.testTag("group-rename-confirm"),
-                ) { Text("Enregistrer") }
+                ) { Text(stringResource(R.string.common_save)) }
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     if (leaving) {
         AlertDialog(
             onDismissRequest = { leaving = false },
-            title = { Text("Quitter le groupe ?") },
+            title = { Text(stringResource(R.string.groups_leave_title)) },
             text = {
-                Text(
-                    "Les messages et les clés de ce groupe seront effacés de cet appareil. Les autres " +
-                        "membres ne sont pas prévenus : demandez à l'administrateur de vous retirer.",
-                )
+                Text(stringResource(R.string.groups_leave_text))
             },
             confirmButton = {
                 TextButton(onClick = { leaving = false; model.leaveGroup(groupId) }, Modifier.testTag("group-leave-confirm")) {
-                    Text("Quitter")
+                    Text(stringResource(R.string.groups_leave_confirm))
                 }
             },
-            dismissButton = { TextButton(onClick = { leaving = false }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { leaving = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -942,12 +970,9 @@ private fun SafetyScreen(model: AppModel, contactId: String) {
     val contact = model.contacts.firstOrNull { it.id == contactId }
     var scanning by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Header("Numéro de sécurité", onBack = { model.back() })
+        Header(stringResource(R.string.safety_title), onBack = { model.back() })
         Page {
-            Text(
-                "Comparez ces chiffres avec ceux affichés chez ${contact?.name ?: "le contact"}, " +
-                    "en personne ou par un autre canal, ou scannez son QR code.",
-            )
+            Text(stringResource(R.string.safety_explanation, contact?.name ?: stringResource(R.string.safety_contact_default)))
             val number = model.safety
             if (number != null) {
                 Text(
@@ -960,29 +985,29 @@ private fun SafetyScreen(model: AppModel, contactId: String) {
             }
             Text(
                 when {
-                    contact?.identityChanged == true -> "⚠ La clé a changé depuis la dernière vérification."
-                    contact?.verified == true -> "Vérifié."
-                    else -> "Non vérifié."
+                    contact?.identityChanged == true -> stringResource(R.string.safety_key_changed)
+                    contact?.verified == true -> stringResource(R.string.safety_verified)
+                    else -> stringResource(R.string.safety_unverified)
                 },
             )
             val pendingQr = model.pendingVerification
             if (pendingQr != null) {
-                Text("QR de vérification lu. Le comparer avec la clé de ${contact?.name ?: "ce contact"} ?")
+                Text(stringResource(R.string.safety_qr_read, contact?.name ?: stringResource(R.string.safety_this_contact)))
                 Button(onClick = { model.verifyScanned(contactId, pendingQr) }, modifier = Modifier.testTag("verify-confirm")) {
-                    Text("Comparer")
+                    Text(stringResource(R.string.safety_compare))
                 }
-                OutlinedButton(onClick = { model.cancelVerification() }) { Text("Annuler") }
+                OutlinedButton(onClick = { model.cancelVerification() }) { Text(stringResource(R.string.common_cancel)) }
             } else if (scanning) {
                 QrScanner(expected = QrPolicy.Kind.VERIFICATION, onResult = {
                     scanning = false
                     model.scannedVerification(it)
                 })
             } else {
-                OutlinedButton(onClick = { scanning = true }) { Text("Scanner le QR du contact") }
+                OutlinedButton(onClick = { scanning = true }) { Text(stringResource(R.string.safety_scan)) }
             }
             if (contact?.identityChanged == true) {
                 Button(onClick = { model.acceptIdentityChange(contactId) }, modifier = Modifier.testTag("accept-key")) {
-                    Text("J'ai vérifié : accepter la nouvelle clé")
+                    Text(stringResource(R.string.safety_accept_key))
                 }
             }
         }
@@ -996,16 +1021,15 @@ private fun SettingsScreen(model: AppModel) {
     val relay = remember { FieldHandle() }
     val s = model.settings
     Column(Modifier.fillMaxSize()) {
-        Header("Réglages", onBack = { model.back() })
+        Header(stringResource(R.string.settings_title), onBack = { model.back() })
         Page {
-            Text("Relais des nouvelles invitations", fontWeight = FontWeight.Bold)
-            IncognitoField(relay, "Adresse .onion:port", "relay-setting", initial = s.relay)
-            OutlinedButton(onClick = { model.setRelay(relay.text()) }) { Text("Enregistrer le relais") }
+            Text(stringResource(R.string.settings_invitation_relay), fontWeight = FontWeight.Bold)
+            IncognitoField(relay, stringResource(R.string.common_onion_hint), "relay-setting", initial = s.relay)
+            OutlinedButton(onClick = { model.setRelay(relay.text()) }) { Text(stringResource(R.string.settings_save_relay)) }
 
-            Text("Vos relais", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_relays_title), fontWeight = FontWeight.Bold)
             Text(
-                "Les deux sens de chaque conversation, et les nouvelles files, sont placés sur des relais " +
-                    "différents quand vous en avez plusieurs.",
+                stringResource(R.string.settings_relays_text),
                 style = MaterialTheme.typography.bodySmall,
             )
             s.relays.forEachIndexed { i, r ->
@@ -1013,136 +1037,137 @@ private fun SettingsScreen(model: AppModel) {
                     Text(r, Modifier.weight(1f).testTag("relay-$i"), style = MaterialTheme.typography.bodySmall)
                     if (r != s.relay) {
                         TextButton(onClick = { model.removeRelay(r) }, Modifier.testTag("relay-remove-$i")) {
-                            Text("Retirer")
+                            Text(stringResource(R.string.common_remove))
                         }
                     }
                 }
             }
             val extra = remember { FieldHandle() }
-            IncognitoField(extra, "Autre relais (.onion:port)", "relay-add", initial = "")
+            IncognitoField(extra, stringResource(R.string.settings_relay_add_hint), "relay-add", initial = "")
             OutlinedButton(onClick = { model.addRelay(extra.text()) }, Modifier.testTag("relay-add-button")) {
-                Text("Ajouter le relais")
+                Text(stringResource(R.string.settings_relay_add))
             }
             if (s.relayWarning) {
                 Text(
-                    RELAY_WARNING,
+                    stringResource(R.string.settings_relay_warning),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("relay-warning"),
                 )
             }
 
-            Text("Verrouillage après passage en arrière-plan", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_lock_title), fontWeight = FontWeight.Bold)
             AppModel.LOCK_CHOICES.forEach { secs ->
-                Choice(if (secs == 0L) "Immédiat" else duration(secs), s.lockSecs == secs, "lock-$secs") {
+                Choice(if (secs == 0L) stringResource(R.string.settings_lock_immediate) else duration(secs), s.lockSecs == secs, "lock-$secs") {
                     model.setLockSecs(secs)
                 }
             }
             Text(
-                "L'application se verrouille aussi après 5 minutes sans interaction.",
+                stringResource(R.string.settings_lock_idle),
                 style = MaterialTheme.typography.bodySmall,
             )
 
-            Text("Messages éphémères des nouvelles conversations", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_ephemeral_title), fontWeight = FontWeight.Bold)
             EPHEMERAL_CHOICES.forEach { secs ->
                 Choice(
-                    if (secs == 0L) "Désactivés" else duration(secs),
+                    if (secs == 0L) stringResource(R.string.settings_ephemeral_off) else duration(secs),
                     s.defaultEphemeral.toLong() == secs,
                     "default-ephemeral-$secs",
                 ) { model.setDefaultEphemeral(secs.toUInt()) }
             }
             Text(
-                "Appliqué à chaque nouveau contact. Si votre contact a aussi un réglage, la durée la plus " +
-                    "courte l'emporte. Les conversations existantes ne changent pas.",
+                stringResource(R.string.settings_ephemeral_text),
                 style = MaterialTheme.typography.bodySmall,
             )
 
-            Text("Expiration des contacts inactifs", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_inactivity_title), fontWeight = FontWeight.Bold)
             INACTIVITY_CHOICES.forEach { days ->
-                Choice(days?.let { "$it jours" } ?: "Désactivée", s.inactivityDays == days, "inactivity-${days ?: 0u}") {
+                Choice(days?.let { stringResource(R.string.settings_days, it.toInt()) } ?: stringResource(R.string.settings_inactivity_off), s.inactivityDays == days, "inactivity-${days ?: 0u}") {
                     model.setInactivityLimit(days)
                 }
             }
 
-            Text("Expiration de l'identité (files non relevées)", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_queue_expiry_title), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_queue_expiry_text), style = MaterialTheme.typography.bodySmall)
             QueueExpiry.entries.forEach { e ->
                 val label = when (e) {
-                    QueueExpiry.RELAY -> "Limite du relais"
-                    QueueExpiry.WEEK -> "7 jours"
-                    QueueExpiry.MONTH -> "30 jours"
+                    QueueExpiry.RELAY -> stringResource(R.string.settings_queue_expiry_relay)
+                    QueueExpiry.WEEK -> stringResource(R.string.settings_days, 7)
+                    QueueExpiry.MONTH -> stringResource(R.string.settings_days, 30)
                 }
                 Choice(label, s.queueExpiry == e, "queue-${e.name}") { model.setQueueExpiry(e) }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Bruit de trafic", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.settings_noise_title), fontWeight = FontWeight.Bold)
                     Text(
-                        "Messages factices à intervalles aléatoires : masque l'activité réelle, consomme plus de batterie.",
+                        stringResource(R.string.settings_noise_text),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = s.noise, onCheckedChange = { model.setNoise(it) }, modifier = Modifier.testTag("noise"))
             }
-            Text("Rythme du facteur", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_rhythm_title), fontWeight = FontWeight.Bold)
             Text(
-                "${modeLabel(s.mode)}. Le facteur dépose et relève vos messages par Tor, même verrouillé, " +
-                    "sans jamais pouvoir les lire.",
+                stringResource(R.string.settings_rhythm_state, modeLabel(s.mode)),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("rhythm-state"),
             )
             OutlinedButton(onClick = { model.show(Screen.Rhythm(first = false)) }, Modifier.testTag("rhythm-open")) {
-                Text("Rythme : explication, coût et réglage")
+                Text(stringResource(R.string.settings_rhythm_open))
             }
 
-            Text("Files de réception", fontWeight = FontWeight.Bold)
-            Text(RENEW_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.settings_queues_title), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_renew_explanation), style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = { model.renewAllQueues() }, Modifier.testTag("renew-queues")) {
-                Text("Renouveler toutes mes files")
+                Text(stringResource(R.string.settings_renew_button))
             }
-            Text("Renouvellement automatique des files (période moyenne)", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_rotation_title), fontWeight = FontWeight.Bold)
             ROTATION_CHOICES.forEach { days ->
                 val label = when (days) {
-                    null -> "Désactivé"
-                    1u -> "Chaque jour (par défaut)"
-                    else -> "$days jours"
+                    null -> stringResource(R.string.settings_rotation_off)
+                    1u -> stringResource(R.string.settings_rotation_daily)
+                    else -> stringResource(R.string.settings_days, days.toInt())
                 }
                 Choice(label, s.rotationDays == days, "rotation-${days ?: 0u}") { model.setRotation(days) }
             }
-            Text(ROTATION_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.settings_rotation_explanation), style = MaterialTheme.typography.bodySmall)
 
-            Text("Pauses leurres", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_decoy_title), fontWeight = FontWeight.Bold)
             AppModel.DECOY_CHOICES.forEach { n ->
-                val label = if (n.toInt() == 0) "Désactivées (par défaut)" else "$n par jour et par file"
+                val label = if (n.toInt() == 0) stringResource(R.string.settings_decoy_off) else stringResource(
+                    if (n.toInt() == 1) R.string.settings_decoy_1 else R.string.settings_decoy_3,
+                )
                 Choice(label, s.decoyPauses == n, "decoys-$n") { model.setDecoyPauses(n) }
             }
             Text(
-                DECOY_EXPLANATION,
+                stringResource(R.string.settings_decoy_explanation),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("decoy-explanation"),
             )
 
-            Text("Réveils UnifiedPush", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_wake_title), fontWeight = FontWeight.Bold)
             Text(
                 when {
-                    s.wake -> "Activés (relais de réveil : ${s.wakeRelay})."
-                    s.wakePending -> "Inscription en cours auprès du distributeur."
-                    else -> "Désactivés (par défaut)."
+                    s.wake -> stringResource(R.string.settings_wake_on, s.wakeRelay)
+                    s.wakePending -> stringResource(R.string.settings_wake_pending)
+                    else -> stringResource(R.string.settings_wake_off)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("wake-state"),
             )
             OutlinedButton(onClick = { model.show(Screen.Wake) }, Modifier.testTag("wake-open")) {
-                Text("Réveils : explication et réglage")
+                Text(stringResource(R.string.settings_wake_open))
             }
             if (model.debugTools) {
                 OutlinedButton(onClick = { model.openMeasures() }, Modifier.testTag("measures-open")) {
-                    Text("Mesures (debug)")
+                    Text(stringResource(R.string.measures_title))
                 }
             }
             Text(
-                "Les groupes et l'export de sauvegarde ne sont pas encore proposés dans l'application.",
+                stringResource(R.string.settings_not_yet),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -1150,71 +1175,36 @@ private fun SettingsScreen(model: AppModel) {
 }
 
 /** Nom affiché d'un rythme. */
-internal fun modeLabel(mode: CourierMode): String = when (mode) {
-    CourierMode.DISCREET -> "Discret (par défaut)"
-    CourierMode.BALANCED -> "Équilibré"
-    CourierMode.FAST -> "Rapide"
-}
-
-/** Explication du facteur et de ses rythmes, avec leur coût (premier lancement et réglages). */
-internal const val RHYTHM_EXPLANATION =
-    "Le facteur est une partie séparée de l'application qui dépose et relève vos messages par Tor, même " +
-        "téléphone verrouillé. Il ne peut rien lire : il n'a ni votre phrase de passe, ni vos clés. Pour " +
-        "que l'heure de vos messages ne trahisse pas quand vous écrivez, il dépose à des moments " +
-        "aléatoires et envoie un message factice, impossible à distinguer d'un vrai, quand vous n'avez " +
-        "rien à envoyer.\n\n" +
-        "Le prix : des données et de la batterie, pour chaque conversation, même sans message. Les " +
-        "chiffres de batterie sont estimés (pas encore mesurés sur téléphone)."
+@Composable
+internal fun modeLabel(mode: CourierMode): String = stringResource(
+    when (mode) {
+        CourierMode.DISCREET -> R.string.rhythm_discreet
+        CourierMode.BALANCED -> R.string.rhythm_balanced
+        CourierMode.FAST -> R.string.rhythm_fast
+    },
+)
 
 /**
  * Description d'un rythme : délai, données et batterie (estimée). Les chiffres de données sont ceux
  * mesurés par `courier/tests/cost.rs` (facteur réel, tailles réelles des blocs, hors surcoût de Tor).
  */
-internal fun modeCost(mode: CourierMode): String = when (mode) {
-    CourierMode.DISCREET ->
-        "Un dépôt toutes les 5 minutes en moyenne par conversation (délai d'envoi : 5 minutes en " +
-            "moyenne), relève toutes les 2 min 30. Données : environ 23 Mio par jour et par conversation. " +
-            "Batterie : estimée faible à moyenne."
-    CourierMode.BALANCED ->
-        "Un dépôt toutes les minutes en moyenne par conversation (délai d'envoi : 1 minute en moyenne), " +
-            "relève toutes les 30 secondes. Données : environ 117 Mio par jour et par conversation. " +
-            "Batterie : estimée moyenne à élevée."
-    CourierMode.FAST ->
-        "Attention, moins discret : envoi immédiat, sans message factice. Le relais voit à quels moments " +
-            "vous écrivez ; s'il héberge aussi les files de votre contact, il peut relier vos deux files, " +
-            "donc savoir que vous vous parlez (vérifié par simulation). De plus, quelqu'un qui observe " +
-            "votre connexion (opérateur, Wi-Fi, fournisseur d'accès) voit le moment de chaque envoi, " +
-            "sans savoir à qui ni ce qu'il contient. Relève " +
-            "toutes les 30 secondes. Données : environ 94 Mio par jour et par conversation. Batterie : " +
-            "estimée moyenne. Notification « Nouveau message possible » quand l'application est verrouillée."
-}
-
-/** Groupes, exemption de batterie et notifications : ce qui accompagne le choix du rythme. */
-internal const val RHYTHM_NOTES =
-    "Les groupes sont moins discrets que les conversations à deux : leurs messages partent " +
-        "immédiatement, quel que soit le rythme.\n\n" +
-        "En Discret et Équilibré, l'exemption d'optimisation de la batterie est obligatoire : sans elle, " +
-        "Android endort le facteur écran éteint et vos messages ne partent plus. Aucune notification de " +
-        "message n'est affichée tant que l'application est verrouillée (le facteur ne sait pas distinguer " +
-        "un vrai message d'un factice).\n\n" +
-        "Conseil : pour une conversation, des relais d'opérateurs différents dans chaque sens empêchent un " +
-        "seul opérateur de voir les deux côtés."
-
-/** Bouton « renouveler toutes mes files ». */
-internal const val RENEW_EXPLANATION =
-    "Après la saisie ou la perte du téléphone : de nouvelles files sont créées et annoncées, chiffrées, " +
-        "à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées " +
-        "(détruites après 3 jours) : ce qu'un tiers aurait copié du facteur ne sert plus à rien. Vos " +
-        "boîtes de groupe sont remplacées de la même façon."
+@Composable
+internal fun modeCost(mode: CourierMode): String = stringResource(
+    when (mode) {
+        CourierMode.DISCREET -> R.string.rhythm_cost_discreet
+        CourierMode.BALANCED -> R.string.rhythm_cost_balanced
+        CourierMode.FAST -> R.string.rhythm_cost_fast
+    },
+)
 
 @Composable
 private fun RhythmScreen(model: AppModel, first: Boolean) {
     val s = model.settings
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     Column(Modifier.fillMaxSize()) {
-        Header(if (first) "Bienvenue : le facteur" else "Rythme du facteur", onBack = { model.back() })
+        Header(stringResource(if (first) R.string.rhythm_welcome_title else R.string.settings_rhythm_title), onBack = { model.back() })
         Page {
-            Text(RHYTHM_EXPLANATION, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("rhythm-explanation"))
+            Text(stringResource(R.string.rhythm_explanation), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("rhythm-explanation"))
             CourierMode.entries.forEach { m ->
                 Choice(modeLabel(m), s.mode == m, "mode-${m.name}") {
                     if (m == CourierMode.FAST && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1224,10 +1214,10 @@ private fun RhythmScreen(model: AppModel, first: Boolean) {
                 }
                 Text(modeCost(m), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 40.dp))
             }
-            Text(RHYTHM_NOTES, style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.rhythm_notes), style = MaterialTheme.typography.bodySmall)
             BatteryBanner(model)
             if (first) {
-                Button(onClick = { model.show(Screen.Contacts) }, Modifier.testTag("rhythm-done")) { Text("Continuer") }
+                Button(onClick = { model.show(Screen.Contacts) }, Modifier.testTag("rhythm-done")) { Text(stringResource(R.string.common_continue)) }
             }
         }
     }
@@ -1241,34 +1231,34 @@ private fun RhythmScreen(model: AppModel, first: Boolean) {
 private fun MeasuresScreen(model: AppModel) {
     LaunchedEffect(Unit) { model.refreshFacteurStats() }
     Column(Modifier.fillMaxSize()) {
-        Header("Mesures (debug)", onBack = { model.back() })
+        Header(stringResource(R.string.measures_title), onBack = { model.back() })
         Page {
-            Text("Facteur (depuis son dernier démarrage)", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.measures_courier_title), fontWeight = FontWeight.Bold)
             Text(
-                model.facteurStats?.let { facteurSummary(it) } ?: "Facteur injoignable.",
+                model.facteurStats?.let { facteurSummary(it) } ?: stringResource(R.string.measures_courier_unreachable),
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.testTag("measures-facteur"),
             )
             OutlinedButton(onClick = { model.refreshFacteurStats() }, Modifier.testTag("measures-refresh")) {
-                Text("Actualiser")
+                Text(stringResource(R.string.measures_refresh))
             }
             HorizontalDivider()
-            Text("Preuve de travail ($POW_RUNS essais par difficulté)", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.measures_pow_title, POW_RUNS), fontWeight = FontWeight.Bold)
             Button(
                 onClick = { model.measurePow() },
                 enabled = !model.measuring,
                 modifier = Modifier.testTag("measures-pow"),
-            ) { Text(if (model.measuring) "Mesure en cours…" else "Mesurer 20, 21 et 22 bits") }
+            ) { Text(stringResource(if (model.measuring) R.string.measures_running else R.string.measures_pow_button)) }
             if (model.measuring) LinearProgressIndicator(Modifier.fillMaxWidth())
             model.powResults.forEach { r ->
                 Text(
-                    "${r.bits} bits : moyenne ${r.meanMs} ms, maximum ${r.maxMs} ms",
+                    stringResource(R.string.measures_pow_result, r.bits, r.meanMs, r.maxMs),
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.testTag("measures-pow-${r.bits}"),
                 )
             }
             Text(
-                "Mesures en mémoire seulement : rien n'est écrit ni envoyé. Voir docs/DEVICE_TESTING.md.",
+                stringResource(R.string.measures_note),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -1276,12 +1266,21 @@ private fun MeasuresScreen(model: AppModel) {
 }
 
 /** Résumé des créneaux du facteur : exécutés, attendus, écart maximal. */
+@Composable
 internal fun facteurSummary(s: FacteurStats): String {
-    val ratio = if (s.expectedSlots > 0) " (${s.slots * 100 / s.expectedSlots} %)" else ""
-    return "Durée : ${s.elapsedMs / 60_000} min\n" +
-        "Créneaux exécutés : ${s.slots}$ratio\n" +
-        "Créneaux attendus : ${s.expectedSlots} (${s.expectedPerHour} par heure)\n" +
-        "Écart maximal entre deux créneaux : ${s.maxGapMs / 1000} s"
+    val slots = if (s.expectedSlots > 0) {
+        stringResource(R.string.measures_slots_ratio, s.slots, s.slots * 100 / s.expectedSlots)
+    } else {
+        s.slots.toString()
+    }
+    return stringResource(
+        R.string.measures_summary,
+        s.elapsedMs / 60_000,
+        slots,
+        s.expectedSlots,
+        s.expectedPerHour,
+        s.maxGapMs / 1000,
+    )
 }
 
 /** Exemption de batterie manquante alors qu'elle est obligatoire (Discret, Équilibré). */
@@ -1293,15 +1292,15 @@ internal fun facteurSummary(s: FacteurStats): String {
 @Composable
 internal fun ThreatBanner(model: AppModel) {
     val threats = model.threatWarning ?: return
-    threats.keyboardWarning()?.let {
+    threats.keyboardWarning(model.texts)?.let {
         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("keyboard-warning"))
     }
-    threats.accessibilityWarning()?.let {
+    threats.accessibilityWarning(model.texts)?.let {
         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("accessibility-warning"))
     }
     if (model.unlocked) {
         TextButton(onClick = { model.acknowledgeThreats() }, Modifier.testTag("threat-ack")) {
-            Text("J'ai compris, ne plus afficher")
+            Text(stringResource(R.string.threats_ack))
         }
     }
 }
@@ -1310,35 +1309,15 @@ internal fun ThreatBanner(model: AppModel) {
 internal fun BatteryBanner(model: AppModel) {
     if (model.settings.mode == CourierMode.FAST || model.batteryExempt) return
     Text(
-        "Exemption d'optimisation de la batterie requise : sans elle, le facteur s'arrête écran éteint.",
+        stringResource(R.string.rhythm_battery_required),
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.testTag("battery-required"),
     )
     Button(onClick = { model.requestBatteryExemption() }, Modifier.testTag("battery-request")) {
-        Text("Accorder l'exemption")
+        Text(stringResource(R.string.rhythm_battery_grant))
     }
 }
-
-/** Texte de l'écran d'activation des réveils : ce qu'ils révèlent et ce qu'ils ne révèlent pas. */
-internal const val WAKE_EXPLANATION =
-    "Sans réveils, le facteur relève vos messages à son rythme, par Tor (toutes les 2 min 30 en " +
-        "moyenne en Discret, toutes les 30 secondes en Équilibré et Rapide).\n\n" +
-        "Avec les réveils, un contact qui vous écrit demande, par Tor et sans s'identifier, à un relais de " +
-        "réveil (que vous choisissez, distinct de votre relais de messages) de réveiller votre téléphone. Le " +
-        "relais passe par votre distributeur UnifiedPush ; le facteur relève alors aussitôt, par Tor, même " +
-        "application verrouillée (rien n'est déchiffré avant le déverrouillage).\n\n" +
-        "Ce que cela révèle : le distributeur UnifiedPush (et son serveur) et l'opérateur du relais de " +
-        "réveil savent que ce téléphone utilise l'application et à quels moments il est réveillé (à un " +
-        "délai aléatoire près, réveils proches regroupés). S'ils s'entendent avec l'opérateur de votre " +
-        "relais de messages, ils peuvent rapprocher l'heure d'un message déposé et celle d'un réveil.\n\n" +
-        "Ce que cela ne révèle pas : ni le contenu, ni l'expéditeur, ni la conversation, ni le nombre de " +
-        "messages. Le réveil ne contient rien : il ne fait que déclencher une relève normale.\n\n" +
-        "Les réveils factices (facultatifs) brouillent les instants de réveil, au prix d'un peu de " +
-        "batterie. Les messages de groupe ne réveillent pas : ils arrivent à la relève suivante du " +
-        "facteur. Un ancien contact peut encore vous réveiller (dans la limite du " +
-        "relais, 12 fois par heure par défaut) jusqu'à ce que vous désactiviez puis réactiviez les " +
-        "réveils (nouvelle adresse)."
 
 @Composable
 private fun WakeScreen(model: AppModel) {
@@ -1348,36 +1327,36 @@ private fun WakeScreen(model: AppModel) {
     var distributor by remember { mutableStateOf(s.wakeDistributor.takeIf { it in found } ?: found.firstOrNull()) }
     var cover by remember { mutableStateOf(s.wakeCover) }
     Column(Modifier.fillMaxSize()) {
-        Header("Réveils", onBack = { model.back() })
+        Header(stringResource(R.string.wake_title), onBack = { model.back() })
         Page {
-            Text(WAKE_EXPLANATION, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("wake-explanation"))
+            Text(stringResource(R.string.wake_explanation), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("wake-explanation"))
             if (s.wake || s.wakePending) {
-                Text(if (s.wake) "Réveils activés." else "Inscription en cours…", fontWeight = FontWeight.Bold)
-                Button(onClick = { model.disableWake() }, Modifier.testTag("wake-disable")) { Text("Désactiver les réveils") }
+                Text(stringResource(if (s.wake) R.string.wake_enabled else R.string.wake_registering), fontWeight = FontWeight.Bold)
+                Button(onClick = { model.disableWake() }, Modifier.testTag("wake-disable")) { Text(stringResource(R.string.wake_disable)) }
                 return@Page
             }
             if (found.isEmpty()) {
                 Text(
-                    "Aucun distributeur UnifiedPush n'est installé (par exemple ntfy, depuis F-Droid).",
+                    stringResource(R.string.wake_no_distributor),
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("wake-no-distributor"),
                 )
                 return@Page
             }
-            Text("Distributeur UnifiedPush", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.wake_distributor_title), fontWeight = FontWeight.Bold)
             found.forEach { d -> Choice(d, distributor == d, "distributor-$d") { distributor = d } }
-            Text("Relais de réveil", fontWeight = FontWeight.Bold)
-            IncognitoField(relay, "Adresse .onion:port", "wake-relay", initial = s.wakeRelay)
-            Text("Réveils factices", fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.wake_relay_title), fontWeight = FontWeight.Bold)
+            IncognitoField(relay, stringResource(R.string.common_onion_hint), "wake-relay", initial = s.wakeRelay)
+            Text(stringResource(R.string.wake_cover_title), fontWeight = FontWeight.Bold)
             listOf(
-                CoverWakes.OFF to "Aucun",
-                CoverWakes.LOW to "Environ 6 par jour",
-                CoverWakes.HIGH to "Environ 24 par jour",
-            ).forEach { (c, label) -> Choice(label, cover == c, "cover-${c.name}") { cover = c } }
+                CoverWakes.OFF to R.string.wake_cover_off,
+                CoverWakes.LOW to R.string.wake_cover_low,
+                CoverWakes.HIGH to R.string.wake_cover_high,
+            ).forEach { (c, label) -> Choice(stringResource(label), cover == c, "cover-${c.name}") { cover = c } }
             Button(
                 onClick = { distributor?.let { model.enableWake(relay.text(), cover, it) } },
                 modifier = Modifier.testTag("wake-enable"),
-            ) { Text("J'ai compris, activer les réveils") }
+            ) { Text(stringResource(R.string.wake_enable)) }
         }
     }
 }
@@ -1385,7 +1364,7 @@ private fun WakeScreen(model: AppModel) {
 @Composable
 private fun Choice(label: String, selected: Boolean, tag: String, onSelect: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().selectable(selected = selected, onClick = onSelect).testTag(tag),
+        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onSelect).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
@@ -1399,34 +1378,21 @@ private val EPHEMERAL_CHOICES = listOf(0L, 300L, 3_600L, 86_400L, 604_800L, 2_41
 private val INACTIVITY_CHOICES: List<UInt?> = listOf(null, 30u, 90u, 180u, 365u)
 private val ROTATION_CHOICES: List<UInt?> = listOf(1u, 7u, 30u, 90u, 365u, null)
 
-/** Avertissement « relais » (red team RT-17). */
-internal const val RELAY_WARNING =
-    "Un seul relais, ou une conversation dont les deux sens passent par le même relais : quand votre " +
-        "téléphone perd le réseau, toutes vos files se taisent en même temps, et ce relais peut " +
-        "regrouper vos conversations, voire relier les deux côtés d'une conversation. Ajoutez un second " +
-        "relais, chez un autre hébergeur (voir le guide d'installation d'un relais)."
+/** Durée lisible : la plus grande unité entière (ressource de l'unité, nombre d'unités). */
+private fun durationParts(secs: Long): Pair<Int, Long> = when {
+    secs % 604_800L == 0L -> R.string.duration_weeks to secs / 604_800L
+    secs % 86_400L == 0L -> R.string.duration_days to secs / 86_400L
+    secs % 3_600L == 0L -> R.string.duration_hours to secs / 3_600L
+    secs % 60L == 0L -> R.string.duration_minutes to secs / 60L
+    else -> R.string.duration_seconds to secs
+}
 
-/** Pauses leurres : explication et coût. */
-internal const val DECOY_EXPLANATION =
-    "Chaque file s'interrompt seule, à des moments aléatoires, de 1 h à 8 h, pour que vos vraies " +
-        "coupures (tunnel, batterie vide) se fondent parmi elles. Coût : un message peut arriver jusqu'à " +
-        "8 h plus tard. Désactivées par défaut."
-
-/** Renouvellement des files : explication et coût. */
-internal const val ROTATION_EXPLANATION =
-    "Chaque conversation reçoit une nouvelle file à un moment aléatoire qui lui est propre (le facteur " +
-        "la crée, même téléphone verrouillé) ; elle est annoncée au contact à l'ouverture suivante. " +
-        "Pendant la transition (en général quelques heures), l'ancienne file est encore relevée : en " +
-        "Discret, environ 19 Mio de plus par conversation et par jour de transition."
+/** Durée lisible, hors de Compose. */
+internal fun duration(texts: Texts, secs: Long): String = durationParts(secs).let { (id, n) -> texts.get(id, n) }
 
 /** Durée lisible. */
-internal fun duration(secs: Long): String = when {
-    secs % 604_800L == 0L -> "${secs / 604_800L} sem."
-    secs % 86_400L == 0L -> "${secs / 86_400L} j"
-    secs % 3_600L == 0L -> "${secs / 3_600L} h"
-    secs % 60L == 0L -> "${secs / 60L} min"
-    else -> "$secs s"
-}
+@Composable
+internal fun duration(secs: Long): String = durationParts(secs).let { (id, n) -> stringResource(id, n) }
 
 private val TIME = DateTimeFormatter.ofPattern("dd/MM HH:mm")
 

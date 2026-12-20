@@ -135,7 +135,8 @@ invalide, preuve de travail absente ou insuffisante et opération non permise (p
   détruite après la plus courte de deux durées : la limite du relais (`queue_inactivity_days`, défaut
   90 jours) et la **classe d'inactivité** demandée dans `NEW` (0 = limite du relais, 1 = 7 jours,
   2 = 30 jours ; toute autre valeur est mal formée). C'est l'**expiration de l'identité** : un utilisateur
-  qui n'ouvre plus l'application voit ses files disparaître. Trois classes seulement, pour qu'une durée
+  dont le téléphone ne relève plus (éteint, perdu, sans réseau, application supprimée — le facteur relève
+  même application verrouillée, et redémarre avec le téléphone) voit ses files disparaître. Trois classes seulement, pour qu'une durée
   choisie ne devienne pas un marqueur reliant les files d'un même utilisateur.
 - **Horodatages** : le relais ne conserve que l'heure arrondie (heures depuis l'époque Unix).
 - **Quotas** : nombre de files, de blobs par file et de blobs au total bornés par configuration.

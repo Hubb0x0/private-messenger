@@ -1,4 +1,331 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Textes par défaut : anglais. Mêmes clés et mêmes paramètres que values-fr/strings.xml. -->
 <resources>
-    <string name="app_name">Messagerie privée</string>
+
+    <!-- Général -->
+    <string name="app_name">Private Messenger</string>
+    <string name="common_back">‹ Back</string>
+    <string name="common_continue">Continue</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_send">Send</string>
+    <string name="common_save">Save</string>
+    <string name="common_rename">Rename</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_remove">Remove</string>
+    <string name="common_onion_hint">.onion:port address</string>
+
+    <!-- Durées -->
+    <string name="duration_weeks">%1$d wk</string>
+    <string name="duration_days">%1$d d</string>
+    <string name="duration_hours">%1$d h</string>
+    <string name="duration_minutes">%1$d min</string>
+    <string name="duration_seconds">%1$d s</string>
+
+    <!-- Création du compte -->
+    <string name="onboarding_title">Private Messenger</string>
+    <string name="onboarding_intro">No phone number, no email: your identity is created on this device. Choose a passphrase; it cannot be recovered if you forget it.</string>
+    <string name="onboarding_passphrase_hint">Passphrase (at least 12 characters)</string>
+    <string name="onboarding_confirm_hint">Confirm the passphrase</string>
+    <string name="onboarding_relay_hint">Relay (.onion:port address)</string>
+    <string name="onboarding_create">Create my identity</string>
+
+    <!-- Déverrouillage -->
+    <string name="unlock_title">App locked</string>
+    <string name="unlock_passphrase_hint">Passphrase</string>
+    <string name="unlock_button">Unlock</string>
+
+    <!-- Contacts -->
+    <string name="contacts_title">Contacts</string>
+    <string name="contacts_collect">Collect</string>
+    <string name="contacts_groups">Groups</string>
+    <string name="contacts_settings">Settings</string>
+    <string name="contacts_lock">Lock</string>
+    <string name="contacts_patch_warning">The system security patch is more than %1$d days old. Update the device (GrapheneOS recommended).</string>
+    <string name="contacts_courier_starting">Courier: starting…</string>
+    <string name="contacts_courier_active">Courier: active (drop-offs and collections over Tor)</string>
+    <string name="contacts_courier_unreachable">Courier: unreachable</string>
+    <string name="contacts_invite">Invite</string>
+    <string name="contacts_accept_invitation">Accept an invitation</string>
+    <string name="contacts_pending">Invitations awaiting a reply: %1$d</string>
+    <string name="contacts_state_pending">pending</string>
+    <string name="contacts_state_key_changed">⚠ key changed</string>
+    <string name="contacts_state_verified">verified</string>
+    <string name="contacts_state_unverified">not verified</string>
+    <string name="contacts_state_ephemeral">disappearing %1$s</string>
+
+    <!-- Invitation publiée -->
+    <string name="invite_title">Invitation</string>
+    <string name="invite_explanation">Have this QR code scanned in person, or pass on the link over a channel you trust. It can be used only once and expires in 7 days.</string>
+    <string name="invite_own_fingerprint">Your fingerprint (your contact must see the same one before accepting):</string>
+    <string name="invite_copy_link">Copy the link</string>
+
+    <!-- Invitation reçue -->
+    <string name="accept_title">Accept an invitation</string>
+    <string name="accept_name_hint">Contact name (on this device only)</string>
+    <string name="accept_link_hint">Invitation link</string>
+    <string name="accept_scan">Scan the QR code</string>
+    <string name="confirm_title">Confirm the contact</string>
+    <string name="confirm_explanation">Before accepting, compare this fingerprint with the one shown on the phone of %1$s. If they differ, do not accept.</string>
+    <string name="confirm_fingerprint_label">Fingerprint of the contact\'s key:</string>
+    <string name="confirm_relay">Contact\'s relay: %1$s</string>
+    <string name="confirm_accept">Accept</string>
+
+    <!-- Conversation -->
+    <string name="conversation_title_default">Conversation</string>
+    <string name="conversation_safety">Safety</string>
+    <string name="conversation_ephemeral_off">Disappearing messages: no</string>
+    <string name="conversation_ephemeral_choice">Disappearing: %1$s</string>
+    <string name="conversation_view_once_yes">View once: yes</string>
+    <string name="conversation_view_once_no">View once: no</string>
+    <string name="conversation_attach">Attach a file</string>
+    <string name="conversation_allow_group">Allow to add me to a group</string>
+    <string name="conversation_postpone_expiry">Postpone expiry</string>
+    <string name="conversation_delete_contact">Delete the contact</string>
+    <string name="conversation_key_changed">This contact\'s key has changed. Sending is blocked: compare the safety number.</string>
+    <string name="conversation_waiting">Waiting for the contact\'s reply.</string>
+    <string name="conversation_attachment_filename">attachment</string>
+    <string name="conversation_editing">Editing a message</string>
+    <string name="conversation_view_once_notice">View once: the next photo or the next voice message can be opened only once. This does not prevent your contact from photographing their screen.</string>
+    <string name="conversation_voice_warning">Your voice and the sounds around you can make it possible to recognise a person or a place.</string>
+    <string name="conversation_recording">● Recording…</string>
+    <string name="conversation_discard">Discard</string>
+    <string name="conversation_message_hint">Message</string>
+    <string name="conversation_name_hint">Name</string>
+    <string name="conversation_share_title">Allow this contact to add you to a group?</string>
+    <string name="conversation_share_text">They will be able to add you to a group they administer. The members of the group will see the name below and will know that you are part of it.</string>
+    <string name="conversation_share_alias_hint">Your name in the group</string>
+    <string name="conversation_share_confirm">Allow</string>
+    <string name="conversation_delete_title">Delete the contact?</string>
+    <string name="conversation_delete_text">The conversation, the keys and the queues of this contact will be destroyed.</string>
+    <string name="conversation_ephemeral_disabled">Disappearing messages turned off</string>
+    <string name="conversation_ephemeral_set">Disappearing messages: %1$s</string>
+    <string name="conversation_time_expires">%1$s · disappears at %2$s</string>
+    <string name="conversation_edit">Edit</string>
+    <string name="conversation_delete_for_everyone">Delete for everyone</string>
+    <string name="conversation_photo">Photo</string>
+    <string name="conversation_voice_message">Voice message</string>
+    <string name="conversation_photo_open">🖼 Photo (%1$d KiB) — tap to show</string>
+    <string name="conversation_voice_unreadable">🎤 Unreadable voice message</string>
+    <string name="conversation_voice_stop">⏹ Stop</string>
+    <string name="conversation_voice_play">🎤 Voice message (≈ %1$d s) — tap to listen</string>
+    <string name="conversation_file">📎 %1$s (%2$d KiB)</string>
+    <string name="conversation_once_sent">%1$s (view once) — sent without a copy</string>
+    <string name="conversation_once_close">Close (permanent)</string>
+    <string name="conversation_once_playing">%1$s (view once) — playing</string>
+    <string name="conversation_once_opened">%1$s (view once) — already opened</string>
+    <string name="conversation_once_open">%1$s (view once) — tap to open (once only)</string>
+
+    <!-- Groupes -->
+    <string name="groups_less_discreet">Groups are less discreet than one-to-one conversations: a group message leaves right away, without waiting for the courier\'s rhythm. The relay sees neither the content nor the list of members, but it sees at what times a member writes.</string>
+    <string name="groups_title">Groups</string>
+    <string name="groups_create">Create a group</string>
+    <string name="groups_empty">No group. To be added to a contact\'s group, allow them from your conversation with them (⋮ menu).</string>
+    <string name="groups_name_hint">Group name (visible only to you)</string>
+    <string name="groups_alias_hint">Your name in the group (visible to members)</string>
+    <string name="groups_create_confirm">Create</string>
+    <string name="groups_title_default">Group</string>
+    <string name="groups_unnamed">Unnamed group</string>
+    <string name="groups_rename_local">Rename (on this device)</string>
+    <string name="groups_leave">Leave the group</string>
+    <string name="groups_members_header">Members (names chosen by them, not verified)</string>
+    <string name="groups_member_admin">%1$s · administrator</string>
+    <string name="groups_member_me">%1$s · you</string>
+    <string name="groups_contact_default">Contact</string>
+    <string name="groups_add_member">Add %1$s</string>
+    <string name="groups_add_hint">To add someone, they must first allow you to do so from their conversation with you (⋮ menu, “Allow to add me to a group”).</string>
+    <string name="groups_admin_only">Only the administrator adds or removes members.</string>
+    <string name="groups_you">You</string>
+    <string name="groups_member_default">Member</string>
+    <string name="groups_message_header">%1$s · %2$s</string>
+    <string name="groups_message_hint">Message to the group</string>
+    <string name="groups_rename_title">Rename the group</string>
+    <string name="groups_rename_hint">Name (visible only to you)</string>
+    <string name="groups_leave_title">Leave the group?</string>
+    <string name="groups_leave_text">The messages and the keys of this group will be erased from this device. The other members are not told: ask the administrator to remove you.</string>
+    <string name="groups_leave_confirm">Leave</string>
+
+    <!-- Numéro de sécurité -->
+    <string name="safety_title">Safety number</string>
+    <string name="safety_explanation">Compare these digits with the ones shown on the device of %1$s, in person or over another channel, or scan their QR code.</string>
+    <string name="safety_contact_default">the contact</string>
+    <string name="safety_key_changed">⚠ The key has changed since the last verification.</string>
+    <string name="safety_verified">Verified.</string>
+    <string name="safety_unverified">Not verified.</string>
+    <string name="safety_qr_read">Verification QR code read. Compare it with the key of %1$s?</string>
+    <string name="safety_this_contact">this contact</string>
+    <string name="safety_compare">Compare</string>
+    <string name="safety_scan">Scan the contact\'s QR code</string>
+    <string name="safety_accept_key">I have checked: accept the new key</string>
+
+    <!-- Réglages -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_invitation_relay">Relay for new invitations</string>
+    <string name="settings_save_relay">Save the relay</string>
+    <string name="settings_relays_title">Your relays</string>
+    <string name="settings_relays_text">The two directions of each conversation, and the new queues, are placed on different relays when you have several.</string>
+    <string name="settings_relay_add_hint">Another relay (.onion:port)</string>
+    <string name="settings_relay_add">Add the relay</string>
+    <string name="settings_relay_warning">Only one relay, or a conversation whose two directions go through the same relay: when your phone loses the network, all your queues go silent at the same time, and this relay can group your conversations together, or even link the two sides of a conversation. Add a second relay, with another hosting provider (see the relay installation guide).</string>
+    <string name="settings_lock_title">Lock after going to the background</string>
+    <string name="settings_lock_immediate">Immediately</string>
+    <string name="settings_lock_idle">The app also locks after 5 minutes without interaction.</string>
+    <string name="settings_ephemeral_title">Disappearing messages for new conversations</string>
+    <string name="settings_ephemeral_off">Off</string>
+    <string name="settings_ephemeral_text">Applied to each new contact. If your contact also has a setting, the shortest duration wins. Existing conversations do not change.</string>
+    <string name="settings_inactivity_title">Expiry of inactive contacts</string>
+    <string name="settings_days">%1$d days</string>
+    <string name="settings_inactivity_off">Off</string>
+    <string name="settings_queue_expiry_title">If your phone stops collecting your messages</string>
+    <string name="settings_queue_expiry_relay">Relay limit</string>
+    <string name="settings_noise_title">Cover traffic</string>
+    <string name="settings_noise_text">The app sends fake messages at random times, impossible to tell apart from real ones: your real activity is hidden, at the cost of a little more battery.</string>
+    <string name="settings_rhythm_title">Courier rhythm</string>
+    <string name="settings_rhythm_state">%1$s. The courier drops off and collects your messages over Tor, even when locked, without ever being able to read them.</string>
+    <string name="settings_rhythm_open">Rhythm: explanation, cost and setting</string>
+    <string name="settings_queues_title">Receiving queues</string>
+    <string name="settings_renew_explanation">After the phone has been seized or lost: new queues are created and announced, encrypted, to each contact, who also replaces the queue where you write to them. The old ones are abandoned (destroyed after 3 days): whatever a third party may have copied from the courier is no longer of any use. Your group boxes are replaced in the same way.</string>
+    <string name="settings_renew_button">Renew all my queues</string>
+    <string name="settings_rotation_title">Automatic queue renewal (average period)</string>
+    <string name="settings_rotation_off">Off</string>
+    <string name="settings_rotation_daily">Every day (default)</string>
+    <string name="settings_rotation_explanation">Each conversation gets a new queue at a random time of its own (the courier creates it, even when the phone is locked); it is announced to the contact the next time the app is opened. During the transition (usually a few hours), the old queue is still collected: in Discreet, about 19 MiB more per conversation and per day of transition.</string>
+    <string name="settings_decoy_title">Fake outages (decoy pauses)</string>
+    <string name="settings_decoy_off">Off (default)</string>
+    <string name="settings_decoy_explanation">Each queue pauses by itself, at random times, for 1 h to 8 h, so that your real outages (tunnel, empty battery) blend in among them. Cost: a message can arrive up to 8 h later. Off by default.</string>
+    <string name="settings_wake_title">UnifiedPush wake-ups</string>
+    <string name="settings_wake_on">On (wake-up relay: %1$s).</string>
+    <string name="settings_wake_pending">Registration with the distributor in progress.</string>
+    <string name="settings_wake_off">Off (default).</string>
+    <string name="settings_wake_open">Wake-ups: explanation and setting</string>
+    <string name="settings_not_yet">Backup export is not yet available in the app.</string>
+
+    <!-- Rythme du facteur -->
+    <string name="rhythm_welcome_title">Welcome: the courier</string>
+    <string name="rhythm_discreet">Discreet (default)</string>
+    <string name="rhythm_balanced">Balanced</string>
+    <string name="rhythm_fast">Fast</string>
+    <string name="rhythm_explanation">The courier is a separate part of the app that drops off and collects your messages over Tor, even when the phone is locked. It cannot read anything: it has neither your passphrase nor your keys. So that the time of your messages does not give away when you write, it drops off at random times and sends a dummy message, impossible to tell apart from a real one, when you have nothing to send.\n\nThe price: data and battery, for each conversation, even without any message. The battery figures are estimates (not yet measured on a phone).</string>
+    <string name="rhythm_cost_discreet">One drop-off every 5 minutes on average per conversation (sending delay: 5 minutes on average), collection every 2 min 30. Data: about 23 MiB per day and per conversation. Battery: estimated low to medium.</string>
+    <string name="rhythm_cost_balanced">One drop-off every minute on average per conversation (sending delay: 1 minute on average), collection every 30 seconds. Data: about 117 MiB per day and per conversation. Battery: estimated medium to high.</string>
+    <string name="rhythm_cost_fast">Warning, less discreet: messages are sent immediately, without dummy messages. The relay sees at what times you write; if it also hosts your contact\'s queues, it can link your two queues, and so know that you are talking to each other (checked by simulation). In addition, someone who watches your connection (mobile operator, Wi-Fi, internet provider) sees the time of each sending, without knowing to whom or what it contains. Collection every 30 seconds. Data: about 94 MiB per day and per conversation. Battery: estimated medium. “Possible new message” notification when the app is locked.</string>
+    <string name="rhythm_notes">Groups are less discreet than one-to-one conversations: their messages leave immediately, whatever the rhythm.\n\nIn Discreet and Balanced, the battery optimisation exemption is mandatory: without it, Android puts the courier to sleep when the screen is off and your messages no longer leave. No message notification is shown while the app is locked (the courier cannot tell a real message from a dummy one).\n\nTip: for a conversation, relays run by different operators in each direction prevent a single operator from seeing both sides.</string>
+    <string name="rhythm_battery_required">Battery optimisation exemption required: without it, the courier stops when the screen is off.</string>
+    <string name="rhythm_battery_grant">Grant the exemption</string>
+
+    <!-- Mesures (APK de debug) -->
+    <string name="measures_title">Measurements (debug)</string>
+    <string name="measures_courier_title">Courier (since it last started)</string>
+    <string name="measures_courier_unreachable">Courier unreachable.</string>
+    <string name="measures_refresh">Refresh</string>
+    <string name="measures_pow_title">Proof of work (%1$d runs per difficulty)</string>
+    <string name="measures_running">Measuring…</string>
+    <string name="measures_pow_button">Measure 20, 21 and 22 bits</string>
+    <string name="measures_pow_result">%1$d bits: mean %2$d ms, maximum %3$d ms</string>
+    <string name="measures_note">Measurements kept in memory only: nothing is written or sent. See docs/DEVICE_TESTING.md.</string>
+    <string name="measures_slots_ratio">%1$d (%2$d%%)</string>
+    <string name="measures_summary">Duration: %1$d min\nSlots run: %2$s\nSlots expected: %3$d (%4$d per hour)\nLongest gap between two slots: %5$d s</string>
+
+    <!-- Clavier tiers et services d'accessibilité -->
+    <string name="threats_keyboard">Your keyboard comes from an installed app: %1$s. A keyboard sees everything you type, passphrase included, and could record it or send it. Prefer the keyboard supplied with the system (phone settings, “On-screen keyboard”).</string>
+    <string name="threats_system_suffix">%1$s [supplied with the system]</string>
+    <string name="threats_accessibility">Accessibility service active: %1$s. Such a service can read the screen and what you type in all apps, this one included. If you did not turn it on yourself (a screen reader, for example), turn it off in the phone settings, “Accessibility”.</string>
+    <string name="threats_ack">I understand, do not show again</string>
+
+    <!-- Réveils UnifiedPush -->
+    <string name="wake_title">Wake-ups</string>
+    <string name="wake_explanation">Without wake-ups, the courier collects your messages at its own rhythm, over Tor (every 2 min 30 on average in Discreet, every 30 seconds in Balanced and Fast).\n\nWith wake-ups, a contact who writes to you asks, over Tor and without identifying themselves, a wake-up relay (which you choose, separate from your message relay) to wake your phone up. The relay goes through your UnifiedPush distributor; the courier then collects at once, over Tor, even when the app is locked (nothing is decrypted before unlocking).\n\nWhat this reveals: the UnifiedPush distributor (and its server) and the operator of the wake-up relay know that this phone uses the app and at what times it is woken up (give or take a random delay, with wake-ups close together grouped). If they work together with the operator of your message relay, they can match the time of a dropped-off message with the time of a wake-up.\n\nWhat this does not reveal: neither the content, nor the sender, nor the conversation, nor the number of messages. The wake-up contains nothing: it only triggers a normal collection.\n\nDummy wake-ups (optional) blur the times of wake-ups, at the cost of a little battery. Group messages do not wake the phone up: they arrive at the courier\'s next collection. A former contact can still wake you up (within the relay\'s limit, 12 times per hour by default) until you turn wake-ups off and then on again (new address).</string>
+    <string name="wake_enabled">Wake-ups on.</string>
+    <string name="wake_registering">Registration in progress…</string>
+    <string name="wake_disable">Turn off wake-ups</string>
+    <string name="wake_no_distributor">No UnifiedPush distributor is installed (for example ntfy, from F-Droid).</string>
+    <string name="wake_distributor_title">UnifiedPush distributor</string>
+    <string name="wake_relay_title">Wake-up relay</string>
+    <string name="wake_cover_title">Dummy wake-ups</string>
+    <string name="wake_cover_off">None</string>
+    <string name="wake_cover_low">About 6 per day</string>
+    <string name="wake_cover_high">About 24 per day</string>
+    <string name="wake_enable">I understand, turn on wake-ups</string>
+
+    <!-- QR codes -->
+    <string name="qr_description">QR code</string>
+    <string name="qr_camera_permission">Allow the camera to scan a QR code.</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_messages">Messages</string>
+    <string name="notif_channel_courier">Courier (drop-offs and collections)</string>
+    <string name="notif_new_message">New message</string>
+    <string name="notif_possible_message">Possible new message</string>
+    <string name="notif_courier_title">Courier active</string>
+    <string name="notif_courier_text">Encrypted drop-offs and collections over Tor</string>
+
+    <!-- Erreurs -->
+    <string name="error_passphrase_too_short">The passphrase must be at least %1$d characters long.</string>
+    <string name="error_passphrases_differ">The two passphrases differ.</string>
+    <string name="error_relay_missing">Enter the address of a relay (onion service).</string>
+    <string name="error_name_and_invitation">Enter a name and the invitation.</string>
+    <string name="error_invalid_invitation">This is not a valid invitation.</string>
+    <string name="error_qr_mismatch">The QR code does not match: do not trust this conversation.</string>
+    <string name="error_image_format">Only JPEG and PNG photos can be sent.</string>
+    <string name="error_view_once_kind">View once only applies to photos and voice messages.</string>
+    <string name="error_attachment_size">Attachment empty or too large (1 MiB at most).</string>
+    <string name="error_photo_size">Photo empty or too large.</string>
+    <string name="error_photo_unreadable">Unreadable photo.</string>
+    <string name="error_microphone_refused">Without the microphone, no voice message.</string>
+    <string name="error_microphone_unavailable">Microphone unavailable.</string>
+    <string name="error_recording_short">Recording too short or not possible.</string>
+    <string name="error_recording_long">Recording too long.</string>
+    <string name="error_voice_unreadable">Unreadable voice message.</string>
+    <string name="error_image_unreadable">Unreadable image.</string>
+    <string name="error_group_name">Name empty or too long (%1$d characters at most).</string>
+    <string name="error_relay_first">First choose a relay in the settings.</string>
+    <string name="error_once_unreadable">Unreadable view-once content: it has been erased.</string>
+    <string name="error_too_many_relays">At most %1$d relays.</string>
+    <string name="error_wake_relay_missing">Enter the address of the wake-up relay.</string>
+    <string name="error_wake_relay_same">The wake-up relay must be different from the message relay.</string>
+    <string name="error_distributor_missing">UnifiedPush distributor not found.</string>
+    <string name="error_wake_relay_refused">The wake-up relay refused the registration.</string>
+    <string name="error_distributor_refused">The UnifiedPush distributor refused the registration.</string>
+    <string name="error_wrong_passphrase">Wrong passphrase.</string>
+    <string name="error_vault">Vault missing or unreadable.</string>
+    <string name="error_not_found">Item not found.</string>
+    <string name="error_invalid_input">Invalid input.</string>
+    <string name="error_expired">Invitation expired or already used.</string>
+    <string name="error_identity_mismatch">The identity does not match the invitation: connection refused.</string>
+    <string name="error_identity_changed">This contact\'s key has changed: check it before sending.</string>
+    <string name="error_not_ready">The contact has not yet replied to the invitation.</string>
+    <string name="error_network">Tor network unavailable; try again later.</string>
+    <string name="error_relay">The relay refused the request.</string>
+    <string name="error_not_admin">Reserved for the administrator.</string>
+    <string name="error_group_full">Group full.</string>
+    <string name="error_corrupted">Local data corrupted.</string>
+    <string name="error_device_secret">Device key unavailable.</string>
+    <string name="error_internal">Internal error.</string>
+
+    <!-- Informations -->
+    <string name="notice_expiry_postponed">Expiry postponed.</string>
+    <string name="notice_contact_verified">Contact verified.</string>
+    <string name="notice_key_accepted">New key accepted.</string>
+    <string name="notice_group_key_shared">This contact can now add you to a group.</string>
+    <string name="notice_queues_renewed">%1$d queue(s) replaced, conversations and groups. The old ones will be abandoned in 3 days.</string>
+    <string name="notice_wake_requested">Registration requested from the UnifiedPush distributor.</string>
+    <string name="notice_wake_enabled">Wake-ups on.</string>
+    <string name="notice_wake_disabled_by_distributor">Wake-ups turned off by the UnifiedPush distributor.</string>
+    <string name="notice_wake_lost">Wake-ups lost (wake-up relay): turn them back on in the settings.</string>
+    <string name="notice_identity_changed">A contact\'s key has changed: sending is blocked until you have checked it.</string>
+    <string name="notice_inactivity_warning">An inactive contact will soon be deleted (see the conversation).</string>
+    <string name="notice_contact_expired">An inactive contact has been deleted.</string>
+    <string name="notice_queue_lost">A relay has lost a receiving queue: this contact can no longer write to you. Exchange a new invitation.</string>
+    <string name="notice_group_key_received">A contact agrees to be added to your groups.</string>
+    <string name="notice_group_joined">You have been added to a group.</string>
+    <string name="notice_group_removed">You are no longer part of a group.</string>
+    <string name="notice_queue_restored">A relay has lost a receiving queue: it has been replaced automatically. The messages sent during the outage are lost.</string>
+
+    <!-- Ajouts de la relecture (partie 5) : aide et accessibilité -->
+    <string name="onboarding_relay_help">A relay is a server that keeps your encrypted messages until your phone comes to collect them. It cannot read them and does not know who you are. Enter the address given to you by the person who hosts it, or set up your own.</string>
+    <string name="settings_queue_expiry_text">After this time without any collection (phone switched off, lost, without network, app removed), your queues are deleted from the relays: your contacts can no longer write to you and new invitations may have to be exchanged. “Relay limit”: the time is the one set by each relay.</string>
+    <string name="settings_decoy_1">Few: a little under one a day per queue</string>
+    <string name="settings_decoy_3">Many: about two a day per queue</string>
+    <string name="conversation_menu">Conversation menu</string>
+    <string name="groups_menu">Group menu</string>
+    <string name="conversation_record">Record a voice message</string>
 </resources>

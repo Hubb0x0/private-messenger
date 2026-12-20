@@ -158,6 +158,8 @@ class AppModel(
     private val factory: BackendFactory,
     private val io: CoroutineDispatcher,
     private val clock: () -> Long,
+    /** Textes affichés (ressources Android, langue de l'application). */
+    val texts: Texts,
     private val timing: Timing = Timing(),
     private val notifier: Notifier? = null,
     private val distributors: PushDistributors? = null,
@@ -181,6 +183,10 @@ class AppModel(
     private var loops: List<Job> = emptyList()
     private var lastInteraction = 0L
     private var backgroundSince: Long? = null
+
+    private fun t(id: Int, vararg args: Any): String = texts.get(id, *args)
+
+    private fun describe(e: Throwable): String = describe(texts, e)
 
     var screen by mutableStateOf<Screen>(if (factory.exists()) Screen.Unlock else Screen.Onboarding)
         private set
@@ -280,9 +286,9 @@ class AppModel(
         confirm.fill(0)
         val problem = when {
             passphrase.size < MIN_PASSPHRASE_LEN ->
-                "La phrase de passe doit compter au moins $MIN_PASSPHRASE_LEN caractères."
-            !same -> "Les deux phrases de passe diffèrent."
-            relay.isBlank() -> "Indiquez l'adresse d'un relais (service onion)."
+                t(R.string.error_passphrase_too_short, MIN_PASSPHRASE_LEN)
+            !same -> t(R.string.error_passphrases_differ)
+            relay.isBlank() -> t(R.string.error_relay_missing)
             else -> null
         }
         if (problem != null) {
@@ -488,11 +494,11 @@ class AppModel(
     fun reviewInvitation(link: String, name: String) {
         val bytes = link.trim().toByteArray(Charsets.ISO_8859_1)
         if (name.isBlank() || bytes.isEmpty()) {
-            error = "Indiquez un nom et l'invitation."
+            error = t(R.string.error_name_and_invitation)
             return
         }
         if (QrPolicy.kind(bytes) != QrPolicy.Kind.INVITATION) {
-            error = INVALID_INVITATION
+            error = t(R.string.error_invalid_invitation)
             return
         }
         act({ it.scanQr(bytes) }) { scanned ->
@@ -505,7 +511,7 @@ class AppModel(
                     scanned.expiresAt.toLong(),
                 )
             } else {
-                error = INVALID_INVITATION
+                error = t(R.string.error_invalid_invitation)
             }
         }
     }
@@ -542,7 +548,7 @@ class AppModel(
 
     /** Repousse l'expiration d'un contact inactif. */
     fun postponeExpiry(contact: String) = act({ it.postponeExpiry(contact) }) {
-        notice = "Expiration repoussée."
+        notice = t(R.string.notice_expiry_postponed)
     }
 
     /** Compare le QR scanné chez le contact (après confirmation). */
@@ -551,15 +557,15 @@ class AppModel(
             pendingVerification = null
             safety = number
             if (ok) {
-                notice = "Contact vérifié."
+                notice = t(R.string.notice_contact_verified)
             } else {
-                error = "Le QR ne correspond pas : ne faites pas confiance à cette conversation."
+                error = t(R.string.error_qr_mismatch)
             }
         }
 
     /** Accepte la nouvelle clé d'un contact après vérification. */
     fun acceptIdentityChange(contact: String) = act({ it.acceptIdentityChange(contact) }) {
-        notice = "Nouvelle clé acceptée."
+        notice = t(R.string.notice_key_accepted)
     }
 
     // --- Messages ---
@@ -587,15 +593,15 @@ class AppModel(
     fun sendAttachment(contact: String, mime: String, name: String?, data: ByteArray) {
         if (mime == "image/jpeg" || mime == "image/png") return sendImage(contact, data)
         if (mime.startsWith("image/")) {
-            error = "Seules les photos JPEG et PNG peuvent être envoyées."
+            error = t(R.string.error_image_format)
             return
         }
         if (viewOnce) {
-            error = "La vue unique ne concerne que les photos et les messages vocaux."
+            error = t(R.string.error_view_once_kind)
             return
         }
         if (data.isEmpty() || data.size > MAX_ATTACHMENT_BYTES) {
-            error = "Pièce jointe vide ou trop grande (1 Mio au plus)."
+            error = t(R.string.error_attachment_size)
             return
         }
         // Un fichier audio choisi reste un fichier ordinaire : il n'est jamais décodé par l'application.
@@ -612,7 +618,7 @@ class AppModel(
         val b = backend ?: return
         val sandbox = media
         if (sandbox == null || data.isEmpty() || data.size > MAX_IMAGE_SOURCE_BYTES) {
-            error = "Photo vide ou trop grande."
+            error = t(R.string.error_photo_size)
             return
         }
         val once = viewOnce
@@ -629,7 +635,7 @@ class AppModel(
             }
             if (backend !== b) return@launch
             if (encoded == null) {
-                error = "Photo illisible."
+                error = t(R.string.error_photo_unreadable)
             } else {
                 act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded, once) }) {
                     viewOnce = false
@@ -656,7 +662,7 @@ class AppModel(
 
     /** L'utilisateur a refusé le microphone : rien n'est enregistré. */
     fun microphoneRefused() {
-        error = "Sans le microphone, pas de message vocal."
+        error = t(R.string.error_microphone_refused)
     }
 
     /** Commence un enregistrement (l'écran a déjà obtenu la permission du microphone). */
@@ -666,7 +672,7 @@ class AppModel(
         stopVoice()
         touch()
         error = null
-        if (v.recorder.start()) recording = true else error = "Microphone indisponible."
+        if (v.recorder.start()) recording = true else error = t(R.string.error_microphone_unavailable)
     }
 
     /**
@@ -696,8 +702,8 @@ class AppModel(
             }
             if (backend !== b) return@launch
             when {
-                data == null -> error = "Enregistrement trop court ou impossible."
-                data.size > MAX_ATTACHMENT_BYTES -> error = "Enregistrement trop long."
+                data == null -> error = t(R.string.error_recording_short)
+                data.size > MAX_ATTACHMENT_BYTES -> error = t(R.string.error_recording_long)
                 else -> act({ it.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data, once) }) {
                     viewOnce = false
                 }
@@ -729,7 +735,7 @@ class AppModel(
             val pcm = withContext(mediaIo) { v.codec.decode(data) }
             if (backend !== b || recording || playing != null || history.none { it.id == messageId }) return@launch
             if (pcm == null) {
-                error = "Message vocal illisible."
+                error = t(R.string.error_voice_unreadable)
             } else {
                 playing = messageId
                 v.player.play(pcm, v.codec.sampleRate) { if (playing == messageId) playing = null }
@@ -750,7 +756,7 @@ class AppModel(
         scope.launch {
             val bitmap = withContext(mediaIo) { sandbox.decodeImage(data) }
             if (backend !== b || history.none { it.id == messageId }) return@launch
-            if (bitmap == null) error = "Image illisible." else openedImages = openedImages + (messageId to bitmap)
+            if (bitmap == null) error = t(R.string.error_image_unreadable) else openedImages = openedImages + (messageId to bitmap)
         }
     }
 
@@ -764,11 +770,11 @@ class AppModel(
 
     private fun checkGroupNames(name: String, alias: String): Boolean {
         if (name.isBlank() || name.length > MAX_GROUP_NAME || alias.isBlank() || alias.length > MAX_GROUP_NAME) {
-            error = "Nom vide ou trop long ($MAX_GROUP_NAME caractères au plus)."
+            error = t(R.string.error_group_name, MAX_GROUP_NAME)
             return false
         }
         if (settings.relay.isBlank()) {
-            error = "Choisissez d'abord un relais dans les réglages."
+            error = t(R.string.error_relay_first)
             return false
         }
         return true
@@ -810,7 +816,7 @@ class AppModel(
             it.setPreference(PREF_GROUP_ALIAS, alias.trim())
         }) {
             settings = settings.copy(groupAlias = alias.trim())
-            notice = "Ce contact peut maintenant vous ajouter à un groupe."
+            notice = t(R.string.notice_group_key_shared)
         }
     }
 
@@ -892,7 +898,7 @@ class AppModel(
                     playing = messageId
                     v.player.play(shown, v.codec.sampleRate) { if (playing == messageId) playing = null }
                 }
-                else -> error = "Contenu à vue unique illisible : il a été effacé."
+                else -> error = t(R.string.error_once_unreadable)
             }
         }
     }
@@ -925,7 +931,7 @@ class AppModel(
         val r = relay.trim()
         if (r.isBlank() || r in settings.relays) return
         if (settings.relays.size >= MAX_RELAYS) {
-            error = "Au plus $MAX_RELAYS relais."
+            error = t(R.string.error_too_many_relays, MAX_RELAYS)
             return
         }
         setRelays(settings.relays + r)
@@ -974,7 +980,7 @@ class AppModel(
         val n = it.renewAllQueues()
         it.syncCourier(settings.mode)
         n
-    }) { n -> notice = "$n file(s) remplacée(s), conversations et groupes. Les anciennes seront abandonnées dans 3 jours." }
+    }) { n -> notice = t(R.string.notice_queues_renewed, n.toLong()) }
 
     /** Mesures du facteur (écran de debug), `null` si indisponibles. */
     var facteurStats by mutableStateOf<app.privatemessenger.facteur.FacteurStats?>(null)
@@ -1055,9 +1061,9 @@ class AppModel(
         val d = distributors ?: return
         val relay = wakeRelay.trim()
         val problem = when {
-            relay.isBlank() -> "Indiquez l'adresse du relais de réveil."
-            relay == settings.relay -> "Le relais de réveil doit être différent du relais de messages."
-            distributor !in d.available() -> "Distributeur UnifiedPush introuvable."
+            relay.isBlank() -> t(R.string.error_wake_relay_missing)
+            relay == settings.relay -> t(R.string.error_wake_relay_same)
+            distributor !in d.available() -> t(R.string.error_distributor_missing)
             else -> null
         }
         if (problem != null) {
@@ -1080,7 +1086,7 @@ class AppModel(
             )
             d.register(distributor, token)
             courier?.setWakeToken(token)
-            notice = "Inscription demandée au distributeur UnifiedPush."
+            notice = t(R.string.notice_wake_requested)
         }
     }
 
@@ -1133,7 +1139,7 @@ class AppModel(
                         wakePending = false,
                         wakeEndpoint = if (ok) signal.endpoint else settings.wakeEndpoint,
                     )
-                    if (ok) notice = "Réveils activés." else error = "Le relais de réveil a refusé l'inscription."
+                    if (ok) notice = t(R.string.notice_wake_enabled) else error = t(R.string.error_wake_relay_refused)
                 }
             }
             is PushSignal.Wake -> if (mine(signal.token)) {
@@ -1141,11 +1147,11 @@ class AppModel(
             }
             is PushSignal.Failed -> if (mine(signal.token)) {
                 forgetWake(b)
-                error = "Le distributeur UnifiedPush a refusé l'inscription."
+                error = t(R.string.error_distributor_refused)
             }
             is PushSignal.Unregistered -> if (mine(signal.token)) {
                 forgetWake(b)
-                notice = "Réveils désactivés par le distributeur UnifiedPush."
+                notice = t(R.string.notice_wake_disabled_by_distributor)
             }
             PushSignal.Ignored -> Unit
         }
@@ -1221,26 +1227,26 @@ class AppModel(
             val s = settings
             if (s.wakeDistributor.isNotEmpty()) distributors?.unregister(s.wakeDistributor, s.wakeToken)
             forgetWake(b)
-            notice = "Réveils perdus (relais de réveil) : réactivez-les dans les réglages."
+            notice = t(R.string.notice_wake_lost)
         }
         for (event in events) {
             when (event) {
                 is MessengerEvent.IdentityChanged ->
-                    notice = "La clé d'un contact a changé : envoi bloqué jusqu'à votre vérification."
+                    notice = t(R.string.notice_identity_changed)
                 is MessengerEvent.InactivityWarning ->
-                    notice = "Un contact inactif sera bientôt supprimé (voir la conversation)."
-                is MessengerEvent.ContactExpired -> notice = "Un contact inactif a été supprimé."
+                    notice = t(R.string.notice_inactivity_warning)
+                is MessengerEvent.ContactExpired -> notice = t(R.string.notice_contact_expired)
                 is MessengerEvent.QueueLost ->
-                    notice = "Un relais a perdu une file de réception : ce contact ne peut plus vous écrire. Échangez une nouvelle invitation."
-                is MessengerEvent.GroupKeyReceived -> notice = "Un contact accepte d'être ajouté à vos groupes."
-                is MessengerEvent.GroupJoined -> notice = "Vous avez été ajouté à un groupe."
+                    notice = t(R.string.notice_queue_lost)
+                is MessengerEvent.GroupKeyReceived -> notice = t(R.string.notice_group_key_received)
+                is MessengerEvent.GroupJoined -> notice = t(R.string.notice_group_joined)
                 is MessengerEvent.GroupRemoved -> {
-                    notice = "Vous ne faites plus partie d'un groupe."
+                    notice = t(R.string.notice_group_removed)
                     runCatching { withContext(io) { b.setPreference(PREF_GROUP_NAME + event.group, null) } }
                         .onFailure { if (it is CancellationException) throw it }
                 }
                 is MessengerEvent.QueueRestored ->
-                    notice = "Un relais a perdu une file de réception : elle a été remplacée automatiquement. Les messages envoyés pendant la panne sont perdus."
+                    notice = t(R.string.notice_queue_restored)
                 else -> Unit
             }
         }
@@ -1342,7 +1348,8 @@ class AppModel(
         val loaded = try {
             withContext(io) {
                 val ids = b.groups()
-                val list = ids.map { GroupSummary(it, b.preference(PREF_GROUP_NAME + it) ?: "Groupe sans nom") }
+                val unnamed = t(R.string.groups_unnamed)
+                val list = ids.map { GroupSummary(it, b.preference(PREF_GROUP_NAME + it) ?: unnamed) }
                 val detail = shown?.takeIf { it in ids }?.let {
                     Triple(b.groupMembers(it), b.groupHistory(it), b.groupCandidates())
                 }
@@ -1405,9 +1412,6 @@ class AppModel(
         /** Pauses leurres proposées, par jour et par file. */
         val DECOY_CHOICES: List<UByte> = listOf(0u, 1u, 3u)
 
-        /** Lien collé qui n'est pas une invitation valide. */
-        const val INVALID_INVITATION = "Ce n'est pas une invitation valide."
-
         /** Longueur minimale de la phrase de passe (octets UTF-8). */
         const val MIN_PASSPHRASE_LEN = 12
 
@@ -1445,24 +1449,24 @@ class AppModel(
         private val WAKE_PREFS = listOf(PREF_WAKE_COVER, PREF_WAKE_DISTRIBUTOR, PREF_WAKE_TOKEN, PREF_WAKE_ENDPOINT)
 
         /** Message d'erreur affichable : jamais de détail technique ni de donnée. */
-        fun describe(e: Throwable): String = when (e) {
-            is MessengerException.WrongCredentials -> "Phrase de passe incorrecte."
-            is MessengerException.Vault -> "Coffre absent ou illisible."
-            is MessengerException.NotFound -> "Élément introuvable."
-            is MessengerException.InvalidInput -> "Saisie invalide."
-            is MessengerException.Expired -> "Invitation expirée ou déjà utilisée."
-            is MessengerException.IdentityMismatch ->
-                "L'identité ne correspond pas à l'invitation : connexion refusée."
-            is MessengerException.IdentityChanged ->
-                "La clé de ce contact a changé : vérifiez-la avant d'envoyer."
-            is MessengerException.NotReady -> "Le contact n'a pas encore répondu à l'invitation."
-            is MessengerException.Network -> "Réseau Tor indisponible ; réessayez plus tard."
-            is MessengerException.Relay -> "Le relais a refusé la demande."
-            is MessengerException.NotAdmin -> "Réservé à l'administrateur."
-            is MessengerException.GroupFull -> "Groupe complet."
-            is MessengerException.Corrupted -> "Données locales corrompues."
-            is DeviceSecretException -> "Clé de l'appareil indisponible."
-            else -> "Erreur interne."
-        }
+        fun describe(texts: Texts, e: Throwable): String = texts.get(
+            when (e) {
+                is MessengerException.WrongCredentials -> R.string.error_wrong_passphrase
+                is MessengerException.Vault -> R.string.error_vault
+                is MessengerException.NotFound -> R.string.error_not_found
+                is MessengerException.InvalidInput -> R.string.error_invalid_input
+                is MessengerException.Expired -> R.string.error_expired
+                is MessengerException.IdentityMismatch -> R.string.error_identity_mismatch
+                is MessengerException.IdentityChanged -> R.string.error_identity_changed
+                is MessengerException.NotReady -> R.string.error_not_ready
+                is MessengerException.Network -> R.string.error_network
+                is MessengerException.Relay -> R.string.error_relay
+                is MessengerException.NotAdmin -> R.string.error_not_admin
+                is MessengerException.GroupFull -> R.string.error_group_full
+                is MessengerException.Corrupted -> R.string.error_corrupted
+                is DeviceSecretException -> R.string.error_device_secret
+                else -> R.string.error_internal
+            },
+        )
     }
 }

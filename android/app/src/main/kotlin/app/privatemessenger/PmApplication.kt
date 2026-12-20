@@ -29,6 +29,7 @@ open class PmApplication : Application() {
             createFactory(courier),
             ioDispatcher(),
             { now() },
+            createTexts(),
             timing(),
             createNotifier(),
             createDistributors(),
@@ -42,6 +43,10 @@ open class PmApplication : Application() {
             createThreats(),
         )
     }
+
+    /** Textes affichés : ressources de l'application, dans sa langue (y compris dans les tests). */
+    protected open fun createTexts(): Texts =
+        Texts { id, args -> if (args.isEmpty()) getString(id) else getString(id, *args) }
 
     /** Le facteur (processus `:facteur`) ; remplacé dans les tests. */
     protected open fun createCourier(): CourierControl = AndroidCourier(this)

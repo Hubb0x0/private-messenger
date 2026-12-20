@@ -28,7 +28,7 @@ import org.robolectric.shadows.ShadowBinder
  * exporté, dans son propre processus, et vérification de l'UID appelant à chaque transaction.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = TestApplication::class, sdk = [36])
+@Config(application = TestApplication::class, sdk = [36], qualifiers = "fr")
 class FacteurTest {
     private class Recorder : FacteurBinder.Handler {
         val calls = mutableListOf<String>()

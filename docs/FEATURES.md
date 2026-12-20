@@ -377,7 +377,15 @@ Tor), dans son propre processus.
   « Renouveler toutes mes files », renouvellement automatique des files (chaque jour par défaut, 7, 30,
   90, 365 jours en moyenne, ou désactivé), liste « Vos relais » (ajout, retrait, avertissement rouge
   s'il n'y en a qu'un ou si une conversation a ses deux sens sur le même relais), pauses leurres
-  (désactivées par défaut, 1 ou 3 par jour et par file, coût affiché : jusqu'à 8 h de retard).
+  (désactivées par défaut, réglage 1 ou 3 : en comptant la durée des pauses elles-mêmes, un peu moins
+  d'une ou environ deux pauses par jour et par file ; coût affiché : jusqu'à 8 h de retard).
+- **Langues et accessibilité** (partie 5, `docs/ACCESSIBILITY.md`) : textes en français et en anglais
+  (`res/values-fr`, `res/values` ; anglais par défaut ; langue de l'application réglable dans les
+  réglages du téléphone, Android 13+, sans sélecteur dans l'application). Pour un lecteur d'écran :
+  description des boutons réduits à un symbole (menus, microphone), titres d'écran marqués comme titres,
+  erreurs et informations annoncées dès leur apparition, choix exclusifs annoncés comme boutons radio.
+  En-tête sur deux lignes (titre, puis boutons défilables) pour les grandes tailles de police. Texte
+  d'aide sous le champ du relais (ce qu'est un relais) et sous le réglage d'expiration des files.
 - **Relance du facteur au démarrage du téléphone** (`facteur/BootReceiver.kt`, non exporté, processus
   `:facteur`) : seulement si le facteur a déjà servi ; le coffre reste fermé.
 - **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90

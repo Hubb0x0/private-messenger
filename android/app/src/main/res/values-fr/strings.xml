@@ -1,0 +1,331 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Textes français (langue d'origine de l'application). Mêmes clés que values/strings.xml. -->
+<resources>
+
+    <!-- Général -->
+    <string name="app_name">Messagerie privée</string>
+    <string name="common_back">‹ Retour</string>
+    <string name="common_continue">Continuer</string>
+    <string name="common_cancel">Annuler</string>
+    <string name="common_send">Envoyer</string>
+    <string name="common_save">Enregistrer</string>
+    <string name="common_rename">Renommer</string>
+    <string name="common_delete">Supprimer</string>
+    <string name="common_remove">Retirer</string>
+    <string name="common_onion_hint">Adresse .onion:port</string>
+
+    <!-- Durées -->
+    <string name="duration_weeks">%1$d sem.</string>
+    <string name="duration_days">%1$d j</string>
+    <string name="duration_hours">%1$d h</string>
+    <string name="duration_minutes">%1$d min</string>
+    <string name="duration_seconds">%1$d s</string>
+
+    <!-- Création du compte -->
+    <string name="onboarding_title">Messagerie privée</string>
+    <string name="onboarding_intro">Aucun numéro, aucun e-mail : votre identité est créée sur cet appareil. Choisissez une phrase de passe ; elle ne peut pas être récupérée si vous l\'oubliez.</string>
+    <string name="onboarding_passphrase_hint">Phrase de passe (12 caractères au moins)</string>
+    <string name="onboarding_confirm_hint">Confirmez la phrase de passe</string>
+    <string name="onboarding_relay_hint">Relais (adresse .onion:port)</string>
+    <string name="onboarding_create">Créer mon identité</string>
+
+    <!-- Déverrouillage -->
+    <string name="unlock_title">Application verrouillée</string>
+    <string name="unlock_passphrase_hint">Phrase de passe</string>
+    <string name="unlock_button">Déverrouiller</string>
+
+    <!-- Contacts -->
+    <string name="contacts_title">Contacts</string>
+    <string name="contacts_collect">Relever</string>
+    <string name="contacts_groups">Groupes</string>
+    <string name="contacts_settings">Réglages</string>
+    <string name="contacts_lock">Verrouiller</string>
+    <string name="contacts_patch_warning">Le correctif de sécurité du système date de plus de %1$d jours. Mettez l\'appareil à jour (GrapheneOS recommandé).</string>
+    <string name="contacts_courier_starting">Facteur : démarrage…</string>
+    <string name="contacts_courier_active">Facteur : actif (dépôts et relèves par Tor)</string>
+    <string name="contacts_courier_unreachable">Facteur : injoignable</string>
+    <string name="contacts_invite">Inviter</string>
+    <string name="contacts_accept_invitation">Accepter une invitation</string>
+    <string name="contacts_pending">Invitations en attente de réponse : %1$d</string>
+    <string name="contacts_state_pending">en attente</string>
+    <string name="contacts_state_key_changed">⚠ clé changée</string>
+    <string name="contacts_state_verified">vérifié</string>
+    <string name="contacts_state_unverified">non vérifié</string>
+    <string name="contacts_state_ephemeral">éphémère %1$s</string>
+
+    <!-- Invitation publiée -->
+    <string name="invite_title">Invitation</string>
+    <string name="invite_explanation">Faites scanner ce QR code en personne, ou transmettez le lien par un canal de confiance. Il ne sert qu\'une fois et expire dans 7 jours.</string>
+    <string name="invite_own_fingerprint">Votre empreinte (votre contact doit voir la même avant d\'accepter) :</string>
+    <string name="invite_copy_link">Copier le lien</string>
+
+    <!-- Invitation reçue -->
+    <string name="accept_title">Accepter une invitation</string>
+    <string name="accept_name_hint">Nom du contact (sur cet appareil seulement)</string>
+    <string name="accept_link_hint">Lien d\'invitation</string>
+    <string name="accept_scan">Scanner le QR code</string>
+    <string name="confirm_title">Confirmer le contact</string>
+    <string name="confirm_explanation">Avant d\'accepter, comparez cette empreinte avec celle affichée sur le téléphone de %1$s. Si elles diffèrent, n\'acceptez pas.</string>
+    <string name="confirm_fingerprint_label">Empreinte de la clé du contact :</string>
+    <string name="confirm_relay">Relais du contact : %1$s</string>
+    <string name="confirm_accept">Accepter</string>
+
+    <!-- Conversation -->
+    <string name="conversation_title_default">Conversation</string>
+    <string name="conversation_safety">Sécurité</string>
+    <string name="conversation_ephemeral_off">Messages éphémères : non</string>
+    <string name="conversation_ephemeral_choice">Éphémères : %1$s</string>
+    <string name="conversation_view_once_yes">Vue unique : oui</string>
+    <string name="conversation_view_once_no">Vue unique : non</string>
+    <string name="conversation_attach">Joindre un fichier</string>
+    <string name="conversation_allow_group">Autoriser à m\'ajouter à un groupe</string>
+    <string name="conversation_postpone_expiry">Repousser l\'expiration</string>
+    <string name="conversation_delete_contact">Supprimer le contact</string>
+    <string name="conversation_key_changed">La clé de ce contact a changé. Les envois sont bloqués : comparez le numéro de sécurité.</string>
+    <string name="conversation_waiting">En attente de la réponse du contact.</string>
+    <string name="conversation_attachment_filename">piece-jointe</string>
+    <string name="conversation_editing">Modification d\'un message</string>
+    <string name="conversation_view_once_notice">Vue unique : la prochaine photo ou le prochain message vocal ne pourra être ouvert qu\'une fois. Cela n\'empêche pas votre contact de photographier son écran.</string>
+    <string name="conversation_voice_warning">Votre voix et les bruits autour de vous peuvent permettre de reconnaître une personne ou un lieu.</string>
+    <string name="conversation_recording">● Enregistrement…</string>
+    <string name="conversation_discard">Abandonner</string>
+    <string name="conversation_message_hint">Message</string>
+    <string name="conversation_name_hint">Nom</string>
+    <string name="conversation_share_title">Autoriser ce contact à vous ajouter à un groupe ?</string>
+    <string name="conversation_share_text">Il pourra vous ajouter à un groupe qu\'il administre. Les membres du groupe verront le nom ci-dessous et sauront que vous en faites partie.</string>
+    <string name="conversation_share_alias_hint">Votre nom dans le groupe</string>
+    <string name="conversation_share_confirm">Autoriser</string>
+    <string name="conversation_delete_title">Supprimer le contact ?</string>
+    <string name="conversation_delete_text">La conversation, les clés et les files de ce contact seront détruites.</string>
+    <string name="conversation_ephemeral_disabled">Messages éphémères désactivés</string>
+    <string name="conversation_ephemeral_set">Messages éphémères : %1$s</string>
+    <string name="conversation_time_expires">%1$s · s\'efface à %2$s</string>
+    <string name="conversation_edit">Modifier</string>
+    <string name="conversation_delete_for_everyone">Supprimer pour tous</string>
+    <string name="conversation_photo">Photo</string>
+    <string name="conversation_voice_message">Message vocal</string>
+    <string name="conversation_photo_open">🖼 Photo (%1$d Kio) — toucher pour afficher</string>
+    <string name="conversation_voice_unreadable">🎤 Message vocal illisible</string>
+    <string name="conversation_voice_stop">⏹ Arrêter</string>
+    <string name="conversation_voice_play">🎤 Message vocal (≈ %1$d s) — toucher pour écouter</string>
+    <string name="conversation_file">📎 %1$s (%2$d Kio)</string>
+    <string name="conversation_once_sent">%1$s à vue unique — envoi sans copie</string>
+    <string name="conversation_once_close">Fermer (définitif)</string>
+    <string name="conversation_once_playing">%1$s à vue unique — écoute en cours</string>
+    <string name="conversation_once_opened">%1$s à vue unique — déjà ouvert</string>
+    <string name="conversation_once_open">%1$s à vue unique — toucher pour ouvrir (une seule fois)</string>
+
+    <!-- Groupes -->
+    <string name="groups_less_discreet">Les groupes sont moins discrets que les conversations à deux : un message de groupe part tout de suite, sans attendre le rythme du facteur. Le relais ne voit ni le contenu ni la liste des membres, mais il voit à quels moments un membre écrit.</string>
+    <string name="groups_title">Groupes</string>
+    <string name="groups_create">Créer un groupe</string>
+    <string name="groups_empty">Aucun groupe. Pour être ajouté à celui d\'un contact, autorisez-le depuis votre conversation avec lui (menu ⋮).</string>
+    <string name="groups_name_hint">Nom du groupe (visible de vous seul)</string>
+    <string name="groups_alias_hint">Votre nom dans le groupe (visible des membres)</string>
+    <string name="groups_create_confirm">Créer</string>
+    <string name="groups_title_default">Groupe</string>
+    <string name="groups_unnamed">Groupe sans nom</string>
+    <string name="groups_rename_local">Renommer (sur cet appareil)</string>
+    <string name="groups_leave">Quitter le groupe</string>
+    <string name="groups_members_header">Membres (noms choisis par eux, non vérifiés)</string>
+    <string name="groups_member_admin">%1$s · administrateur</string>
+    <string name="groups_member_me">%1$s · vous</string>
+    <string name="groups_contact_default">Contact</string>
+    <string name="groups_add_member">Ajouter %1$s</string>
+    <string name="groups_add_hint">Pour ajouter quelqu\'un, il doit d\'abord vous y autoriser depuis sa conversation avec vous (menu ⋮, « Autoriser à m\'ajouter à un groupe »).</string>
+    <string name="groups_admin_only">Seul l\'administrateur ajoute ou retire des membres.</string>
+    <string name="groups_you">Vous</string>
+    <string name="groups_member_default">Membre</string>
+    <string name="groups_message_header">%1$s · %2$s</string>
+    <string name="groups_message_hint">Message au groupe</string>
+    <string name="groups_rename_title">Renommer le groupe</string>
+    <string name="groups_rename_hint">Nom (visible de vous seul)</string>
+    <string name="groups_leave_title">Quitter le groupe ?</string>
+    <string name="groups_leave_text">Les messages et les clés de ce groupe seront effacés de cet appareil. Les autres membres ne sont pas prévenus : demandez à l\'administrateur de vous retirer.</string>
+    <string name="groups_leave_confirm">Quitter</string>
+
+    <!-- Numéro de sécurité -->
+    <string name="safety_title">Numéro de sécurité</string>
+    <string name="safety_explanation">Comparez ces chiffres avec ceux affichés chez %1$s, en personne ou par un autre canal, ou scannez son QR code.</string>
+    <string name="safety_contact_default">le contact</string>
+    <string name="safety_key_changed">⚠ La clé a changé depuis la dernière vérification.</string>
+    <string name="safety_verified">Vérifié.</string>
+    <string name="safety_unverified">Non vérifié.</string>
+    <string name="safety_qr_read">QR de vérification lu. Le comparer avec la clé de %1$s ?</string>
+    <string name="safety_this_contact">ce contact</string>
+    <string name="safety_compare">Comparer</string>
+    <string name="safety_scan">Scanner le QR du contact</string>
+    <string name="safety_accept_key">J\'ai vérifié : accepter la nouvelle clé</string>
+
+    <!-- Réglages -->
+    <string name="settings_title">Réglages</string>
+    <string name="settings_invitation_relay">Relais des nouvelles invitations</string>
+    <string name="settings_save_relay">Enregistrer le relais</string>
+    <string name="settings_relays_title">Vos relais</string>
+    <string name="settings_relays_text">Les deux sens de chaque conversation, et les nouvelles files, sont placés sur des relais différents quand vous en avez plusieurs.</string>
+    <string name="settings_relay_add_hint">Autre relais (.onion:port)</string>
+    <string name="settings_relay_add">Ajouter le relais</string>
+    <string name="settings_relay_warning">Un seul relais, ou une conversation dont les deux sens passent par le même relais : quand votre téléphone perd le réseau, toutes vos files se taisent en même temps, et ce relais peut regrouper vos conversations, voire relier les deux côtés d\'une conversation. Ajoutez un second relais, chez un autre hébergeur (voir le guide d\'installation d\'un relais).</string>
+    <string name="settings_lock_title">Verrouillage après passage en arrière-plan</string>
+    <string name="settings_lock_immediate">Immédiat</string>
+    <string name="settings_lock_idle">L\'application se verrouille aussi après 5 minutes sans interaction.</string>
+    <string name="settings_ephemeral_title">Messages éphémères des nouvelles conversations</string>
+    <string name="settings_ephemeral_off">Désactivés</string>
+    <string name="settings_ephemeral_text">Appliqué à chaque nouveau contact. Si votre contact a aussi un réglage, la durée la plus courte l\'emporte. Les conversations existantes ne changent pas.</string>
+    <string name="settings_inactivity_title">Expiration des contacts inactifs</string>
+    <string name="settings_days">%1$d jours</string>
+    <string name="settings_inactivity_off">Désactivée</string>
+    <string name="settings_queue_expiry_title">Si votre téléphone ne relève plus vos messages</string>
+    <string name="settings_queue_expiry_relay">Limite du relais</string>
+    <string name="settings_noise_title">Bruit de trafic</string>
+    <string name="settings_noise_text">L\'application envoie de faux messages à des moments aléatoires, impossibles à distinguer des vrais : votre activité réelle est masquée, au prix d\'un peu plus de batterie.</string>
+    <string name="settings_rhythm_title">Rythme du facteur</string>
+    <string name="settings_rhythm_state">%1$s. Le facteur dépose et relève vos messages par Tor, même verrouillé, sans jamais pouvoir les lire.</string>
+    <string name="settings_rhythm_open">Rythme : explication, coût et réglage</string>
+    <string name="settings_queues_title">Files de réception</string>
+    <string name="settings_renew_explanation">Après la saisie ou la perte du téléphone : de nouvelles files sont créées et annoncées, chiffrées, à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées (détruites après 3 jours) : ce qu\'un tiers aurait copié du facteur ne sert plus à rien. Vos boîtes de groupe sont remplacées de la même façon.</string>
+    <string name="settings_renew_button">Renouveler toutes mes files</string>
+    <string name="settings_rotation_title">Renouvellement automatique des files (période moyenne)</string>
+    <string name="settings_rotation_off">Désactivé</string>
+    <string name="settings_rotation_daily">Chaque jour (par défaut)</string>
+    <string name="settings_rotation_explanation">Chaque conversation reçoit une nouvelle file à un moment aléatoire qui lui est propre (le facteur la crée, même téléphone verrouillé) ; elle est annoncée au contact à l\'ouverture suivante. Pendant la transition (en général quelques heures), l\'ancienne file est encore relevée : en Discret, environ 19 Mio de plus par conversation et par jour de transition.</string>
+    <string name="settings_decoy_title">Fausses coupures (pauses leurres)</string>
+    <string name="settings_decoy_off">Désactivées (par défaut)</string>
+    <string name="settings_decoy_explanation">Chaque file s\'interrompt seule, à des moments aléatoires, de 1 h à 8 h, pour que vos vraies coupures (tunnel, batterie vide) se fondent parmi elles. Coût : un message peut arriver jusqu\'à 8 h plus tard. Désactivées par défaut.</string>
+    <string name="settings_wake_title">Réveils UnifiedPush</string>
+    <string name="settings_wake_on">Activés (relais de réveil : %1$s).</string>
+    <string name="settings_wake_pending">Inscription en cours auprès du distributeur.</string>
+    <string name="settings_wake_off">Désactivés (par défaut).</string>
+    <string name="settings_wake_open">Réveils : explication et réglage</string>
+    <string name="settings_not_yet">L\'export de sauvegarde n\'est pas encore proposé dans l\'application.</string>
+
+    <!-- Rythme du facteur -->
+    <string name="rhythm_welcome_title">Bienvenue : le facteur</string>
+    <string name="rhythm_discreet">Discret (par défaut)</string>
+    <string name="rhythm_balanced">Équilibré</string>
+    <string name="rhythm_fast">Rapide</string>
+    <string name="rhythm_explanation">Le facteur est une partie séparée de l\'application qui dépose et relève vos messages par Tor, même téléphone verrouillé. Il ne peut rien lire : il n\'a ni votre phrase de passe, ni vos clés. Pour que l\'heure de vos messages ne trahisse pas quand vous écrivez, il dépose à des moments aléatoires et envoie un message factice, impossible à distinguer d\'un vrai, quand vous n\'avez rien à envoyer.\n\nLe prix : des données et de la batterie, pour chaque conversation, même sans message. Les chiffres de batterie sont estimés (pas encore mesurés sur téléphone).</string>
+    <string name="rhythm_cost_discreet">Un dépôt toutes les 5 minutes en moyenne par conversation (délai d\'envoi : 5 minutes en moyenne), relève toutes les 2 min 30. Données : environ 23 Mio par jour et par conversation. Batterie : estimée faible à moyenne.</string>
+    <string name="rhythm_cost_balanced">Un dépôt toutes les minutes en moyenne par conversation (délai d\'envoi : 1 minute en moyenne), relève toutes les 30 secondes. Données : environ 117 Mio par jour et par conversation. Batterie : estimée moyenne à élevée.</string>
+    <string name="rhythm_cost_fast">Attention, moins discret : envoi immédiat, sans message factice. Le relais voit à quels moments vous écrivez ; s\'il héberge aussi les files de votre contact, il peut relier vos deux files, donc savoir que vous vous parlez (vérifié par simulation). De plus, quelqu\'un qui observe votre connexion (opérateur, Wi-Fi, fournisseur d\'accès) voit le moment de chaque envoi, sans savoir à qui ni ce qu\'il contient. Relève toutes les 30 secondes. Données : environ 94 Mio par jour et par conversation. Batterie : estimée moyenne. Notification « Nouveau message possible » quand l\'application est verrouillée.</string>
+    <string name="rhythm_notes">Les groupes sont moins discrets que les conversations à deux : leurs messages partent immédiatement, quel que soit le rythme.\n\nEn Discret et Équilibré, l\'exemption d\'optimisation de la batterie est obligatoire : sans elle, Android endort le facteur écran éteint et vos messages ne partent plus. Aucune notification de message n\'est affichée tant que l\'application est verrouillée (le facteur ne sait pas distinguer un vrai message d\'un factice).\n\nConseil : pour une conversation, des relais d\'opérateurs différents dans chaque sens empêchent un seul opérateur de voir les deux côtés.</string>
+    <string name="rhythm_battery_required">Exemption d\'optimisation de la batterie requise : sans elle, le facteur s\'arrête écran éteint.</string>
+    <string name="rhythm_battery_grant">Accorder l\'exemption</string>
+
+    <!-- Mesures (APK de debug) -->
+    <string name="measures_title">Mesures (debug)</string>
+    <string name="measures_courier_title">Facteur (depuis son dernier démarrage)</string>
+    <string name="measures_courier_unreachable">Facteur injoignable.</string>
+    <string name="measures_refresh">Actualiser</string>
+    <string name="measures_pow_title">Preuve de travail (%1$d essais par difficulté)</string>
+    <string name="measures_running">Mesure en cours…</string>
+    <string name="measures_pow_button">Mesurer 20, 21 et 22 bits</string>
+    <string name="measures_pow_result">%1$d bits : moyenne %2$d ms, maximum %3$d ms</string>
+    <string name="measures_note">Mesures en mémoire seulement : rien n\'est écrit ni envoyé. Voir docs/DEVICE_TESTING.md.</string>
+    <string name="measures_slots_ratio">%1$d (%2$d %%)</string>
+    <string name="measures_summary">Durée : %1$d min\nCréneaux exécutés : %2$s\nCréneaux attendus : %3$d (%4$d par heure)\nÉcart maximal entre deux créneaux : %5$d s</string>
+
+    <!-- Clavier tiers et services d'accessibilité -->
+    <string name="threats_keyboard">Votre clavier vient d\'une application installée : %1$s. Un clavier voit tout ce que vous tapez, phrase de passe comprise, et pourrait l\'enregistrer ou l\'envoyer. Préférez le clavier fourni avec le système (réglages du téléphone, « Clavier à l\'écran »).</string>
+    <string name="threats_system_suffix">%1$s [fourni avec le système]</string>
+    <string name="threats_accessibility">Service d\'accessibilité actif : %1$s. Un tel service peut lire l\'écran et ce que vous tapez dans toutes les applications, celle-ci comprise. Si vous ne l\'avez pas activé vous-même (lecteur d\'écran, par exemple), désactivez-le dans les réglages du téléphone, « Accessibilité ».</string>
+    <string name="threats_ack">J\'ai compris, ne plus afficher</string>
+
+    <!-- Réveils UnifiedPush -->
+    <string name="wake_title">Réveils</string>
+    <string name="wake_explanation">Sans réveils, le facteur relève vos messages à son rythme, par Tor (toutes les 2 min 30 en moyenne en Discret, toutes les 30 secondes en Équilibré et Rapide).\n\nAvec les réveils, un contact qui vous écrit demande, par Tor et sans s\'identifier, à un relais de réveil (que vous choisissez, distinct de votre relais de messages) de réveiller votre téléphone. Le relais passe par votre distributeur UnifiedPush ; le facteur relève alors aussitôt, par Tor, même application verrouillée (rien n\'est déchiffré avant le déverrouillage).\n\nCe que cela révèle : le distributeur UnifiedPush (et son serveur) et l\'opérateur du relais de réveil savent que ce téléphone utilise l\'application et à quels moments il est réveillé (à un délai aléatoire près, réveils proches regroupés). S\'ils s\'entendent avec l\'opérateur de votre relais de messages, ils peuvent rapprocher l\'heure d\'un message déposé et celle d\'un réveil.\n\nCe que cela ne révèle pas : ni le contenu, ni l\'expéditeur, ni la conversation, ni le nombre de messages. Le réveil ne contient rien : il ne fait que déclencher une relève normale.\n\nLes réveils factices (facultatifs) brouillent les instants de réveil, au prix d\'un peu de batterie. Les messages de groupe ne réveillent pas : ils arrivent à la relève suivante du facteur. Un ancien contact peut encore vous réveiller (dans la limite du relais, 12 fois par heure par défaut) jusqu\'à ce que vous désactiviez puis réactiviez les réveils (nouvelle adresse).</string>
+    <string name="wake_enabled">Réveils activés.</string>
+    <string name="wake_registering">Inscription en cours…</string>
+    <string name="wake_disable">Désactiver les réveils</string>
+    <string name="wake_no_distributor">Aucun distributeur UnifiedPush n\'est installé (par exemple ntfy, depuis F-Droid).</string>
+    <string name="wake_distributor_title">Distributeur UnifiedPush</string>
+    <string name="wake_relay_title">Relais de réveil</string>
+    <string name="wake_cover_title">Réveils factices</string>
+    <string name="wake_cover_off">Aucun</string>
+    <string name="wake_cover_low">Environ 6 par jour</string>
+    <string name="wake_cover_high">Environ 24 par jour</string>
+    <string name="wake_enable">J\'ai compris, activer les réveils</string>
+
+    <!-- QR codes -->
+    <string name="qr_description">QR code</string>
+    <string name="qr_camera_permission">Autorisez la caméra pour scanner un QR code.</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_messages">Messages</string>
+    <string name="notif_channel_courier">Facteur (dépôts et relèves)</string>
+    <string name="notif_new_message">Nouveau message</string>
+    <string name="notif_possible_message">Nouveau message possible</string>
+    <string name="notif_courier_title">Facteur actif</string>
+    <string name="notif_courier_text">Dépôts et relèves chiffrés par Tor</string>
+
+    <!-- Erreurs -->
+    <string name="error_passphrase_too_short">La phrase de passe doit compter au moins %1$d caractères.</string>
+    <string name="error_passphrases_differ">Les deux phrases de passe diffèrent.</string>
+    <string name="error_relay_missing">Indiquez l\'adresse d\'un relais (service onion).</string>
+    <string name="error_name_and_invitation">Indiquez un nom et l\'invitation.</string>
+    <string name="error_invalid_invitation">Ce n\'est pas une invitation valide.</string>
+    <string name="error_qr_mismatch">Le QR ne correspond pas : ne faites pas confiance à cette conversation.</string>
+    <string name="error_image_format">Seules les photos JPEG et PNG peuvent être envoyées.</string>
+    <string name="error_view_once_kind">La vue unique ne concerne que les photos et les messages vocaux.</string>
+    <string name="error_attachment_size">Pièce jointe vide ou trop grande (1 Mio au plus).</string>
+    <string name="error_photo_size">Photo vide ou trop grande.</string>
+    <string name="error_photo_unreadable">Photo illisible.</string>
+    <string name="error_microphone_refused">Sans le microphone, pas de message vocal.</string>
+    <string name="error_microphone_unavailable">Microphone indisponible.</string>
+    <string name="error_recording_short">Enregistrement trop court ou impossible.</string>
+    <string name="error_recording_long">Enregistrement trop long.</string>
+    <string name="error_voice_unreadable">Message vocal illisible.</string>
+    <string name="error_image_unreadable">Image illisible.</string>
+    <string name="error_group_name">Nom vide ou trop long (%1$d caractères au plus).</string>
+    <string name="error_relay_first">Choisissez d\'abord un relais dans les réglages.</string>
+    <string name="error_once_unreadable">Contenu à vue unique illisible : il a été effacé.</string>
+    <string name="error_too_many_relays">Au plus %1$d relais.</string>
+    <string name="error_wake_relay_missing">Indiquez l\'adresse du relais de réveil.</string>
+    <string name="error_wake_relay_same">Le relais de réveil doit être différent du relais de messages.</string>
+    <string name="error_distributor_missing">Distributeur UnifiedPush introuvable.</string>
+    <string name="error_wake_relay_refused">Le relais de réveil a refusé l\'inscription.</string>
+    <string name="error_distributor_refused">Le distributeur UnifiedPush a refusé l\'inscription.</string>
+    <string name="error_wrong_passphrase">Phrase de passe incorrecte.</string>
+    <string name="error_vault">Coffre absent ou illisible.</string>
+    <string name="error_not_found">Élément introuvable.</string>
+    <string name="error_invalid_input">Saisie invalide.</string>
+    <string name="error_expired">Invitation expirée ou déjà utilisée.</string>
+    <string name="error_identity_mismatch">L\'identité ne correspond pas à l\'invitation : connexion refusée.</string>
+    <string name="error_identity_changed">La clé de ce contact a changé : vérifiez-la avant d\'envoyer.</string>
+    <string name="error_not_ready">Le contact n\'a pas encore répondu à l\'invitation.</string>
+    <string name="error_network">Réseau Tor indisponible ; réessayez plus tard.</string>
+    <string name="error_relay">Le relais a refusé la demande.</string>
+    <string name="error_not_admin">Réservé à l\'administrateur.</string>
+    <string name="error_group_full">Groupe complet.</string>
+    <string name="error_corrupted">Données locales corrompues.</string>
+    <string name="error_device_secret">Clé de l\'appareil indisponible.</string>
+    <string name="error_internal">Erreur interne.</string>
+
+    <!-- Informations -->
+    <string name="notice_expiry_postponed">Expiration repoussée.</string>
+    <string name="notice_contact_verified">Contact vérifié.</string>
+    <string name="notice_key_accepted">Nouvelle clé acceptée.</string>
+    <string name="notice_group_key_shared">Ce contact peut maintenant vous ajouter à un groupe.</string>
+    <string name="notice_queues_renewed">%1$d file(s) remplacée(s), conversations et groupes. Les anciennes seront abandonnées dans 3 jours.</string>
+    <string name="notice_wake_requested">Inscription demandée au distributeur UnifiedPush.</string>
+    <string name="notice_wake_enabled">Réveils activés.</string>
+    <string name="notice_wake_disabled_by_distributor">Réveils désactivés par le distributeur UnifiedPush.</string>
+    <string name="notice_wake_lost">Réveils perdus (relais de réveil) : réactivez-les dans les réglages.</string>
+    <string name="notice_identity_changed">La clé d\'un contact a changé : envoi bloqué jusqu\'à votre vérification.</string>
+    <string name="notice_inactivity_warning">Un contact inactif sera bientôt supprimé (voir la conversation).</string>
+    <string name="notice_contact_expired">Un contact inactif a été supprimé.</string>
+    <string name="notice_queue_lost">Un relais a perdu une file de réception : ce contact ne peut plus vous écrire. Échangez une nouvelle invitation.</string>
+    <string name="notice_group_key_received">Un contact accepte d\'être ajouté à vos groupes.</string>
+    <string name="notice_group_joined">Vous avez été ajouté à un groupe.</string>
+    <string name="notice_group_removed">Vous ne faites plus partie d\'un groupe.</string>
+    <string name="notice_queue_restored">Un relais a perdu une file de réception : elle a été remplacée automatiquement. Les messages envoyés pendant la panne sont perdus.</string>
+
+    <!-- Ajouts de la relecture (partie 5) : aide et accessibilité -->
+    <string name="onboarding_relay_help">Un relais est un serveur qui garde vos messages chiffrés jusqu\'à ce que votre téléphone vienne les chercher. Il ne peut pas les lire et ne sait pas qui vous êtes. Indiquez l\'adresse que vous a donnée la personne qui l\'héberge, ou installez le vôtre.</string>
+    <string name="settings_queue_expiry_text">Passé ce délai sans aucune relève (téléphone éteint, perdu, sans réseau, application supprimée), vos files sont supprimées des relais : vos contacts ne peuvent plus vous écrire et il peut falloir échanger de nouvelles invitations. « Limite du relais » : le délai est celui fixé par chaque relais.</string>
+    <string name="settings_decoy_1">Peu : un peu moins d\'une par jour et par file</string>
+    <string name="settings_decoy_3">Beaucoup : environ deux par jour et par file</string>
+    <string name="conversation_menu">Menu de la conversation</string>
+    <string name="groups_menu">Menu du groupe</string>
+    <string name="conversation_record">Enregistrer un message vocal</string>
+</resources>

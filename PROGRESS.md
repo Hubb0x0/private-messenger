@@ -1511,3 +1511,35 @@ Statut : terminée (documentation)
 Plan : compte GitHub (clés physiques, commits signés), réglages du dépôt, clés hors ligne, tests sur
 téléphone, serveurs, décisions attendues, conditions avant diffusion.
 Résultat boucle : n.a.
+
+### 5.6 Facilité d'utilisation : textes relus, anglais, accessibilité
+Statut : terminée (ce qui se vérifie sans téléphone)
+Plan : sortir tous les textes du code (français et anglais), les relire pour un non-spécialiste, rendre
+l'application lisible par un lecteur d'écran et utilisable avec une grande police ; `docs/ACCESSIBILITY.md`.
+Fichiers : `res/values/strings.xml` (anglais, défaut), `res/values-fr/strings.xml`, `res/xml/locales_config.xml`,
+`Texts.kt`, `AppModel.kt`, `ui/Screens.kt`, `ui/QrViews.kt`, `Notifications.kt`, `LocalThreats.kt`,
+`facteur/FacteurService.kt`, `build.gradle.kts` (lint : traduction manquante ou en trop = erreur) ; tests
+`AccessibilityTest.kt`, `EnglishTest.kt`, `TextsTest.kt`.
+Risques sécurité : aucun comportement ne change. Vérifié : les messages d'erreur restent sans détail
+(`error_messages_never_carry_details`), aucune permission ajoutée, aucun réseau, aucune dépendance.
+Résultat boucle : build ✅ (Android, lint compris) tests ✅ (87, 0 échec, 0 ignoré) clippy n.a. audit n.a.
+semgrep ✅ fuzz n.a. revue ✅ démo ✅ (APK conforme ; tests Robolectric en français, en anglais et avec
+une police doublée)
+Notes :
+- L'extraction des 281 textes a été faite par un sous-agent ; j'ai relu les deux fichiers et
+  reconstruit moi-même avant de m'y fier.
+- Étapes Rust (4 à 7) non relancées : aucun fichier Rust touché depuis la dernière boucle verte ; la CI
+  les rejoue.
+- Deux échecs de compilation pendant le point, tous deux dans mon nouveau fichier de test
+  (`AccessibilityTest.kt` : constantes d'un autre test inaccessibles) ; corrigés, construction relancée
+  en entier à chaque fois. Les tests d'accessibilité ont été écrits avec le code, pas vus en échec avant.
+- Textes corrigés à la relecture (détail dans DECISIONS) : rythme réel des pauses leurres (l'ancien
+  libellé surestimait), titre et explication de l'expiration des files (c'est le téléphone qui ne
+  relève plus, pas l'application qu'on n'ouvre plus : `docs/PROTOCOL.md` corrigé aussi), explication de
+  ce qu'est un relais au premier écran, « pas encore proposé » réduit à l'export de sauvegarde.
+- Test existant déplacé (règle 6) : `durations_are_readable`, de `UnitTest` vers `TextsTest`, mêmes
+  affirmations.
+- Non vérifié ici : TalkBack réel, très grandes polices sur les autres écrans, qualité de l'anglais par
+  une personne de langue maternelle (`docs/ACCESSIBILITY.md`, `docs/OWNER_CHECKLIST.md` §4).
+- Revue §7 : rien de cryptographique, aucune donnée externe nouvelle, aucun secret dans un texte, aucune
+  métadonnée nouvelle, aucun code dynamique.

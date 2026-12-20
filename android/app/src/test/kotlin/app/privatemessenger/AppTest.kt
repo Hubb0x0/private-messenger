@@ -37,7 +37,8 @@ import org.robolectric.shadows.ShadowLooper
 @RunWith(RobolectricTestRunner::class)
 // API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
 // le comportement sur Android 17 se vérifie sur appareil (DECISIONS, « Android uniquement »).
-@Config(application = TestApplication::class, sdk = [36])
+// Langue française : les textes vérifiés ici sont ceux de `values-fr` (l'anglais l'est dans EnglishTest).
+@Config(application = TestApplication::class, sdk = [36], qualifiers = "fr")
 class AppTest {
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
@@ -992,9 +993,9 @@ class AppTest {
 
     @Test
     fun error_messages_never_carry_details() {
-        val text = AppModel.describe(RuntimeException("adresse secrète"))
+        val text = AppModel.describe(model.texts, RuntimeException("adresse secrète"))
         assertFalse(text.contains("secrète"))
-        assertNotNull(AppModel.describe(uniffi.pm_ffi.MessengerException.Network()))
+        assertNotNull(AppModel.describe(model.texts, uniffi.pm_ffi.MessengerException.Network()))
     }
 
     private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTagCount(tag: String) =

@@ -1819,3 +1819,32 @@ corriger dans les textes de l'application lors de la relecture de la partie 5.
 - **Nom affiché** : il vient d'une autre application ; borné à 48 caractères, sans caractère de
   contrôle, toujours accompagné du nom de paquet.
 - Aucune dépendance ajoutée. Rien n'est envoyé ni journalisé.
+
+## Partie 5 — textes, anglais, accessibilité (plan de travail, point 6)
+
+- **Textes sortis du code** : `res/values/strings.xml` (anglais, langue par défaut : un téléphone ni
+  français ni anglais affiche l'anglais) et `res/values-fr/strings.xml`. Le modèle (`AppModel`) reçoit
+  les textes par l'interface `Texts`, pour rester testable sans écran. Aucune dépendance ajoutée.
+  `MissingTranslation` et `ExtraTranslation` passent en **erreur** dans `lint` (vérification ajoutée,
+  aucune retirée).
+- **Pas de sélecteur de langue dans l'application** : Android 13+ en propose un par application
+  (`locales_config.xml`) ; un sélecteur maison demanderait AppCompat ou du code de plus, sans bénéfice.
+- **Test déplacé (règle 6)** : `UnitTest::durations_are_readable` devient `TextsTest`, mêmes
+  affirmations ; il a maintenant besoin des ressources Android, donc de Robolectric. Les tests
+  existants lisent les textes français (`qualifiers = "fr"`), sans changement de ce qu'ils affirment.
+- **Textes corrigés à la relecture** :
+  - pauses leurres : « 1 / 3 par jour et par file » surestimait. Le facteur attend en moyenne 24 h / n
+    entre deux pauses, et une pause dure 1 à 8 h : le rythme réel est d'environ 0,84 (n = 1) et 1,9
+    (n = 3) pause par jour. Nouveaux libellés : « Peu : un peu moins d'une par jour et par file »,
+    « Beaucoup : environ deux par jour et par file ». Le réglage lui-même (0, 1, 3) ne change pas ;
+  - « Expiration de l'identité (files non relevées) » devient « Si votre téléphone ne relève plus vos
+    messages », avec une ligne d'explication. « Si vous n'ouvrez plus l'application » aurait été faux :
+    le facteur relève les files application verrouillée et redémarre avec le téléphone. La même phrase
+    est corrigée dans `docs/PROTOCOL.md` ;
+  - « pas encore proposé » ne citait plus que l'export de sauvegarde (les groupes existent) ;
+  - ajout d'une explication de ce qu'est un relais sur le premier écran.
+- **Accessibilité** : sémantique Compose seulement (description, titre, zone vivante, rôle radio) ;
+  aucun comportement ne change. En-tête sur deux lignes : choix le plus simple pour que quatre boutons
+  tiennent avec une police doublée (alternative écartée : un menu « ⋮ » de plus, qui cache des actions).
+- **Limite** : rien n'a été essayé avec TalkBack sur un appareil ; la traduction anglaise n'a pas été
+  relue par une personne de langue maternelle anglaise (`docs/ACCESSIBILITY.md`).
