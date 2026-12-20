@@ -1543,3 +1543,19 @@ Notes :
   une personne de langue maternelle (`docs/ACCESSIBILITY.md`, `docs/OWNER_CHECKLIST.md` §4).
 - Revue §7 : rien de cryptographique, aucune donnée externe nouvelle, aucun secret dans un texte, aucune
   métadonnée nouvelle, aucun code dynamique.
+
+## Partie 6 — Préparation de l'audit externe
+Statut : terminée
+Plan :
+- [x] Version candidate : étiquette `v0.0.1-rc1` sur `main` (version affichée inchangée, 0.0.1 ; aucune
+      release, aucun APK signé).
+- [x] `docs/EXTERNAL_AUDIT.md` : version à auditer, périmètre, zones P1 à P5 puis zones numérotées,
+      questions ouvertes (dont 13 et 14), tableau des failles connues non corrigées et des limites,
+      résultats sur téléphone (aucun).
+- [x] `docs/AUDIT.md` : lignes périmées corrigées (groupes, B7), section « Audit final de la version
+      candidate » (contenu, règles, risques restants par ordre d'importance, décisions attendues).
+Risques sécurité : aucun code touché.
+Résultat boucle : n.a. (documentation) ; CI rejouée sur le commit étiqueté.
+Notes : les nombres de tests cités (environ 430 côté Rust, 87 côté Android) viennent de la dernière
+boucle locale complète et de la construction Android du point 5.6. Rien n'a tourné sur un vrai
+téléphone ; rien n'est publié.

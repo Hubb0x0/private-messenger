@@ -13,7 +13,7 @@ ci-dessous et de la section « Abandon d'iOS ».
 | Protection (THREAT_MODEL) | État |
 |---|---|
 | Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté** (tâche 4), état persistant dans le coffre (tâche 19) |
-| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; interface des applications : **à faire** |
+| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; écrans Android (partie 4 du plan de travail) : texte seulement ; boîtes de groupe renouvelables (partie 4, point 8) |
 | Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans l'application Android (tâche 20) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |
@@ -34,7 +34,7 @@ ci-dessous et de la section « Abandon d'iOS ».
 | A4 aucune commande à distance | `Messenger::process` : seuls événements locaux et 3 étapes de poignée de main | `incoming_messages_never_trigger_relay_actions` ; `forged_and_replayed_traffic_triggers_nothing` |
 | B5 ratchet, jamais de clé statique | libsignal Double Ratchet (1-à-1) ; MLS en Phase 4 | tests de session (tâche 4) ; groupes : tâche 18 |
 | B6 clés usagées effacées | `prekeys.rs` (enregistrements `Zeroizing`, suppression à la consommation) ; clés de message : libsignal | `consumed_prekeys_are_erased`, `message_keys_are_erased_after_decryption`, `invitation_prekeys_are_erased_when_used_or_expired` |
-| B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
+| B7 pré-clés signées renouvelées | une pré-clé signée par invitation, effacée à l'usage ou à l'expiration (≤ 7 jours) ; balayage à chaque relève et au chargement (partie 4) | `discarded_bundle_is_erased`, `invitation_prekeys_are_erased_when_used_or_expired` |
 | B8 trafic enregistré | PQXDH (ML-KEM) ; voir THREAT_MODEL A8 | `stealing_current_state_does_not_reveal_past_messages` |
 | C9 changement de clé bloque l'envoi | `Client::encrypt` refuse tant qu'un changement est en attente ; événement `IdentityChanged` | `sending_is_blocked_until_identity_change_is_accepted` ; `identity_change_via_incoming_message_is_refused` ; `rt09_a_genuine_identity_change_on_a_live_bundle_is_still_reported` |
 | C10 groupes MLS uniquement | `pm_core::group` (OpenMLS), aucune clé de groupe distribuée | tests de groupe de la tâche 18 |
@@ -424,3 +424,57 @@ en CI). Revue indépendante par un relecteur sans historique : 11 points, tous r
    graphique (jetons anonymes : travail futur) et la mesure du plafond de 22 bits sur téléphone.
 2. Code C compilé et exposé au réseau non couvert par nos outils Rust : zstd/lzma (annuaire Tor), ring.
 3. Pas de compteur monotone pour le coffre (RT-14) ; tombstones et swap du système hors de notre contrôle.
+
+## Audit final de la version candidate `v0.0.1-rc1` (2026-12-20)
+
+Fin du « plan de travail complet » (parties 1 à 6). Cette section dit où en est le code gelé pour
+l'audit externe ; le document destiné aux auditeurs est `docs/EXTERNAL_AUDIT.md`.
+
+### Ce que la version candidate contient de plus que l'audit final de la tâche 25
+
+| Partie | Contenu | Vérification |
+|---|---|---|
+| Red team et suites | 20 constats (`docs/REDTEAM.md`) ; facteur en processus séparé sans coffre ; modes Discret / Équilibré / Rapide ; protocole relais v2 ; preuve de travail adaptative | tests `redteam/`, simulations RT-15 et RT-17, fuzzing |
+| 1 | RT-17 atténué (relais par sens, renouvellement quotidien décalé, leurres en option) ; coût en données réduit | simulations, tests du facteur |
+| 2 | Relais installable depuis un téléphone (`scripts/relay-host-setup.sh`, `docs/RELAY_DEPLOY.md`) | installé par cloud-init dans la tâche CI « Tor réel », puis sauvegardé, détruit et réinstallé ; **jamais lancé chez un vrai hébergeur** |
+| 3 | Règle « aucun appel » ; photos et messages vocaux décodés dans un processus isolé ; vue unique ; liens sans aperçu | audit de l'APK en CI, tests Robolectric ; isolation réelle **à vérifier sur appareil** |
+| 4 | Groupes à l'écran ; reprise de poignée de main ; B7 ; boîtes de groupe renouvelables | tests du cœur, fuzzing des nouveaux formats |
+| 5 | Avertissement clavier tiers et services d'accessibilité ; français et anglais ; accessibilité ; documents de reconstruction, distribution, maintenance, liste du propriétaire | tests Robolectric ; documents non exécutables ici (F-Droid, `apksigcopier`) |
+
+### Règles §1 et §1 bis
+
+Le tableau « Règles anti-compromission » ci-dessus reste exact ; aucune règle n'a d'exception connue.
+Ajouts depuis la tâche 25 : règle 11 (aucun appel : audit de l'APK et test de la permission micro) ;
+A4 étendu aux nouveaux messages (`Move`, `Renew`, avis de boîte de groupe : aucun ne déclenche autre
+chose que l'étape de protocole prévue, tests dédiés) ; D12 et D13 inchangés (aucun code dynamique,
+aucun canal de mise à jour).
+
+### Risques restants, par ordre d'importance
+
+1. **Aucun essai sur un vrai téléphone.** Tout ce qui dépend d'Android réel est non vérifié : keystore
+   matériel, survie du facteur écran éteint, isolation du processus des médias, enregistrement vocal,
+   réveils UnifiedPush, TalkBack. Protocoles : `docs/DEVICE_TESTING.md` §1 à §8.
+2. **Aucun audit externe.** Obligatoire avant toute diffusion (CLAUDE.md §10).
+3. **Partie maison du protocole non vérifiée formellement** (files, poignée de main et reprise, `Move`,
+   `Renew`, rotation, boîtes de groupe) : couverte par des tests et du fuzzing seulement. Étude
+   `docs/studies/P5_2_VERIFICATION_FORMELLE.md`, en attente de décision.
+4. **Métadonnées** : RT-15 accepté en mode Rapide et dans les groupes ; RT-17 seulement atténué, un
+   utilisateur à un seul relais reste exposé ; pas de ponts Tor (l'usage de Tor est visible) ; adversaire
+   global hors périmètre.
+5. **Coffre** : pas de protection contre le retour à une ancienne copie (RT-14).
+6. **Code C exposé au réseau** (zstd, lzma par l'annuaire Tor ; ring) et décodeur Opus qui panique sur
+   un paquet piégé (RT-20, contenu par l'isolation, non signalé à son auteur).
+7. **Disponibilité** : un relais peut être rempli par un attaquant bien équipé (RT-06, limite) ; un
+   relais redémarré perd ses files (rétablissement automatique seulement si les deux sens sont sur des
+   relais différents).
+8. **Distribution** : aucune clé de signature, aucune release, recette F-Droid non testée, image Docker
+   du relais non reproductible.
+9. **Fonctions absentes** : export de sauvegarde ; pièces jointes dans les groupes ; délai propre aux
+   étapes de poignée de main en attente.
+
+### Décisions attendues du propriétaire
+
+Neuf études (`docs/studies/` : P3_3, P3_4, P3_5, P3_7, P4_4, P4_5, P4_6, P4_7, P5_2), le choix du
+décodeur Opus et l'accord pour signaler son défaut, puis tout `docs/OWNER_CHECKLIST.md`. Rien n'est
+codé sur ces points et rien n'est publié.
+
