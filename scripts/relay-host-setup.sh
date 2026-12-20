@@ -129,8 +129,10 @@ EOF
       || sed -i '1i Include /etc/ssh/sshd_config.d/00-pm-relay.conf' /etc/ssh/sshd_config
     install -d -m 755 /run/sshd
     sshd -t
-    sshd -T | grep -qx 'passwordauthentication no' || fail "SSH accepte encore les mots de passe"
-    sshd -T | grep -qx 'loglevel QUIET' || fail "SSH journalise encore les connexions"
+    local effective
+    effective=$(sshd -T)
+    grep -qx 'passwordauthentication no' <<< "$effective" || fail "SSH accepte encore les mots de passe"
+    grep -qx 'loglevel QUIET' <<< "$effective" || fail "SSH journalise encore les connexions"
     systemctl try-reload-or-restart ssh.service 2> /dev/null || true
   else
     systemctl disable -q --now ssh.socket ssh.service 2> /dev/null || true

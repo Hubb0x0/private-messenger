@@ -27,8 +27,9 @@ systemctl is-enabled -q nftables || fail "pare-feu non rétabli au démarrage"
 if has_ssh_key; then
   grep -q 'tcp dport 22 accept' <<< "$rules" || fail "SSH fermé malgré une clé"
   install -d -m 755 /run/sshd
-  sshd -T 2> /dev/null | grep -qx 'passwordauthentication no' || fail "SSH accepte les mots de passe"
-  sshd -T 2> /dev/null | grep -qx 'loglevel QUIET' || fail "SSH journalise les connexions"
+  effective=$(sshd -T 2> /dev/null)
+  grep -qx 'passwordauthentication no' <<< "$effective" || fail "SSH accepte les mots de passe"
+  grep -qx 'loglevel QUIET' <<< "$effective" || fail "SSH journalise les connexions : $(grep -i '^loglevel' <<< "$effective")"
 else
   ! grep -q 'dport' <<< "$(grep -v 'udp dport 546' <<< "$rules")" || fail "un port est ouvert"
   ! systemctl is-active -q ssh.service ssh.socket || fail "SSH actif sans clé"
@@ -47,7 +48,8 @@ if docker run --rm --entrypoint timeout "$tor_image" 5 bash -c "exec 3<>/dev/tcp
 fi
 
 # 2. Journaux.
-systemd-analyze cat-config systemd/journald.conf | grep -qx 'Storage=volatile' || fail "journal écrit sur le disque"
+journald=$(systemd-analyze cat-config systemd/journald.conf)
+grep -qx 'Storage=volatile' <<< "$journald" || fail "journal écrit sur le disque"
 [ ! -d /var/log/journal ] || fail "/var/log/journal existe"
 ! dpkg -s rsyslog > /dev/null 2>&1 || fail "rsyslog installé"
 [ "$(readlink /var/log/wtmp)" = /dev/null ] || fail "registre des connexions conservé"
