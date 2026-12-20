@@ -1954,3 +1954,9 @@ plus). Limite assumée : un défaut de notre code qui se manifesterait par une e
 *intermittente* pourrait passer à la deuxième tentative ; chaque relance est écrite dans le journal du
 job (« panne de réseau reconnue »), et un défaut systématique échoue toujours aux trois. Toute autre
 erreur (cryptographique, affirmation fausse) échoue à la première tentative (testé).
+
+**Dépendance de test : `androidx.test.espresso:espresso-core` 3.7.0** (Apache-2.0), `androidTest`
+seulement, jamais dans l'APK livré. Raison : la version 3.5.0 tirée par `compose ui-test-junit4` appelle
+`InputManager.getInstance`, retirée d'Android 16 ; toutes les étapes échouaient d'emblée sur l'émulateur
+API 37. Alternative écartée : ne tester que l'API 34. Empreintes ajoutées à `verification-metadata.xml`
+(avec `error_prone_annotations` 2.30.0, tirée par Espresso).

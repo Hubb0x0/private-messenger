@@ -109,4 +109,7 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    // Espresso 3.5 (tiré par compose ui-test) appelle une méthode retirée d'Android 16 : les étapes
+    // échouaient sur l'émulateur API 37 (InputManager.getInstance). Version corrigée, tests seulement.
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }
