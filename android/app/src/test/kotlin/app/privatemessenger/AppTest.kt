@@ -176,7 +176,7 @@ class AppTest {
         click("invite")
         rule.onNodeWithTag("invite-link").assertTextContains("pm://invite/", substring = true)
         rule.onNodeWithTag("qr").assertIsDisplayed()
-        rule.onNodeWithTag("own-fingerprint").assertTextEquals(OWN_FINGERPRINT)
+        rule.onNodeWithTag("own-fingerprint").performScrollTo().assertTextEquals(OWN_FINGERPRINT)
         rule.runOnUiThread { model.back() }
         rule.waitForIdle()
         rule.onNodeWithText("Invitations en attente de réponse : 1").assertIsDisplayed()
@@ -286,6 +286,9 @@ class AppTest {
         click("accept-cancel")
         rule.onNodeWithTag("accept-review").assertIsDisplayed()
         assertTrue(state.contacts.isEmpty())
+        // « Annuler » vide les champs (rien de l'invitation refusée ne reste à l'écran) : on ressaisit.
+        type("contact-name", "Alice")
+        type("invite-input", "pm://invite/fake")
         click("accept-review")
         click("accept-confirm")
         assertEquals("Alice", state.contacts.single().name)

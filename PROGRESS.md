@@ -1113,12 +1113,11 @@ Revue §7 : aucune primitive ; entrée bornée ; aucun `unwrap` ; aucun log ; au
 limite documentée (dépôt hors créneau au déverrouillage, événement rare).
 
 ## A4 — Durcissement du scan QR
-Statut : **bloquée** (3 échecs consécutifs de la boucle, règle §6) : 2 erreurs de compilation Kotlin
-(constante dans le mauvais objet compagnon, import `assertTextEquals` manquant), puis 2 tests Robolectric
-en échec : `an_invitation_is_accepted_only_after_confirming_fingerprint_and_relay` (après « Annuler », les
-champs de l'écran « Accepter » sont vidés, le test les supposait conservés) et
-`touches_through_an_overlay_are_ignored` (l'empreinte ajoutée sur l'écran d'invitation repousse le lien
-hors de l'écran). En attente des instructions du propriétaire. Tests Rust : verts.
+Statut : terminée (après 3 échecs, reprise sur décision du propriétaire : test qui ressaisit les champs
+après « Annuler », empreinte placée sous le lien ; DECISIONS).
+Résultat boucle : build ✅ (0 warning) tests ✅ (Rust ; Android 40 tests) clippy ✅ fmt ✅ audit ✅ deny ✅
+semgrep ✅ (nouvelle règle `no-camera-capture-android`) APK ✅ lint ✅ fuzz `scanned_fingerprint` ✅ revue ✅
+démo ✅ (tests).
 Plan : classement des QR dans le cœur (`scan_qr`, sans effet : invitation avec empreinte et relais,
 vérification, ignoré) ; filtre de forme et borne de taille côté Android avant le cœur ; écran de
 confirmation obligatoire (invitation : empreinte et relais ; vérification : « Comparer ») ; empreinte de

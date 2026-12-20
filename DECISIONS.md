@@ -1348,4 +1348,9 @@ Ce qui change et pourquoi les anciens tests étaient faux pour le nouveau compor
 - `AppTest.addContact` : « Accepter » passe désormais par l'écran de confirmation (`accept-review`, puis
   `accept-confirm`) ; `invitation_is_shown_as_link_and_qr` cherche le préfixe réel et vérifie l'empreinte.
 Aucun test n'est désactivé ; quatre tests Android et un test Rust sont ajoutés.
+Après les trois échecs de la boucle (décision du propriétaire) : « Annuler » sur l'écran de confirmation
+**vide** les champs de l'écran « Accepter » (comportement voulu : rien de l'invitation refusée ne reste
+affiché) ; le nouveau test supposait l'inverse, il ressaisit donc les champs. L'empreinte de l'écran
+d'invitation est placée **sous** le lien, pour que le test anti-superposition RT-08 (inchangé) trouve le
+lien à l'écran.
 Nouvelle règle semgrep `no-camera-capture-android` (aucune capture d'image ou de vidéo dans l'app).

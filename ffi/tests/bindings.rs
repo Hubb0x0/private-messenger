@@ -452,7 +452,10 @@ fn scanned_qr_codes_are_classified_without_any_effect() {
     assert_eq!(b.scan_qr(qr.clone()), ScannedQr::Verification { code: qr });
 
     // Tout le reste est ignoré, sans détail.
-    let too_long = format!("{link}{}", "A".repeat(usize::try_from(MAX_QR_BYTES).unwrap()));
+    let too_long = format!(
+        "{link}{}",
+        "A".repeat(usize::try_from(MAX_QR_BYTES).unwrap())
+    );
     for junk in [
         Vec::new(),
         b"https://exemple.org/".to_vec(),

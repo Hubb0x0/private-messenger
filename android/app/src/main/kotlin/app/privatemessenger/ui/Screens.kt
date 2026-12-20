@@ -261,12 +261,12 @@ private fun InviteScreen(model: AppModel, link: String, fingerprint: String) {
                     "Il ne sert qu'une fois et expire dans 7 jours.",
             )
             QrImage(link.toByteArray(Charsets.ISO_8859_1))
+            Text(link, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("invite-link"))
+            CopyButton(link)
             if (fingerprint.isNotEmpty()) {
                 Text("Votre empreinte (votre contact doit voir la même avant d'accepter) :")
                 Text(fingerprint, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("own-fingerprint"))
             }
-            Text(link, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("invite-link"))
-            CopyButton(link)
         }
     }
 }
