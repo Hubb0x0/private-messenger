@@ -1497,7 +1497,7 @@ Demande du propriétaire : installer un relais sans ordinateur ni commande. Choi
   toucher au relais.
 - **Pare-feu nftables, table à part** (`inet pm_filter`, entrée refusée par défaut) pour ne pas effacer
   les règles de Docker. **SSH fermé par défaut** : il n'est ouvert que si une clé publique a été fournie
-  à la création du serveur, et alors par clé uniquement, `LogLevel QUIET`. Sans SSH, l'adresse `.onion`
+  à la création du serveur, et alors par clé uniquement, `LogLevel QUIET` (réglages inclus en tête de `sshd_config`, vérifiés après écriture). Sans SSH, l'adresse `.onion`
   s'affiche sur la console de l'hébergeur (`/etc/issue`).
 - **Journaux** : journald en mémoire (16 Mio, un jour), rsyslog retiré, registres de connexion vers
   `/dev/null`, pilote de journaux Docker `none`.

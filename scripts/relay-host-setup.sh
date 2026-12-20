@@ -115,7 +115,7 @@ EOF
 step_ssh() {
   if has_ssh_key; then
     install -d -m 755 /etc/ssh/sshd_config.d
-    cat > /etc/ssh/sshd_config.d/10-pm-relay.conf << 'EOF'
+    cat > /etc/ssh/sshd_config.d/00-pm-relay.conf << 'EOF'
 # Écrit par scripts/relay-host-setup.sh : connexion par clé uniquement, aucun journal de connexion.
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -123,9 +123,14 @@ PermitRootLogin prohibit-password
 X11Forwarding no
 LogLevel QUIET
 EOF
-    chmod 644 /etc/ssh/sshd_config.d/10-pm-relay.conf
+    chmod 644 /etc/ssh/sshd_config.d/00-pm-relay.conf
+    # sshd retient la première valeur lue : nos réglages sont inclus en tête du fichier principal.
+    grep -qxF 'Include /etc/ssh/sshd_config.d/00-pm-relay.conf' /etc/ssh/sshd_config \
+      || sed -i '1i Include /etc/ssh/sshd_config.d/00-pm-relay.conf' /etc/ssh/sshd_config
     install -d -m 755 /run/sshd
     sshd -t
+    sshd -T | grep -qx 'passwordauthentication no' || fail "SSH accepte encore les mots de passe"
+    sshd -T | grep -qx 'loglevel QUIET' || fail "SSH journalise encore les connexions"
     systemctl try-reload-or-restart ssh.service 2> /dev/null || true
   else
     systemctl disable -q --now ssh.socket ssh.service 2> /dev/null || true
