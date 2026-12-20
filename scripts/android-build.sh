@@ -51,4 +51,9 @@ cargo run -q -p pm-ffi-bindgen -- generate --library "${CARGO_TARGET_DIR:-target
 cd android
 # ANDROID_CHECKS="" : APK seul (build reproductible, scripts/reproducible-build.sh).
 # shellcheck disable=SC2086
-gradle --no-daemon "${@:-assembleRelease}" ${ANDROID_CHECKS-testDebugUnitTest lintDebug}
+# Nouvelle tentative de la CI après une panne de réseau (scripts/ci-retry.sh) : Gradle garde en cache
+# le souvenir d'un greffon ou d'un module « introuvable », ce qui condamnait les tentatives suivantes.
+# La vérification des empreintes (verification-metadata.xml) reste appliquée à tout ce qui est téléchargé.
+refresh=()
+[ "${CI_RETRY_ATTEMPT:-1}" -gt 1 ] && refresh=(--refresh-dependencies)
+gradle --no-daemon "${refresh[@]}" "${@:-assembleRelease}" ${ANDROID_CHECKS-testDebugUnitTest lintDebug}

@@ -1848,3 +1848,50 @@ corriger dans les textes de l'application lors de la relecture de la partie 5.
   tiennent avec une police doublée (alternative écartée : un menu « ⋮ » de plus, qui cache des actions).
 - **Limite** : rien n'a été essayé avec TalkBack sur un appareil ; la traduction anglaise n'a pas été
   relue par une personne de langue maternelle anglaise (`docs/ACCESSIBILITY.md`).
+
+## Suite du plan — partie A : émulateurs, CI fiable
+
+**Dépendances ajoutées (essais instrumentés uniquement : aucune n'entre dans l'APK publié)**
+
+| Bibliothèque | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `androidx.test:runner` | 1.7.0 | Apache-2.0 | Lanceur des étapes sur émulateur (`am instrument`), une étape par appel. | Orchestrator (une dépendance et un APK de plus, inutile : le script hôte isole déjà chaque étape). |
+| `androidx.test.ext:junit` | 1.3.0 | Apache-2.0 | `AndroidJUnit4`, exigé par la règle de test Compose. | Aucune : c'est la pièce standard. |
+| `androidx.compose.ui:ui-test-junit4` (côté `androidTest`) | celle de la nomenclature Compose déjà figée | Apache-2.0 | Piloter la vraie `MainActivity` par ses étiquettes de test ; déjà utilisée par les tests Robolectric. | Espresso (aveugle à Compose) ; UI Automator (piloterait par textes affichés, fragile, et une dépendance de plus). |
+
+Entrées transitives ajoutées à `verification-metadata.xml` (empreintes SHA-256 figées) : `espresso-idling-resource` 3.5.0,
+`androidx.test.services:storage` 1.6.0, `kotlinx-coroutines-test` 1.9.0. L'audit de l'APK publié
+(`scripts/apk-audit.py`) passe toujours : ces bibliothèques ne sont que dans l'APK d'essai.
+
+**Choix**
+- *Étapes dans le processus de l'application* (règle de test Compose, vrai cœur Rust, vrai facteur, vrai Tor, vrais
+  relais), une étape par lancement : Android arrête l'application entre deux étapes, donc chaque étape repart de
+  l'écran de phrase de passe, comme un utilisateur. Écartés : UI Automator seul (ne voit pas l'état interne
+  nécessaire pour attendre sans délais fixes) ; un service d'essai dans l'application (code d'essai dans l'APK
+  publié, contraire à la règle 8).
+- *Images AOSP « default »* (API 34 et 37, `x86_64`) : sans services Google, et `adb root` permet de vérifier
+  depuis l'extérieur que le processus principal n'a aucune connexion réseau.
+- *Bibliothèque `x86_64` dans l'APK de debug seulement* (`PM_EMULATOR_ABI`) : l'APK publié reste `arm64-v8a` seul.
+- *Fréquence* : chaque nuit, à chaque poussée sur `main`, et sur les branches `emu/**` ; pas à chaque commit
+  (une à deux heures de Tor réel).
+- *Limites assumées* (détail dans `docs/LOCAL_EMULATOR.md`, § 6) : pas de vrai QR, sélecteur de photos non piloté,
+  micro muet, et le scénario « réinstallation chez B » vérifie ce qui se produit réellement (B revient en
+  inconnu) et non un « changement de clé », impossible par ce chemin.
+
+**CI fiable**
+- `scripts/ci-retry.sh` : au plus 5 tentatives, seulement si la sortie contient un motif de panne de réseau
+  (dépôt Maven injoignable, « relais injoignable ») ; tout autre échec sort aussitôt. Testé par
+  `scripts/ci-retry-test.sh`, lancé en CI.
+- *Greffon Kotlin « introuvable »* (trois occurrences le 2026-12-20, dont une qui a résisté à trois tentatives) :
+  Gradle garde en cache le souvenir d'un module introuvable. Les tentatives suivantes passent maintenant
+  `--refresh-dependencies` (`CI_RETRY_ATTEMPT`). La vérification des empreintes n'est pas relâchée.
+- *Attente des services onion* (`scripts/wait-onion.py`) avant les tests « Tor réel ».
+
+**Test corrigé (règle 6) : `a2_latency_is_that_of_the_rhythm_alone`**
+Ce test mesure une moyenne sur une simulation aléatoire et exige ±10 %. En Équilibré il ne simulait que 8 jours
+(575 messages) : l'erreur type de la moyenne (≈ 3,8 s pour 90 s attendus) plaçait le seuil à 2,4 écarts-types,
+soit un échec au hasard environ une fois sur soixante (CI du 2026-12-20 : moyenne 100 s). Le test était donc
+faux par sa taille d'échantillon, pas le code mesuré. Correction : 24 jours (≈ 1 700 messages, seuil à plus de
+4 écarts-types) ; le seuil de 10 % et la valeur attendue ne changent pas. Trois passes locales : 91, 94, 94 s.
+Les passes donnent une moyenne un peu au-dessus de 90 s (Discret : 452 à 476 s pour 450) : biais possible de
+quelques pour cent du modèle « 60 s + 30 s », à regarder ; il reste loin du seuil.

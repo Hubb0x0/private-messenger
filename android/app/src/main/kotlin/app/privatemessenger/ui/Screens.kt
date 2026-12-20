@@ -1215,6 +1215,15 @@ private fun RhythmScreen(model: AppModel, first: Boolean) {
                 Text(modeCost(m), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 40.dp))
             }
             Text(stringResource(R.string.rhythm_notes), style = MaterialTheme.typography.bodySmall)
+            // RT-17 : le mode Discret ne tient sa promesse qu'avec deux relais, un par sens.
+            if (s.mode == CourierMode.DISCREET && s.relayWarning) {
+                Text(
+                    stringResource(R.string.rhythm_relay_warning),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("rhythm-relay-warning").semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             BatteryBanner(model)
             if (first) {
                 Button(onClick = { model.show(Screen.Contacts) }, Modifier.testTag("rhythm-done")) { Text(stringResource(R.string.common_continue)) }

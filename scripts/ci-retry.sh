@@ -42,6 +42,9 @@ while :; do
   echo "ci-retry : panne de réseau reconnue à la tentative $attempt/$max :" >&2
   grep -Em 3 -- "$pattern" "$log" | cut -c1-200 >&2
   attempt=$((attempt + 1))
+  # Les commandes qui savent contourner un cache (Gradle garde 24 h le souvenir d'un module
+  # « introuvable ») lisent ce numéro de tentative : scripts/android-build.sh.
+  export CI_RETRY_ATTEMPT=$attempt
   sleep "${CI_RETRY_DELAY:-30}"
   echo "ci-retry : tentative $attempt/$max." >&2
 done

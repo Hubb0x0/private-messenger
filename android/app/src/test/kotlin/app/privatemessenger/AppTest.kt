@@ -840,6 +840,26 @@ class AppTest {
     }
 
     /**
+     * RT-17, suite du plan D2 : le mode Discret demande deux relais. Avec un seul, l'écran du rythme
+     * le dit en clair tant que Discret est choisi, et cesse de le dire dès qu'un second relais existe.
+     */
+    @Test
+    fun discreet_mode_with_a_single_relay_warns_on_the_rhythm_screen() {
+        onboard(finish = false)
+        rule.onNodeWithTag("rhythm-relay-warning").performScrollTo().assertTextContains("au moins deux relais", substring = true)
+        click("mode-FAST")
+        assertEquals(0, rule.onAllNodesWithTagCount("rhythm-relay-warning"))
+        click("mode-DISCREET")
+        rule.onNodeWithTag("rhythm-relay-warning").performScrollTo().assertExists()
+        click("rhythm-done")
+        click("settings")
+        type("relay-add", OTHER_RELAY)
+        click("relay-add-button")
+        click("rhythm-open")
+        assertEquals(0, rule.onAllNodesWithTagCount("rhythm-relay-warning"))
+    }
+
+    /**
      * RT-17 : liste de relais (le relais des invitations en tête), avertissement tant qu'il n'y en a
      * qu'un, pauses leurres désactivées par défaut ; chaque réglage est confié aussitôt au facteur.
      */

@@ -268,7 +268,10 @@ fn a2_data_cost_per_conversation_and_day() {
 fn a2_latency_is_that_of_the_rhythm_alone() {
     for (mode, name, expected, days) in [
         (Mode::Discreet, "Discret", 450.0, 30),
-        (Mode::Balanced, "Équilibré", 90.0, 8),
+        // 24 jours : environ 1 700 messages. Avec 8 jours (575 messages), l'écart-type de la moyenne
+        // (≈ 3,8 s) laissait le seuil de 10 % à 2,4 écarts-types : le test échouait au hasard une
+        // fois sur soixante (CI du 2026-12-20, moyenne 100 s). Voir DECISIONS.md, « Suite du plan ».
+        (Mode::Balanced, "Équilibré", 90.0, 24),
     ] {
         let r = run(mode, days, 20 * 60_000);
         let (avg, med) = (mean(&r.latencies), median(&r.latencies));
