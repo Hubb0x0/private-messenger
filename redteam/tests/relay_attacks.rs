@@ -321,3 +321,66 @@ fn rt06_near_full_a_legitimate_queue_still_receives_while_a_hog_is_held() {
         );
     }
 }
+
+/// RT-21 (haute, disponibilité, **ouvert**) — Connexions muettes. Le relais ouvre chaque session par
+/// `Hello` et attend ensuite une commande pendant `idle_timeout_secs` (120 s par défaut), sans rien
+/// demander au client : ni preuve de travail, ni octet. Un attaquant qui ouvre `max_connections`
+/// connexions (1 024 par défaut) et se tait occupe toutes les places ; il lui suffit de rouvrir une
+/// connexion toutes les deux minutes pour tenir le relais fermé, pour un coût nul.
+///
+/// Ce test **affirme que l'attaque réussit aujourd'hui** (comme `rt14_open_finding_*`) : les parades
+/// sont à l'étude (`docs/studies/RT21_CONNEXIONS_MUETTES.md`) et attendent la décision du propriétaire.
+/// Le jour où une parade est codée, ce test doit être inversé : le client légitime doit être servi.
+/// Le mécanisme est montré avec 64 places (au lieu de 1 024) pour ne pas dépendre du nombre de
+/// descripteurs de fichiers de la machine de test ; les valeurs par défaut sont vérifiées à part.
+#[tokio::test]
+async fn rt21_open_finding_silent_connections_lock_out_legitimate_clients() {
+    use std::time::Duration;
+
+    // Les valeurs par défaut qui rendent l'attaque bon marché.
+    let default = Config::default();
+    assert_eq!(default.max_connections, 1024);
+    assert_eq!(default.idle_timeout_secs, 120);
+
+    const SLOTS: usize = 64;
+    let addr = start(Config {
+        listen: "127.0.0.1:0".into(),
+        max_connections: SLOTS,
+        pow_bits: BITS,
+        ..Config::default()
+    })
+    .await;
+
+    // L'attaquant : autant de connexions que de places, chacune reçoit `Hello` puis se tait. Aucune
+    // preuve de travail n'a été calculée, aucune commande envoyée.
+    let mut silent = Vec::new();
+    for _ in 0..SLOTS {
+        silent.push(connect(addr).await.0);
+    }
+
+    // Le client légitime : la connexion TCP aboutit (file d'attente du noyau), mais le relais ne
+    // l'accepte pas ; il n'obtient pas `Hello`, donc ne peut ni déposer ni relever.
+    let mut victim = TcpStream::connect(addr).await.unwrap();
+    let served = tokio::time::timeout(Duration::from_secs(3), read_response(&mut victim)).await;
+    assert!(
+        served.is_err(),
+        "RT-21 ne se reproduit plus : inverser ce test et mettre à jour docs/REDTEAM.md"
+    );
+
+    // Témoin : c'est bien l'occupation des places qui bloque. Dès que l'attaquant lâche une seule
+    // connexion, le client en attente est servi.
+    drop(silent.pop());
+    let served = tokio::time::timeout(Duration::from_secs(3), read_response(&mut victim)).await;
+    assert!(matches!(served, Ok(Some(Response::Hello { .. }))));
+
+    // Et l'attaquant reprend la place aussitôt, sans plus d'effort.
+    drop(victim);
+    let (again, _) = connect(addr).await;
+    silent.push(again);
+    let mut second = TcpStream::connect(addr).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), read_response(&mut second))
+            .await
+            .is_err()
+    );
+}

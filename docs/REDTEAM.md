@@ -482,6 +482,22 @@ illisible ». Règle semgrep `voice-decoder-only-in-sandbox`.
 **Reste ouvert** : signaler le défaut à l'auteur du crate (action extérieure : accord du propriétaire) ;
 le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
 
+### RT-21 — Connexions muettes : le relais n'accepte plus personne (haute, disponibilité, ouvert)
+**Signalé par** : le propriétaire.
+**Fait** : le relais accepte 1 024 connexions à la fois et garde 120 s une connexion qui ne dit rien,
+avant toute preuve de travail. 1 024 connexions muettes, rouvertes toutes les deux minutes, ferment le
+relais à tous, pour un coût nul. Derrière Tor, il faut 128 circuits (8 flux par circuit) : à la portée
+d'un seul ordinateur. Aucun message n'est lu ni perdu : c'est une panne de service.
+**Test** (`rt21_open_finding_silent_connections_lock_out_legitimate_clients`) : il **affirme que
+l'attaque réussit** (64 places au lieu de 1 024 pour ne pas dépendre de la machine de test ; les
+valeurs par défaut sont vérifiées à part) ; témoin : une seule place rendue suffit à servir le client.
+**Constat annexe** : sans attaquant, une file active occupe une place presque en permanence ; 1 024
+places ne servent que quelques centaines d'utilisateurs.
+**Parades** : étude `docs/studies/RT21_CONNEXIONS_MUETTES.md` (délai court avant la première commande,
+éviction des connexions sans commande valide, plus de places, limites côté Tor, preuve de travail dès
+la connexion). Recommandation : éviction + plus de places, sans changement de protocole. **Rien n'est
+codé** : décision du propriétaire attendue.
+
 ## Scénarios essayés sans faille trouvée
 
 | Scénario | Ce qui a été tenté | Résultat | Test |
