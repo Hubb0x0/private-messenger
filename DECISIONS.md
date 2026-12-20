@@ -1927,3 +1927,19 @@ messages qui changent l'état d'une conversation sont enregistrés avant d'être
 **Second relais d'essai.** `relay/tests/torrc.second` est une copie de `relay/tor/torrc` à l'adresse
 interne près (le script des relais vérifie l'égalité). La première version passait l'adresse en ligne de
 commande, ce que tor refuse pour un service onion ; et le script masquait l'échec (`echo "…$(…)"`).
+
+## Refus permanents (rappel regroupé, suite du plan C5)
+
+Ces fonctions ne seront pas ajoutées. Certaines figuraient déjà dans « Ce qui n'est PAS repris de
+Signal » ; les autres n'étaient écrites nulle part. Les rouvrir demande une décision explicite du
+propriétaire, inscrite ici.
+
+| Fonction | Raison | Ce qui le vérifie |
+|---|---|---|
+| Appels audio ou vidéo | Règle 11. Un appel révèle horaires et durées, impose WebRTC, passe mal par Tor. | Audit de l'APK (aucune bibliothèque d'appel), test de la permission du microphone, règle semgrep `no-call-libraries-android`. |
+| Partage de position (ponctuel ou en continu) | La position est la donnée la plus dangereuse pour les personnes visées ; l'application ne demande aucune permission de localisation et ne doit jamais avoir de raison de le faire. | Test du manifeste (aucune permission de localisation), audit de l'APK. |
+| Partage d'écran | C'est un appel vidéo sous un autre nom (même bibliothèque, même flux en temps réel), et l'inverse de `FLAG_SECURE`. | Règle 11 et ses deux tests ; aucune permission de capture d'écran dans le manifeste. |
+| Salons publics, groupes ouverts, annuaire | Un salon public demande un identifiant stable et un serveur qui connaît ses membres : contraire aux règles 2 et 4 et au modèle des files par contact. Les groupes restent fermés, par invitation d'un contact. | Liste fermée des types de messages (A3) : aucun message « rejoindre par nom ». |
+| Portefeuille, paiements, cryptomonnaies | Hors mission ; ajoute des tiers, des obligations légales, des clés d'une autre nature et une grande surface d'attaque. | Aucune dépendance de ce type (`cargo deny`, audit de l'APK). |
+| Aperçus de liens | L'appareil contacterait le site (fuite d'adresse et d'horaire) et analyserait une page hostile. | Test et règle semgrep `no-link-previews-or-remote-content-android`. |
+| Contenu distant (images, GIF, autocollants, polices chargés depuis Internet) | Même fuite, plus des décodeurs exposés. Tout ce que l'application affiche vient d'un message chiffré ou de l'APK. | Même règle semgrep ; le processus principal n'a aucun accès réseau (test). |
