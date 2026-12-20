@@ -44,7 +44,8 @@ Objectif de conception, à confirmer par un audit externe (voir `docs/THREAT_MOD
 
 - **Téléphone déjà compromis** (logiciel espion, accès root) ou déverrouillé entre de mauvaises mains : il
   voit ce que vous voyez. GrapheneOS est recommandé ; l'application avertit si le correctif de sécurité
-  du système est trop ancien.
+  du système est trop ancien, si votre clavier vient d'une application installée ou si un service
+  d'accessibilité est actif (deux moyens courants de lire ce que vous tapez ou voyez).
 - **Vos contacts** : captures d'écran, transferts, appareil d'un contact saisi.
 - **Adversaire global** capable d'observer tout Internet : Tor et le bruit de trafic atténuent la
   corrélation temporelle, sans l'éliminer.

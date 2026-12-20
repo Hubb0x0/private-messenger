@@ -792,6 +792,53 @@ class AppTest {
     }
 
     /**
+     * Partie 5 : un clavier installé par une application et un service d'accessibilité actif sont
+     * signalés avant même la création du compte (la phrase de passe va être tapée) ; coffre ouvert,
+     * « J'ai compris » masque l'avertissement, qui revient dès que quelque chose change.
+     */
+    @Test
+    fun third_party_keyboard_and_accessibility_services_are_announced() {
+        rule.onNodeWithTag("keyboard-warning").assertDoesNotExist()
+        rule.onNodeWithTag("accessibility-warning").assertDoesNotExist()
+        val keyboard = LocalComponent("com.example.clavier", "Clavier Malin", system = false)
+        app.threats = LocalThreats(keyboard, emptyList())
+        rule.runOnUiThread { model.onForeground() }
+        rule.onNodeWithTag("keyboard-warning").assertTextContains("Clavier Malin (com.example.clavier)", substring = true)
+        rule.onNodeWithTag("threat-ack").assertDoesNotExist()
+
+        onboard()
+        rule.onNodeWithTag("keyboard-warning").assertIsDisplayed()
+        click("threat-ack")
+        rule.onNodeWithTag("keyboard-warning").assertDoesNotExist()
+        assertEquals("k:com.example.clavier", state.prefs["local_threats_read"])
+
+        // Verrouillé : toujours affiché, sans bouton. Déverrouillé : déjà lu, masqué.
+        click("lock")
+        rule.onNodeWithTag("keyboard-warning").assertIsDisplayed()
+        rule.onNodeWithTag("threat-ack").assertDoesNotExist()
+        type("passphrase", PASS)
+        click("unlock")
+        rule.onNodeWithTag("keyboard-warning").assertDoesNotExist()
+
+        // Un service d'accessibilité apparaît : l'avertissement revient au retour dans l'application.
+        val reader = LocalComponent("com.example.lecteur", "Lecteur", system = true)
+        app.threats = LocalThreats(keyboard, listOf(reader))
+        rule.runOnUiThread { model.onForeground() }
+        rule.onNodeWithTag("keyboard-warning").assertIsDisplayed()
+        rule.onNodeWithTag("accessibility-warning")
+            .assertTextContains("Lecteur (com.example.lecteur) [fourni avec le système]", substring = true)
+        click("threat-ack")
+        rule.onNodeWithTag("accessibility-warning").assertDoesNotExist()
+
+        // Clavier du système, plus de service : rien à signaler, même verrouillé.
+        app.threats = LocalThreats(keyboard.copy(system = true), emptyList())
+        rule.runOnUiThread { model.onForeground() }
+        click("lock")
+        rule.onNodeWithTag("keyboard-warning").assertDoesNotExist()
+        rule.onNodeWithTag("accessibility-warning").assertDoesNotExist()
+    }
+
+    /**
      * RT-17 : liste de relais (le relais des invitations en tête), avertissement tant qu'il n'y en a
      * qu'un, pauses leurres désactivées par défaut ; chaque réglage est confié aussitôt au facteur.
      */

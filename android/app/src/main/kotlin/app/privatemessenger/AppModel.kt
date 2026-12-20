@@ -172,6 +172,8 @@ class AppModel(
     private val mediaIo: CoroutineDispatcher = io,
     /** Messages vocaux : codec Rust, microphone, lecture. */
     private val voice: VoiceKit? = null,
+    /** Clavier et services d'accessibilité actifs sur le téléphone. */
+    private val threats: LocalThreatSource? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -242,6 +244,31 @@ class AppModel(
      */
     val unlocked: Boolean get() = backend != null
 
+    /** Clavier tiers et services d'accessibilité actifs, relus à chaque retour au premier plan. */
+    var localThreats by mutableStateOf(threats?.read() ?: LocalThreats.NONE)
+        private set
+
+    /** Ce que l'utilisateur a déjà lu (« J'ai compris »), tel que [LocalThreats.signature] le décrit. */
+    private var threatsRead by mutableStateOf("")
+
+    /**
+     * Avertissement à afficher, ou `null`. Coffre fermé, il s'affiche toujours (la phrase de passe va
+     * être tapée) ; coffre ouvert, seulement tant qu'il n'a pas été lu ou si quelque chose a changé.
+     */
+    val threatWarning: LocalThreats?
+        get() = localThreats.takeIf { it.any && (!unlocked || it.signature() != threatsRead) }
+
+    /** Relit le clavier et les services d'accessibilité actifs. */
+    fun refreshThreats() {
+        localThreats = threats?.read() ?: LocalThreats.NONE
+    }
+
+    /** « J'ai compris » : l'avertissement ne revient que si le clavier ou les services changent. */
+    fun acknowledgeThreats() {
+        val read = localThreats.signature()
+        act({ it.setPreference(PREF_THREATS_READ, read) }) { threatsRead = read }
+    }
+
     /** Exemption d'optimisation de la batterie accordée (obligatoire en Discret et Équilibré). */
     val batteryExempt: Boolean get() = battery?.granted() ?: true
 
@@ -309,6 +336,8 @@ class AppModel(
             if (b.relays().isEmpty() && relay.isNotBlank()) runCatching { b.setRelays(listOf(relay)) }
             readSettings(b)
         }
+        threatsRead = withContext(io) { b.preference(PREF_THREATS_READ).orEmpty() }
+        refreshThreats()
         backend = b
         lastInteraction = clock()
         backgroundSince = null
@@ -354,6 +383,7 @@ class AppModel(
     private fun autoLock() = lock()
 
     private fun hideState() {
+        threatsRead = ""
         stopVoice()
         viewOnce = false
         groups = emptyList()
@@ -384,6 +414,7 @@ class AppModel(
 
     /** L'application revient au premier plan : verrouille si l'absence a dépassé le délai. */
     fun onForeground() {
+        refreshThreats()
         notifier?.clearMessages()
         val since = backgroundSince ?: return
         backgroundSince = null
@@ -1396,6 +1427,7 @@ class AppModel(
         const val MAX_IMAGE_SOURCE_BYTES = app.privatemessenger.sandbox.ImageSandbox.MAX_INPUT
 
         private const val PREF_RELAY = "relay"
+        private const val PREF_THREATS_READ = "local_threats_read"
         private const val PREF_GROUP_NAME = "group_name_"
         private const val PREF_GROUP_ALIAS = "group_alias"
 

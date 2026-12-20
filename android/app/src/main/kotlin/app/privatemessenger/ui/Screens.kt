@@ -162,6 +162,7 @@ private fun OnboardingScreen(model: AppModel) {
             "Aucun numéro, aucun e-mail : votre identité est créée sur cet appareil. " +
                 "Choisissez une phrase de passe ; elle ne peut pas être récupérée si vous l'oubliez.",
         )
+        ThreatBanner(model)
         IncognitoField(pass, "Phrase de passe (12 caractères au moins)", "passphrase", password = true)
         IncognitoField(confirm, "Confirmez la phrase de passe", "confirm", password = true)
         IncognitoField(relay, "Relais (adresse .onion:port)", "relay")
@@ -178,6 +179,7 @@ private fun UnlockScreen(model: AppModel) {
     val pass = remember { FieldHandle() }
     Page {
         Text("Application verrouillée", style = MaterialTheme.typography.headlineSmall)
+        ThreatBanner(model)
         IncognitoField(pass, "Phrase de passe", "passphrase", password = true)
         Button(
             onClick = { model.unlock(pass.takeSecret()) },
@@ -206,7 +208,10 @@ private fun ContactsScreen(model: AppModel) {
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("patch-warning"),
             )
         }
-        Column(Modifier.padding(horizontal = 16.dp)) { BatteryBanner(model) }
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            ThreatBanner(model)
+            BatteryBanner(model)
+        }
         Text(
             when (model.online) {
                 null -> "Facteur : démarrage…"
@@ -1280,6 +1285,27 @@ internal fun facteurSummary(s: FacteurStats): String {
 }
 
 /** Exemption de batterie manquante alors qu'elle est obligatoire (Discret, Équilibré). */
+/**
+ * Clavier installé par une application, service d'accessibilité actif : l'application ne peut pas les
+ * empêcher de voir ce qui est tapé ou affiché, elle avertit. Coffre ouvert, « J'ai compris » masque
+ * l'avertissement jusqu'au prochain changement.
+ */
+@Composable
+internal fun ThreatBanner(model: AppModel) {
+    val threats = model.threatWarning ?: return
+    threats.keyboardWarning()?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("keyboard-warning"))
+    }
+    threats.accessibilityWarning()?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("accessibility-warning"))
+    }
+    if (model.unlocked) {
+        TextButton(onClick = { model.acknowledgeThreats() }, Modifier.testTag("threat-ack")) {
+            Text("J'ai compris, ne plus afficher")
+        }
+    }
+}
+
 @Composable
 internal fun BatteryBanner(model: AppModel) {
     if (model.settings.mode == CourierMode.FAST || model.batteryExempt) return

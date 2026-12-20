@@ -1798,3 +1798,24 @@ corriger dans les textes de l'application lors de la relecture de la partie 5.
   (le nombre compte maintenant les conversations et les groupes) ; le test vérifie le nouveau texte
   (« 1 file(s) remplacée(s) »). Ce qu'il contrôle ne change pas : un appel au cœur, la table confiée au
   facteur, un message affiché avec le nombre renvoyé.
+
+## Partie 5 — clavier tiers et services d'accessibilité (plan de travail, point 1)
+
+- **Lecture sans permission** : `Settings.Secure` (clavier actif, services d'accessibilité activés) et
+  `AccessibilityManager`. Deux lignes `<queries>` dans le manifeste (actions `android.view.InputMethod`
+  et `android.accessibilityservice.AccessibilityService`) permettent, depuis Android 11, de savoir si
+  l'application concernée est fournie avec le système. Alternative écartée : la permission
+  `QUERY_ALL_PACKAGES`, bien trop large.
+- **« Tiers » = pas dans l'image du système** (`FLAG_SYSTEM` ou `FLAG_UPDATED_SYSTEM_APP`), comme le
+  demande le plan. Conséquence assumée et documentée : le clavier d'un constructeur n'est pas signalé,
+  alors qu'il peut aussi envoyer des données. Sur GrapheneOS, le clavier d'origine est celui d'AOSP.
+- **Application qu'on ne peut pas examiner** : tenue pour installée par l'utilisateur. On avertit
+  plutôt que de se taire.
+- **Accessibilité** : tout service actif est signalé, même fourni avec le système, parce qu'un tel
+  service lit l'écran par nature. Pour ne pas harceler quelqu'un qui utilise un lecteur d'écran,
+  « J'ai compris » masque l'avertissement tant que rien ne change ; le choix est gardé dans le coffre
+  (aucun stockage en clair ajouté). Sur l'écran verrouillé le coffre est fermé : l'avertissement y
+  reste affiché, sans bouton.
+- **Nom affiché** : il vient d'une autre application ; borné à 48 caractères, sans caractère de
+  contrôle, toujours accompagné du nom de paquet.
+- Aucune dépendance ajoutée. Rien n'est envoyé ni journalisé.

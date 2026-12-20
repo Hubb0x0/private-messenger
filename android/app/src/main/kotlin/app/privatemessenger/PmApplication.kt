@@ -39,11 +39,15 @@ open class PmApplication : Application() {
             media,
             mediaDispatcher(),
             createVoice(media),
+            createThreats(),
         )
     }
 
     /** Le facteur (processus `:facteur`) ; remplacé dans les tests. */
     protected open fun createCourier(): CourierControl = AndroidCourier(this)
+
+    /** Clavier et services d'accessibilité actifs ; remplacé dans les tests. */
+    protected open fun createThreats(): LocalThreatSource = AndroidLocalThreats(this)
 
     /** Bac à sable des médias (processus isolé) ; remplacé dans les tests. */
     protected open fun createMedia(): MediaSandbox = AndroidMediaSandbox(this)

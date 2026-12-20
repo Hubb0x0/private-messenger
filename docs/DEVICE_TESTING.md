@@ -152,3 +152,21 @@ Avec trois téléphones A, B et C, tous contacts de A :
 5. Sur B : menu ⋮ → « Quitter le groupe ». Attendu : confirmation, puis le groupe et ses messages
    disparaissent de B, y compris après verrouillage et réouverture.
 6. Verrouiller puis rouvrir A : l'historique du groupe est toujours là.
+
+## 7. Clavier tiers et services d'accessibilité (partie 5)
+
+Ces avertissements ne sont vérifiés ici que par simulation (Robolectric). Sur un téléphone :
+
+1. Avec le clavier d'origine et aucun service d'accessibilité actif : aucun avertissement rouge sur
+   l'écran verrouillé ni sur la liste des contacts.
+2. Installer un clavier depuis un magasin d'applications, le choisir comme clavier actif, revenir dans
+   l'application. Attendu : « Votre clavier vient d'une application installée : … » avec le nom du
+   clavier, sur l'écran verrouillé (sans bouton) et sur la liste des contacts (avec « J'ai compris, ne
+   plus afficher »).
+3. Appuyer sur « J'ai compris ». Attendu : l'avertissement disparaît de la liste des contacts, y compris
+   après verrouillage puis déverrouillage ; il reste affiché sur l'écran verrouillé.
+4. Activer un service d'accessibilité (TalkBack, par exemple), revenir dans l'application. Attendu :
+   « Service d'accessibilité actif : … » apparaît, et l'avertissement « clavier » revient avec lui.
+5. Remettre le clavier d'origine et désactiver le service. Attendu : plus aucun avertissement.
+6. À noter si le clavier d'origine du téléphone est signalé à tort, ou si un clavier installé ne l'est
+   pas (avec la marque, le modèle et la version d'Android).

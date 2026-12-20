@@ -1442,3 +1442,33 @@ lien intercepté est refusé tout de suite). Règle 10 : arrêt et question. Not
 options et une recommandation : `docs/studies/P4_5_INVITATION_MULTI_RELAIS.md`.
 Risques sécurité : voir la note (§2).
 Résultat boucle : n.a. (aucun code)
+
+## Partie 5 — Phase 8 : durcissement final et préparation à la distribution
+
+### 5.1 Menaces Android locales : claviers tiers et services d'accessibilité
+Statut : terminée
+Plan :
+- [x] Tests d'abord : lecture des réglages du système (`LocalThreatsTest`, Robolectric : clavier
+      installé, clavier du système, application qu'on ne peut pas examiner, services d'accessibilité) ;
+      parcours à l'écran (`AppTest`) : avertissement avant la création du compte et sur l'écran
+      verrouillé, « J'ai compris » coffre ouvert, retour de l'avertissement quand quelque chose change.
+- [x] Code : `LocalThreats.kt` (lecture sans permission), état dans `AppModel` (relu à chaque retour
+      au premier plan et au déverrouillage), bandeau dans `Screens.kt`, deux lignes `<queries>` dans le
+      manifeste.
+Fichiers : `android/app/src/main/kotlin/app/privatemessenger/LocalThreats.kt`, `AppModel.kt`,
+`PmApplication.kt`, `ui/Screens.kt`, `AndroidManifest.xml`, tests, docs (FEATURES, THREAT_MODEL,
+DEVICE_TESTING, DECISIONS).
+Risques sécurité : le nom affiché vient d'une autre application (borné, sans caractère de contrôle) ;
+aucune permission nouvelle, aucune dépendance ; rien n'est envoyé ni journalisé ; le choix « J'ai
+compris » est gardé dans le coffre. L'application ne détecte qu'un clavier ou un service déclaré au
+système : un logiciel espion qui a les droits du système reste hors périmètre (THREAT_MODEL).
+Résultat boucle : build ✅ tests ✅ clippy n.a. audit n.a. semgrep ✅ fuzz n.a. revue ✅ démo ✅
+Notes : modification Android seulement (aucun fichier Rust touché, aucune dépendance) : les étapes
+Rust de la boucle n'ont pas été relancées. Construction Android réussie, lint compris ; 80 tests,
+0 échec (AppTest 49, LocalThreatsTest 5, MediaTest 8, FacteurTest 6, UnitTest 12) ; APK conforme ;
+semgrep : aucun résultat. Les tests et le code ont été écrits ensemble : je n'ai pas vu les tests
+échouer avant le code.
+Démo : `third_party_keyboard_and_accessibility_services_are_announced` (parcours complet à l'écran).
+Revue §7 : aucune connexion, aucune permission, rien dans les journaux ; nom d'application borné.
+Non vérifiable ici : le comportement sur un vrai téléphone (DEVICE_TESTING §7), en particulier la
+visibilité des claviers selon les versions d'Android.

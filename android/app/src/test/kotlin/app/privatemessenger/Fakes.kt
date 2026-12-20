@@ -564,12 +564,16 @@ class TestApplication : PmApplication() {
     var microphoneGivenBack = 0
     var clock = 0L
 
+    /** Clavier et services d'accessibilité « actifs sur le téléphone » (aucun par défaut). */
+    var threats = LocalThreats.NONE
+
     override fun createPowMeter(): PowMeter = PowMeter { bits, runs ->
         measured += bits
         PowResult(bits, runs, meanMs = 1L shl (bits - 18), maxMs = 1L shl (bits - 16))
     }
 
     override fun createCourier(): CourierControl = courier
+    override fun createThreats(): LocalThreatSource = LocalThreatSource { threats }
     override fun createMedia(): MediaSandbox = media
     override fun createVoice(media: MediaSandbox): VoiceKit = VoiceKit(voiceCodec, recorder, player) { microphoneGivenBack++ }
     override fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.Main

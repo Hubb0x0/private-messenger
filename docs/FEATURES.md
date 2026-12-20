@@ -382,6 +382,16 @@ Tor), dans son propre processus.
   `:facteur`) : seulement si le facteur a déjà servi ; le coffre reste fermé.
 - **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90
   jours (GrapheneOS recommandé).
+- **Clavier tiers et services d'accessibilité** (`LocalThreats.kt`, partie 5) : l'application lit, sans
+  aucune permission, le clavier actif et les services d'accessibilité actifs dans les réglages du
+  système, à chaque retour au premier plan et au déverrouillage. Elle avertit en rouge si le clavier
+  n'est pas fourni avec le système (il voit tout ce qui est tapé, phrase de passe comprise) et pour tout
+  service d'accessibilité actif (il peut lire l'écran), en donnant le nom de l'application concernée.
+  L'avertissement s'affiche dès l'écran de création du compte et sur l'écran verrouillé ; coffre ouvert,
+  « J'ai compris, ne plus afficher » le masque jusqu'à ce que le clavier ou la liste des services
+  change (choix gardé dans le coffre). L'application n'empêche rien et n'envoie rien : elle informe.
+  Limites : un clavier fourni avec le système (celui du constructeur, par exemple) n'est pas signalé ;
+  un logiciel espion qui ne se déclare ni clavier ni service d'accessibilité n'est pas vu.
 - **Facteur** (processus `:facteur`, `facteur/FacteurService.kt`), démarré au déverrouillage puis
   permanent (relancé par le système s'il est tué, sans phrase de passe) :
   - service lié **non exporté**, UID appelant vérifié à chaque transaction (`FacteurBinder`), messages

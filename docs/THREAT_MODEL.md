@@ -153,6 +153,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
 ## 4. Hors périmètre (documenté honnêtement)
 
 - **Appareil déjà infecté** par un logiciel espion (lecture de l'écran, du clavier ou de la mémoire).
+  Seule aide apportée : l'application signale les deux moyens ordinaires de lire la frappe ou l'écran,
+  un clavier installé par une application et un service d'accessibilité actif (FEATURES, « Clavier
+  tiers et services d'accessibilité »). Ce signalement ne voit pas un logiciel qui a les droits du
+  système, ni un clavier fourni par le constructeur.
 - **Contact qui divulgue** : captures d'écran, photos de l'écran, transfert des messages. Le blocage des
   captures est une gêne, pas une garantie.
 - **Adversaire global** capable d'observer tout Internet : la corrélation de trafic de bout en bout reste
@@ -356,7 +360,8 @@ d'iOS ») : notifications forcément via Apple (APNs), captures d'écran impossi
 re-signé par l'App Store donc non vérifiable contre un build reproductible. Système recommandé :
 **GrapheneOS** (correctifs rapides, Play Services absents ou isolés, durcissement mémoire). L'application
 ne dépend d'aucun service Google et fonctionne sans Play Services ; elle avertit si le correctif de
-sécurité du système est trop ancien (F17).
+sécurité du système est trop ancien (F17), si le clavier vient d'une application installée et si un
+service d'accessibilité est actif.
 
 ## Réveils (tâches 21/22 bis, option c) — ce que cela révèle et ce que cela ne révèle pas
 

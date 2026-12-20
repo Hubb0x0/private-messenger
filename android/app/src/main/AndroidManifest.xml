@@ -34,6 +34,14 @@
         <intent>
             <action android:name="org.unifiedpush.android.distributor.REGISTER" />
         </intent>
+        <!-- Avertissements « clavier tiers » et « service d'accessibilité actif » : pouvoir dire si
+             l'application concernée est fournie avec le système (Android 11+). -->
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
+        <intent>
+            <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent>
     </queries>
     <!-- Ajoutée par media3 (dépendance de CameraX), inutile ici : retirée (moindre privilège). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
