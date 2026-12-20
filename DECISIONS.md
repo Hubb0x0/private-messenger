@@ -1770,3 +1770,31 @@ cinq écarts types sous la moyenne ; ce que le test vérifie ne change pas (des 
 instants propres à chaque file). La partie « sans pause » reste sur 4 jours. Vérifié sur 60 exécutions
 consécutives. Le libellé du réglage (« pauses par jour ») surestime donc le nombre réel de pauses : à
 corriger dans les textes de l'application lors de la relecture de la partie 5.
+
+## Partie 4 — boîtes de groupe incluses dans « Renouveler toutes mes files » (plan de travail, point 8)
+
+- **Choix** : annonce par message applicatif du groupe (type 18, « boîte déplacée »), pas par une mise à
+  jour de la feuille MLS. Une mise à jour de feuille est un commit ; or seul l'administrateur valide des
+  commits (règle des rôles), et deux commits concurrents feraient bifurquer le groupe. L'annonce ne
+  change pas l'état MLS : chaque membre garde, à côté de l'arbre, la carte qui remplace celle de la
+  feuille.
+- **Garanties** : un membre ne peut déplacer que sa propre boîte (l'annonce est signée par sa feuille
+  MLS, et la feuille annoncée doit être celle de l'expéditeur) ; un membre malveillant ne peut donc
+  détourner que les messages qui lui étaient de toute façon destinés. Recevoir une annonce n'envoie rien
+  et n'affiche rien (A4). Le type 18 est refusé à l'envoi par l'API et ignoré dans une conversation
+  1-à-1.
+- **Même relais** : la nouvelle boîte est créée sur le relais de l'ancienne, comme pour les files 1-à-1.
+- **Nouveaux membres** : ils lisent l'ancienne carte dans l'arbre ; la ré-annonce se fait à l'entretien
+  (action de l'application) après chaque changement d'époque. Limite acceptée et documentée
+  (PROTOCOL §8) : perte possible pour le membre déplacé s'il reste absent au-delà des 32 essais de dépôt.
+- **Alternatives écartées** : (1) commit de mise à jour par le membre : contraire à la règle des rôles,
+  risque de bifurcation ; (2) passer par l'administrateur (il retire puis rajoute le membre) : dépend de
+  sa présence, et révèle le renouvellement par un changement de membres visible.
+- Instantané d'état : version 9 (remplacements, boîte annoncée, ancienne boîte en grâce). Aucune
+  dépendance ajoutée. Le texte du bouton et son message de confirmation parlent maintenant de « files
+  remplacées, conversations et groupes ».
+- **Test Android ajusté** (`renewing_every_queue_and_periodic_rotation_from_the_settings`, règle 6) :
+  il vérifiait le texte « 1 contact » du message de confirmation. Ce texte a changé volontairement
+  (le nombre compte maintenant les conversations et les groupes) ; le test vérifie le nouveau texte
+  (« 1 file(s) remplacée(s) »). Ce qu'il contrôle ne change pas : un appel au cœur, la table confiée au
+  facteur, un message affiché avec le nombre renvoyé.

@@ -276,7 +276,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   chemin vers le réseau. Le cœur n'ouvre aucune connexion.
 - Facteur : `sync_courier(rythme)` (table des files confiée au facteur), `maintain()` (signe de vie
   quotidien, rotation automatique, destruction des anciennes files : à appeler au déverrouillage),
-  `renew_all_queues()` (« renouveler toutes mes files », nombre de contacts), `set_rotation(jours)` /
+  `renew_all_queues()` (« renouveler toutes mes files » : conversations et boîtes de groupe, nombre de
+  files remplacées), `set_rotation(jours)` /
   `rotation()` (renouvellement automatique décalé : 1 jour par défaut, 7, 30, 90, 365 ou désactivé ;
   files de réserve créées par le facteur, RT-17), `set_relays(liste)` / `relays()` (16 relais au plus ;
   les deux sens d'une conversation et les réserves sur des relais différents si possible),

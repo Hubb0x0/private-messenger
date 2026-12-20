@@ -516,6 +516,21 @@ fn rekey_inbox(
         },
         Some(state.inbox.auth.key()),
     ))?;
+    // L'ancienne boîte, encore relevée, suit l'époque elle aussi : les membres qui n'ont pas encore
+    // relevé l'annonce y déposent avec la clé de l'époque courante. Au mieux.
+    if let Some(old) = &state.retiring
+        && let Ok(mut seed) = epoch_seed(&state.mls, provider, &old.inbox.send_id)
+    {
+        let sender = AuthKey::from_seed(&mut seed);
+        let _ = link.request(
+            &old.inbox.relay,
+            Command::Key {
+                recv_id: old.inbox.recv_id,
+                sender_pub: sender.public(),
+            },
+            Some(old.inbox.auth.key()),
+        );
+    }
     state.keyed_epoch = Some(epoch);
     Ok(())
 }
@@ -535,17 +550,41 @@ struct GroupState {
     /// dernier commit garde l'ancienne clé sur sa boîte ; on la réessaie pour ne pas retarder les
     /// messages. N'ouvre rien à un membre retiré, qui connaît déjà cette époque.
     previous: Vec<(SendId, Zeroizing<[u8; SEED_LEN]>)>,
+    /// Boîtes déplacées par leur membre (« renouveler toutes mes files ») : indice de feuille → carte
+    /// qui remplace celle de la feuille MLS pour les dépôts.
+    moved: Vec<(u32, MemberCard)>,
+    /// Notre propre boîte déplacée, telle qu'annoncée (`None` : celle de notre feuille), et l'époque
+    /// de la dernière annonce (ré-annoncée à l'entretien après un changement d'époque, pour les
+    /// membres ajoutés entre-temps).
+    own_card: Option<(MemberCard, u64)>,
+    /// Ancienne boîte, encore relevée pendant la période de grâce.
+    retiring: Option<Retiring>,
+}
+
+/// Ancienne boîte de groupe après un déplacement : relevée jusqu'à `until`, puis détruite.
+struct Retiring {
+    inbox: RecvQueue,
+    until: u64,
+    reassembly: Reassembly,
 }
 
 impl GroupState {
     /// Retient les graines de l'époque courante, juste avant d'en changer.
     fn remember_epoch(&mut self, provider: &MlsProvider) {
         let own = self.mls.own_leaf_index();
-        self.previous = epoch_targets(&self.mls, provider, &[own])
+        self.previous = epoch_targets(&self.mls, provider, &self.moved, &[own])
             .unwrap_or_default()
             .into_iter()
             .map(|(card, seed)| (card.send_id, seed))
             .collect();
+    }
+
+    /// Oublie les boîtes déplacées des feuilles données et de celles qui ne sont plus membres.
+    fn prune_moved(&mut self, removed: &[u32]) {
+        let mls = &self.mls;
+        self.moved.retain(|(leaf, _)| {
+            !removed.contains(leaf) && mls.members().any(|m| m.index.u32() == *leaf)
+        });
     }
 }
 
@@ -581,7 +620,8 @@ impl Groups {
     pub(crate) fn mailbox_relays(&self) -> Vec<crate::messenger::RelayAddress> {
         self.groups
             .values()
-            .map(|g| g.inbox.relay.clone())
+            .flat_map(|g| std::iter::once(&g.inbox).chain(g.retiring.as_ref().map(|r| &r.inbox)))
+            .map(|q| q.relay.clone())
             .chain(self.pending.iter().map(|p| p.inbox.relay.clone()))
             .collect()
     }
@@ -590,7 +630,7 @@ impl Groups {
     pub(crate) fn courier_entries(&self) -> Vec<pm_courier::RecvEntry> {
         self.groups
             .values()
-            .map(|g| &g.inbox)
+            .flat_map(|g| std::iter::once(&g.inbox).chain(g.retiring.as_ref().map(|r| &r.inbox)))
             .chain(self.pending.iter().map(|p| &p.inbox))
             .map(|q| crate::courier::recv_entry(&q.relay, q.recv_id, q.auth.expose()))
             .collect()
@@ -624,6 +664,28 @@ impl Groups {
             for (send_id, seed) in &st.previous {
                 w.raw(send_id.as_bytes());
                 w.raw(&**seed);
+            }
+            w.len(st.moved.len())?;
+            for (leaf, card) in &st.moved {
+                w.u32(*leaf);
+                w.bytes(&card.encode()?)?;
+            }
+            match &st.own_card {
+                None => w.u8(0),
+                Some((card, epoch)) => {
+                    w.u8(1);
+                    w.bytes(&card.encode()?)?;
+                    w.u64(*epoch);
+                }
+            }
+            match &st.retiring {
+                None => w.u8(0),
+                Some(old) => {
+                    w.u8(1);
+                    old.inbox.write(w)?;
+                    w.u64(old.until);
+                    old.reassembly.write(w)?;
+                }
             }
         }
         w.len(self.pending.len())?;
@@ -698,6 +760,36 @@ impl Groups {
                 let send_id = SendId::from_bytes(r.array()?);
                 previous.push((send_id, Zeroizing::new(r.array::<SEED_LEN>()?)));
             }
+            let n_moved = r.count()?;
+            if n_moved > MAX_GROUP_MEMBERS {
+                return Err(Error::Corrupted);
+            }
+            let mut moved: Vec<(u32, MemberCard)> = Vec::new();
+            for _ in 0..n_moved {
+                let leaf = r.u32()?;
+                let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                if moved.iter().any(|(l, _)| *l == leaf) {
+                    return Err(Error::Corrupted);
+                }
+                moved.push((leaf, card));
+            }
+            let own_card = match r.u8()? {
+                0 => None,
+                1 => {
+                    let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                    Some((card, r.u64()?))
+                }
+                _ => return Err(Error::Corrupted),
+            };
+            let retiring = match r.u8()? {
+                0 => None,
+                1 => Some(Retiring {
+                    inbox: RecvQueue::read(r)?,
+                    until: r.u64()?,
+                    reassembly: Reassembly::read(r)?,
+                }),
+                _ => return Err(Error::Corrupted),
+            };
             let state = GroupState {
                 mls,
                 signer,
@@ -707,6 +799,9 @@ impl Groups {
                 outbox,
                 keyed_epoch,
                 previous,
+                moved,
+                own_card,
+                retiring,
             };
             if out.groups.insert(id, state).is_some() {
                 return Err(Error::Corrupted);
@@ -889,9 +984,10 @@ type Target = (MemberCard, Zeroizing<[u8; SEED_LEN]>);
 fn epoch_targets(
     mls: &MlsGroup,
     provider: &MlsProvider,
+    moved: &[(u32, MemberCard)],
     except: &[LeafNodeIndex],
 ) -> Result<Vec<Target>> {
-    member_cards(mls, except)
+    member_cards(mls, moved, except)
         .into_iter()
         .map(|card| {
             let seed = epoch_seed(mls, provider, &card.send_id)?;
@@ -947,15 +1043,34 @@ fn fan_out(
     Ok(())
 }
 
-fn member_cards(mls: &MlsGroup, except: &[LeafNodeIndex]) -> Vec<MemberCard> {
+/// Carte où déposer pour chaque membre (sauf `except`) : celle de sa feuille MLS, ou celle qu'il a
+/// annoncée après avoir déplacé sa boîte.
+fn member_cards(
+    mls: &MlsGroup,
+    moved: &[(u32, MemberCard)],
+    except: &[LeafNodeIndex],
+) -> Vec<MemberCard> {
     mls.members()
         .filter(|m| !except.contains(&m.index))
-        .filter_map(|m| {
-            mls.public_group()
-                .leaf(m.index)
-                .and_then(MemberCard::of_leaf)
-        })
+        .filter_map(|m| member_card(mls, moved, m.index))
         .collect()
+}
+
+fn member_card(
+    mls: &MlsGroup,
+    moved: &[(u32, MemberCard)],
+    index: LeafNodeIndex,
+) -> Option<MemberCard> {
+    let leaf = mls
+        .public_group()
+        .leaf(index)
+        .and_then(MemberCard::of_leaf)?;
+    Some(
+        moved
+            .iter()
+            .find(|(l, _)| *l == index.u32())
+            .map_or(leaf, |(_, card)| card.clone()),
+    )
 }
 
 fn is_admin(mls: &MlsGroup) -> bool {
@@ -1115,6 +1230,9 @@ impl Messenger {
                 outbox: Vec::new(),
                 keyed_epoch: None,
                 previous: Vec::new(),
+                moved: Vec::new(),
+                own_card: None,
+                retiring: None,
             },
         );
         // Clé de l'époque 0 ; sans réseau, la relève suivante l'enregistrera.
@@ -1145,7 +1263,12 @@ impl Messenger {
         // Le Welcome est signé par la graine de la carte du nouveau membre (sa boîte n'a pas d'autre clé) ;
         // le commit, par les clés de l'époque qu'il clôt (celle des boîtes des membres actuels).
         let newcomer_seed = newcomer.sender_seed.clone();
-        let existing = epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
+        let existing = epoch_targets(
+            &state.mls,
+            &groups.provider,
+            &state.moved,
+            &[state.mls.own_leaf_index()],
+        )?;
         let (commit, welcome, _) = state
             .mls
             .add_members(&groups.provider, &state.signer, &[kp])
@@ -1196,8 +1319,12 @@ impl Messenger {
             return Err(Error::NotFound);
         }
         // Le membre retiré reçoit aussi le commit : il apprend son retrait. Clés de l'époque close.
-        let recipients =
-            epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
+        let recipients = epoch_targets(
+            &state.mls,
+            &groups.provider,
+            &state.moved,
+            &[state.mls.own_leaf_index()],
+        )?;
         let (commit, _, _) = state
             .mls
             .remove_members(&groups.provider, &state.signer, &[target])
@@ -1207,6 +1334,7 @@ impl Messenger {
             .mls
             .merge_pending_commit(&groups.provider)
             .map_err(|_| Error::Crypto)?;
+        state.prune_moved(&[index]);
         let commit = commit.tls_serialize_detached().map_err(|_| Error::Crypto)?;
         link.checkpoint(self)?;
         let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
@@ -1230,8 +1358,12 @@ impl Messenger {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
-        let recipients =
-            epoch_targets(&state.mls, &groups.provider, &[state.mls.own_leaf_index()])?;
+        let recipients = epoch_targets(
+            &state.mls,
+            &groups.provider,
+            &state.moved,
+            &[state.mls.own_leaf_index()],
+        )?;
         let out = state
             .mls
             .create_message(&groups.provider, &state.signer, &plain)
@@ -1253,7 +1385,129 @@ impl Messenger {
     pub fn leave_group(&mut self, link: &mut dyn RelayLink, group: &GroupId) -> Result<()> {
         let mut state = self.groups.groups.remove(group).ok_or(Error::NotFound)?;
         let _ = state.mls.delete(self.groups.provider.storage());
+        if let Some(old) = &state.retiring {
+            let _ = delete_queue(link, &old.inbox);
+        }
         delete_queue(link, &state.inbox)
+    }
+
+    /// « Renouveler toutes mes files », côté groupes : pour chaque groupe, crée une nouvelle boîte sur
+    /// le même relais, l'annonce aux membres par un message chiffré du groupe, et garde l'ancienne
+    /// relevée pendant [`crate::courier::RETIRE_GRACE_SECS`]. Renvoie le nombre de boîtes remplacées.
+    /// Un groupe dont le déplacement précédent n'est pas terminé est laissé tel quel. Les clés de groupe
+    /// partagées mais pas encore utilisées ne sont pas concernées (elles peuvent être partagées de
+    /// nouveau).
+    pub(crate) fn renew_group_boxes(
+        &mut self,
+        link: &mut dyn RelayLink,
+        now: u64,
+    ) -> Result<usize> {
+        let lifetime = self.queue_lifetime();
+        let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
+        let mut renewed = 0usize;
+        for id in ids {
+            let groups = &mut self.groups;
+            let Some(state) = groups.groups.get_mut(&id) else {
+                continue;
+            };
+            if state.retiring.is_some() {
+                continue;
+            }
+            let Some(own) = state.mls.own_leaf_node().and_then(MemberCard::of_leaf) else {
+                continue;
+            };
+            let relay = state.inbox.relay.clone();
+            let (inbox, card) = create_inbox(link, &relay, lifetime, &own.name)?;
+            let old = std::mem::replace(&mut state.inbox, inbox);
+            let reassembly = std::mem::take(&mut state.reassembly);
+            state.retiring = Some(Retiring {
+                inbox: old,
+                until: now.saturating_add(crate::courier::RETIRE_GRACE_SECS),
+                reassembly,
+            });
+            // Jamais annoncée encore : l'époque « impossible » force l'annonce ci-dessous.
+            state.own_card = Some((card, u64::MAX));
+            // La nouvelle boîte reçoit la clé d'envoi de l'époque courante (RT-12).
+            state.keyed_epoch = None;
+            let _ = rekey_inbox(link, &groups.provider, state);
+            // Hors ligne : l'annonce attend dans la sortie du groupe, l'entretien la refera au besoin.
+            match self.announce_box(link, &id) {
+                Ok(()) | Err(Error::Network) => {}
+                Err(e) => return Err(e),
+            }
+            renewed = renewed.saturating_add(1);
+        }
+        Ok(renewed)
+    }
+
+    /// Annonce notre boîte déplacée aux membres du groupe (message chiffré du groupe, signé par notre
+    /// feuille MLS), et note l'époque de l'annonce.
+    fn announce_box(&mut self, link: &mut dyn RelayLink, id: &GroupId) -> Result<()> {
+        let groups = &mut self.groups;
+        let state = groups.groups.get_mut(id).ok_or(Error::NotFound)?;
+        let Some((card, _)) = &state.own_card else {
+            return Ok(());
+        };
+        let notice = AppMessage::new(
+            crate::message::MessageId::random()?,
+            None,
+            0,
+            Body::GroupBox {
+                leaf: state.mls.own_leaf_index().u32(),
+                card: card.encode()?.to_vec(),
+            },
+        )?;
+        let plain = notice.encode()?;
+        let recipients = epoch_targets(
+            &state.mls,
+            &groups.provider,
+            &state.moved,
+            &[state.mls.own_leaf_index()],
+        )?;
+        let out = state
+            .mls
+            .create_message(&groups.provider, &state.signer, &plain)
+            .map_err(|_| Error::Crypto)?;
+        let bytes = out.tls_serialize_detached().map_err(|_| Error::Crypto)?;
+        let epoch = state.mls.epoch().as_u64();
+        if let Some((_, announced)) = &mut state.own_card {
+            *announced = epoch;
+        }
+        link.checkpoint(self)?;
+        let state = self.groups.groups.get_mut(id).ok_or(Error::NotFound)?;
+        fan_out(
+            link,
+            &mut state.outbox,
+            &state.previous,
+            &recipients,
+            &bytes,
+        )
+    }
+
+    /// Entretien des groupes, appelé par l'application et jamais par un message réseau (règle A4) :
+    /// détruit l'ancienne boîte en fin de grâce, et ré-annonce une boîte déplacée quand l'époque a
+    /// changé depuis la dernière annonce (un membre ajouté entre-temps ne la connaît pas).
+    pub(crate) fn maintain_groups(&mut self, link: &mut dyn RelayLink, now: u64) {
+        let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
+        for id in ids {
+            let Some(state) = self.groups.groups.get_mut(&id) else {
+                continue;
+            };
+            if state.retiring.as_ref().is_some_and(|old| now >= old.until)
+                && let Some(old) = state.retiring.take()
+            {
+                // Au pire, elle expirera d'elle-même sur le relais.
+                let _ = delete_queue(link, &old.inbox);
+            }
+            let epoch = state.mls.epoch().as_u64();
+            if state
+                .own_card
+                .as_ref()
+                .is_some_and(|(_, announced)| *announced != epoch)
+            {
+                let _ = self.announce_box(link, &id);
+            }
+        }
     }
 
     /// Vrai si ce contact a partagé sa clé de groupe (il a consenti à être ajouté) et qu'elle n'a pas
@@ -1308,6 +1562,7 @@ impl Messenger {
     pub(crate) fn poll_groups(
         &mut self,
         link: &mut dyn RelayLink,
+        now: u64,
         events: &mut Vec<Event>,
     ) -> Result<()> {
         let provider = &self.groups.provider;
@@ -1363,6 +1618,34 @@ impl Messenger {
             }
             if let (Some(blob_id), Some(state)) = (ack, self.groups.groups.get(&id)) {
                 crate::messenger::acknowledge(link, &state.inbox, blob_id)?;
+            }
+            // Ancienne boîte (après un déplacement) : relevée de la même façon pendant la grâce.
+            let mut ack = None;
+            for _ in 0..MAX_BLOBS_PER_POLL {
+                let Some(old) = self
+                    .groups
+                    .groups
+                    .get_mut(&id)
+                    .and_then(|s| s.retiring.as_mut())
+                    .filter(|old| now < old.until)
+                else {
+                    break;
+                };
+                let Some(bytes) = next_message(link, &old.inbox, &mut old.reassembly, &mut ack)?
+                else {
+                    break;
+                };
+                if let Some(bytes) = bytes {
+                    self.on_group_message(link, &id, bytes, events);
+                }
+            }
+            let old = self
+                .groups
+                .groups
+                .get(&id)
+                .and_then(|s| s.retiring.as_ref());
+            if let (Some(blob_id), Some(old)) = (ack, old) {
+                crate::messenger::acknowledge(link, &old.inbox, blob_id)?;
             }
         }
         let mut i = 0usize;
@@ -1431,6 +1714,9 @@ impl Messenger {
                 outbox: Vec::new(),
                 keyed_epoch: None,
                 previous: Vec::new(),
+                moved: Vec::new(),
+                own_card: None,
+                retiring: None,
             },
         );
         if let Some(state) = self.groups.groups.get_mut(&id) {
@@ -1479,6 +1765,34 @@ impl Messenger {
                 let Ok(message) = AppMessage::decode(&Zeroizing::new(app.into_bytes())) else {
                     return;
                 };
+                // Boîte déplacée : un membre ne peut annoncer que la sienne (le message est signé par
+                // sa feuille MLS). La carte est conservée, les dépôts en attente pour l'ancienne boîte
+                // sont redirigés ; rien n'est envoyé, rien n'est affiché (règle A4).
+                if let Body::GroupBox { leaf, card } = message.body() {
+                    let index = LeafNodeIndex::new(*leaf);
+                    let own = state.mls.own_leaf_index();
+                    let old = member_card(&state.mls, &state.moved, index);
+                    if sender.u32() == *leaf
+                        && index != own
+                        && let Some(old) = old
+                        && let Ok(mut new) = MemberCard::parse(card)
+                    {
+                        // Le nom affiché reste celui de la feuille : une annonce ne renomme personne.
+                        new.name = old.name.clone();
+                        if let Ok(seed) = epoch_seed(&state.mls, &groups.provider, &new.send_id) {
+                            for item in &mut state.outbox {
+                                if item.card.send_id == old.send_id {
+                                    item.card = new.clone();
+                                    item.seed = seed.clone();
+                                    item.tries = 0;
+                                }
+                            }
+                        }
+                        state.moved.retain(|(l, _)| l != leaf);
+                        state.moved.push((*leaf, new));
+                    }
+                    return;
+                }
                 if allowed_in_group(&message) {
                     events.push(Event::GroupMessage {
                         group: id.clone(),
@@ -1500,6 +1814,10 @@ impl Messenger {
                 {
                     return;
                 }
+                let removed: Vec<u32> = commit
+                    .remove_proposals()
+                    .map(|p| p.remove_proposal().removed().u32())
+                    .collect();
                 state.remember_epoch(&groups.provider);
                 if state
                     .mls
@@ -1509,10 +1827,14 @@ impl Messenger {
                     state.previous.clear();
                     return;
                 }
+                state.prune_moved(&removed);
                 if !state.mls.is_active() {
                     if let Some(mut state) = groups.groups.remove(id) {
                         let _ = state.mls.delete(groups.provider.storage());
                         let _ = delete_queue(link, &state.inbox);
+                        if let Some(old) = &state.retiring {
+                            let _ = delete_queue(link, &old.inbox);
+                        }
                     }
                     events.push(Event::GroupRemoved { group: id.clone() });
                     return;
@@ -1778,6 +2100,53 @@ mod tests {
         );
     }
 
+    /// Un membre ne peut annoncer que sa propre boîte : Bob, qui contourne l'API, ne détourne pas les
+    /// dépôts destinés à Alice vers une boîte qu'il contrôle.
+    #[test]
+    fn a_box_notice_for_someone_else_is_ignored() {
+        let (mut net, _alice, mut bob, mut carol, g) = world();
+        let groups = &mut bob.groups;
+        let st = groups.groups.get_mut(&g).unwrap();
+        let own = st
+            .mls
+            .own_leaf_node()
+            .and_then(MemberCard::of_leaf)
+            .unwrap();
+        let forge = |st: &mut GroupState, provider: &MlsProvider, leaf: u32| {
+            let notice = AppMessage::new(
+                crate::message::MessageId::random().unwrap(),
+                None,
+                0,
+                Body::GroupBox {
+                    leaf,
+                    card: own.encode().unwrap().to_vec(),
+                },
+            )
+            .unwrap();
+            st.mls
+                .create_message(provider, &st.signer, &notice.encode().unwrap())
+                .unwrap()
+                .tls_serialize_detached()
+                .unwrap()
+        };
+        // Pour la feuille d'Alice (0), puis pour celle de Carol elle-même (2) : refusées.
+        for leaf in [0u32, 2] {
+            let forged = forge(st, &groups.provider, leaf);
+            let mut events = Vec::new();
+            carol.on_group_message(&mut net, &g, forged, &mut events);
+            assert!(events.is_empty());
+            assert!(carol.groups.groups[&g].moved.is_empty(), "feuille {leaf}");
+        }
+        // Pour la sienne (1) : acceptée, sans événement.
+        let honest = forge(st, &groups.provider, 1);
+        let mut events = Vec::new();
+        carol.on_group_message(&mut net, &g, honest, &mut events);
+        assert!(events.is_empty());
+        let moved = &carol.groups.groups[&g].moved;
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].0, 1);
+    }
+
     #[test]
     fn a_removed_member_colluding_with_the_relay_reads_nothing_new() {
         let (mut net, mut alice, bob, mut carol, g) = world();
@@ -1788,7 +2157,7 @@ mod tests {
         // Carol connaît la carte de Bob (clé de file, clé d'envoi) et le relais lui donne le blob déposé
         // pour Bob ; elle n'a pas encore traité son retrait (ancienne époque).
         let bob_inbox = bob.groups.groups[&g].inbox.send_id;
-        let card = member_cards(&carol.groups.groups[&g].mls, &[])
+        let card = member_cards(&carol.groups.groups[&g].mls, &[], &[])
             .into_iter()
             .find(|c| c.send_id == bob_inbox)
             .unwrap();
@@ -1814,7 +2183,7 @@ mod tests {
     fn rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes() {
         let (mut net, mut alice, mut bob, carol, g) = world();
         let bob_inbox = bob.groups.groups[&g].inbox.send_id;
-        let card = member_cards(&carol.groups.groups[&g].mls, &[])
+        let card = member_cards(&carol.groups.groups[&g].mls, &[], &[])
             .into_iter()
             .find(|c| c.send_id == bob_inbox)
             .unwrap();

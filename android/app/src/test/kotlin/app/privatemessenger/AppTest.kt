@@ -784,7 +784,7 @@ class AppTest {
         state.calls.clear()
         click("renew-queues")
         assertEquals(listOf("renewAllQueues", "syncCourier"), state.calls.take(2))
-        rule.onNodeWithTag("notice").assertTextContains("1 contact", substring = true)
+        rule.onNodeWithTag("notice").assertTextContains("1 file(s) remplacée(s)", substring = true)
         click("rotation-90")
         assertEquals(90u, state.rotation)
         click("rotation-0")

@@ -1396,3 +1396,49 @@ Un premier passage a échoué à l'étape tests sur un test du facteur sans rapp
 (1 échec sur 40) : expliqué dans DECISIONS.md puis corrigé (règle 6), 0 échec sur 60 ; boucle reprise à
 l'étape 4.
 Revue §7 : le balayage n'efface jamais la pré-clé d'une invitation valide (test) ; rien sur le réseau.
+
+### 4.8 Groupes inclus dans « Renouveler toutes mes files »
+Statut : terminée
+Plan :
+- [x] Tests d'abord (`core/tests/groups.rs`, `persistence.rs`, tests internes de `group.rs`) : après
+      « renouveler », la boîte de groupe change ; les messages arrivent avant et après que les membres
+      ont relevé l'annonce ; l'ancienne boîte est détruite après 3 jours ; un membre ajouté ensuite
+      l'apprend ; l'annonce d'un autre membre pour une boîte qui n'est pas la sienne est ignorée ;
+      recevoir une annonce ne déclenche aucun envoi ; tout survit à un redémarrage.
+- [x] Cœur : nouvelle boîte, annonce chiffrée dans le groupe (type 18, « boîte déplacée »), ancienne
+      boîte relevée pendant la grâce puis détruite ; chez les autres, la carte annoncée remplace celle
+      de la feuille MLS et les dépôts en attente sont redirigés ; ré-annonce à l'entretien après un
+      changement d'époque (nouveaux membres).
+- [x] Instantané version 9 ; fuzzing `app_message`, `app_message_structured`, `snapshot` ≥ 5 min.
+Fichiers : `core/src/group.rs`, `core/src/message.rs`, `core/src/messenger.rs`, `core/src/snapshot.rs`,
+tests, cible de fuzzing, docs (PROTOCOL §6 et §8, THREAT_MODEL, FEATURES, DECISIONS).
+Risques sécurité : nouveau type de message (liste fermée, lecture stricte) valable seulement dans un
+groupe et seulement pour la boîte de son auteur (signature MLS de sa feuille) ; aucune réponse à
+réception (A4) ; pas de commit par un non-administrateur (pas de bifurcation du groupe) ; un membre
+malveillant ne peut détourner que ses propres messages entrants.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz ✅ revue ✅ démo ✅
+Notes : `cargo test --all` : 82 séries « ok », code de sortie 0 ; tests de la liaison : 0 ; fmt, clippy,
+audit, deny : 0 ; semgrep : aucun résultat. Fuzzing, 332 s chacun, sans défaut : `app_message`
+3 376 170 exécutions, `app_message_structured` 5 072 840, `snapshot` 16 311 335. Android : construction
+réussie, 74 tests, 0 échec, APK conforme.
+Deux échecs avant le passage vert, corrigés puis boucle reprise : (1) lint clippy dans un fichier de
+test (conversion `as`) ; (2) un test Android attendait l'ancien texte du message de confirmation
+(DECISIONS, règle 6). Après le second, seule la partie Android a été relancée : aucun fichier Rust
+n'avait changé depuis le passage vert.
+Démo : `core/tests/groups.rs` (cinq tests : la boîte change, les messages arrivent avant et après
+l'annonce, l'ancienne boîte est détruite après 3 jours, un membre ajouté ensuite l'apprend) et
+`a_moved_group_box_survives_a_restart`.
+Revue §7 : type 18 dans la liste fermée, lecture stricte, carte validée avant usage ; un membre ne
+déplace que sa boîte (test interne) ; aucune réponse à réception (test) ; aucune connexion nouvelle ;
+la carte contient des secrets de file et n'est jamais journalisée (`Debug` masqué).
+Limites : clés de groupe partagées mais pas encore utilisées non remplacées ; un membre ajouté après un
+déplacement dépose d'abord dans l'ancienne boîte, jusqu'à la ré-annonce (PROTOCOL §8).
+
+### 4.5 Plusieurs relais par invitation
+Statut : bloquée (décision du propriétaire attendue)
+Plan : aucun code. En préparant ce point, j'ai constaté qu'une invitation à plusieurs files retire une
+garantie documentée (PROTOCOL §4.1, « usage unique garanti par le relais » : le vrai destinataire d'un
+lien intercepté est refusé tout de suite). Règle 10 : arrêt et question. Note de conception avec quatre
+options et une recommandation : `docs/studies/P4_5_INVITATION_MULTI_RELAIS.md`.
+Risques sécurité : voir la note (§2).
+Résultat boucle : n.a. (aucun code)

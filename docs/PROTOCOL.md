@@ -312,7 +312,8 @@ crée la file sur-le-champ à intervalle exponentiel, comme avant.
 L'entretien (réserves, adoption, retrait, signe de vie quotidien `Noise` par contact établi)
 n'est fait que par `Messenger::maintain`, appelé par l'application au déverrouillage : **jamais** par une
 relève ni un réveil (règle A4) ; le facteur, lui, n'exécute que les demandes de la table (règle A4 : un
-message du réseau n'y déclenche rien). Les boîtes de groupe ne sont pas renouvelées.
+message du réseau n'y déclenche rien). Les boîtes de groupe sont remplacées par le même bouton, selon
+§8 (« Boîte déplacée »).
 
 La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
 local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
@@ -408,6 +409,8 @@ tolérant). Entiers big-endian.
 Charges utiles : texte = UTF-8 non vide ≤ 8 134 octets ; modification = cible (16 o) + texte ;
 suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé, sinon 300 s à 4 semaines) ;
 proposition de durée (type 17) = durée u32, mêmes bornes, `expire_s = 0`, sans `reply_to` ;
+boîte de groupe déplacée (type 18, valable uniquement dans un groupe, §8) = feuille u32 ‖ carte de membre
+(lecture stricte), `expire_s = 0`, sans `reply_to` ;
 factice = vide ; adresse de réveil = `wake_id`(32) ‖ longueur(1) ‖ adresse du relais de réveil ; oubli de
 l'adresse = vide (types 13 et 14 : `expire_s = 0`, sans `reply_to`) ; en-tête de pièce jointe et bloc : §7.
 
@@ -519,7 +522,24 @@ Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « 
   nouveau membre (indiquée par son key package) **avant** le commit aux anciens membres ; retrait : le
   membre retiré reçoit aussi le commit, constate qu'il n'est plus actif, efface le groupe et sa boîte.
 - **Contenu** : seuls texte, modification et suppression (sans éphémère) circulent dans un groupe ; tout
-  autre type est refusé à l'envoi et ignoré à la réception.
+  autre type est refusé à l'envoi et ignoré à la réception, sauf l'annonce de boîte déplacée ci-dessous,
+  que seule l'application émet.
+- **Boîte déplacée** (« renouveler toutes mes files », `Messenger::renew_all_queues`) : le membre crée
+  une boîte neuve sur le même relais, y enregistre la clé d'envoi de l'époque courante, puis l'annonce
+  aux autres par un message applicatif MLS de type 18 (`feuille ‖ carte de membre`). L'ancienne boîte
+  reste relevée 3 jours (et suit les changements d'époque), puis est détruite. Aucun commit n'est émis :
+  seul l'administrateur valide des commits, et le groupe ne peut donc pas bifurquer. À la réception, une
+  annonce n'est acceptée que si la feuille annoncée est celle de l'expéditeur MLS (un membre ne déplace
+  que sa propre boîte), si cette feuille est un membre actuel et si ce n'est pas la nôtre. La carte
+  annoncée remplace alors celle de la feuille pour les dépôts (le nom affiché reste celui de la feuille) ;
+  les blocs en attente pour l'ancienne boîte sont redirigés vers la nouvelle. Une annonce ne déclenche
+  **aucun envoi** et aucun affichage (règle A4). Les remplacements sont oubliés quand le membre quitte le
+  groupe ou en est retiré. Un membre ajouté après le déplacement lit l'ancienne carte dans l'arbre MLS :
+  le membre déplacé ré-annonce donc sa boîte à l'entretien (`Messenger::maintain`, appelé par
+  l'application) dès que l'époque a changé depuis sa dernière annonce. Limite : entre l'arrivée d'un
+  nouveau membre et cette ré-annonce, les messages du nouveau venu vers le membre déplacé attendent dans
+  sa file locale (32 essais au plus), et sont perdus pour ce membre s'il reste absent au-delà. Les clés
+  de groupe partagées mais pas encore utilisées ne sont pas remplacées (elles se partagent de nouveau).
 - **Robustesse** : dépôt refusé par le relais ignoré ; relais injoignable → file d’attente locale (256
   blocs) rejouée à la relève suivante ; message d'une époque future gardé (32 au plus) et rejoué après le
   commit suivant.

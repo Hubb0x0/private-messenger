@@ -30,6 +30,10 @@ enum In {
     Chunk([u8; 16], u16, Vec<u8>),
     GroupKey(Vec<u8>),
     WakeClear,
+    /// Annonce de boîte déplacée, carte quelconque (presque toujours refusée à la construction).
+    GroupBox(u32, Vec<u8>),
+    /// Annonce de boîte déplacée, carte bien formée (identifiants et nom tirés par le fuzzer).
+    GroupBoxCard(u32, [u8; 32], [u8; 32], [u8; 32], String),
 }
 
 #[derive(Arbitrary, Debug)]
@@ -82,6 +86,20 @@ fuzz_target!(|input: Input| {
         },
         In::GroupKey(k) => Body::GroupKey(k),
         In::WakeClear => Body::WakeClear,
+        In::GroupBox(leaf, card) => Body::GroupBox { leaf, card },
+        In::GroupBoxCard(leaf, send_id, key, seed, name) => {
+            let relay = b"un.test:5223";
+            let mut card = vec![1u8, 12];
+            card.extend_from_slice(relay);
+            card.extend_from_slice(&send_id);
+            card.extend_from_slice(&key);
+            card.extend_from_slice(&seed);
+            let name = name.as_bytes();
+            let len = name.len().min(255);
+            card.push(u8::try_from(len).unwrap_or(0));
+            card.extend_from_slice(name.get(..len).unwrap_or_default());
+            Body::GroupBox { leaf, card }
+        }
     };
     let Ok(m) = AppMessage::new(
         MessageId::from_bytes(input.id),

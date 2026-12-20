@@ -60,6 +60,8 @@ const KIND_WAKE_ADDRESS: u8 = 13;
 const KIND_WAKE_CLEAR: u8 = 14;
 // 15 et 16 appartiennent à la poignée de main (`handshake.rs`) : les deux familles ne se recouvrent pas.
 const KIND_PROPOSE_EPHEMERAL: u8 = 17;
+/// Boîte de groupe déplacée (valable uniquement dans un groupe).
+const KIND_GROUP_BOX: u8 = 18;
 
 /// Bit « vue unique » de l'octet de genre d'une pièce jointe.
 const ONCE_BIT: u8 = 0x80;
@@ -277,6 +279,15 @@ pub enum Body {
     /// Clé de groupe (`KeyPackage` MLS sérialisé, 1 à [`MAX_PAYLOAD_LEN`] octets) partagée par
     /// l'utilisateur avec ce contact pour qu'il puisse l'ajouter à un groupe (tâche 18).
     GroupKey(Vec<u8>),
+    /// Boîte de groupe déplacée (« renouveler toutes mes files ») : le membre `leaf` annonce aux autres
+    /// membres la nouvelle boîte où déposer ses messages (carte de membre, PROTOCOL §8). N'a de sens que
+    /// dans un groupe, et seulement venant de ce membre ; ignorée partout ailleurs.
+    GroupBox {
+        /// Indice de feuille MLS du membre dont la boîte change.
+        leaf: u32,
+        /// Carte de membre encodée.
+        card: Vec<u8>,
+    },
     /// Adresse de réveil de l'expéditeur (réveils groupés, PROTOCOL §11) : conservée, rien d'autre.
     WakeAddress(WakeAddress),
     /// L'expéditeur a désactivé ses réveils : l'adresse conservée est oubliée.
@@ -317,6 +328,14 @@ impl AppMessage {
             }
             Body::GroupKey(k) => {
                 if k.is_empty() || k.len() > MAX_PAYLOAD_LEN {
+                    return Err(Error::Malformed);
+                }
+            }
+            Body::GroupBox { card, .. } => {
+                if expire_secs != 0
+                    || reply_to.is_some()
+                    || crate::group::MemberCard::parse(card).is_err()
+                {
                     return Err(Error::Malformed);
                 }
             }
@@ -422,6 +441,11 @@ impl AppMessage {
             Body::GroupKey(k) => {
                 payload.extend_from_slice(k);
                 KIND_GROUP_KEY
+            }
+            Body::GroupBox { leaf, card } => {
+                payload.extend_from_slice(&leaf.to_be_bytes());
+                payload.extend_from_slice(card);
+                KIND_GROUP_BOX
             }
             Body::WakeAddress(a) => {
                 payload.extend_from_slice(a.wake_id().as_bytes());
@@ -534,6 +558,13 @@ impl AppMessage {
                 }
             }
             KIND_GROUP_KEY => Body::GroupKey(payload.to_vec()),
+            KIND_GROUP_BOX => {
+                let mut r = Reader(payload);
+                Body::GroupBox {
+                    leaf: u32::from_be_bytes(r.array()?),
+                    card: r.0.to_vec(),
+                }
+            }
             KIND_WAKE_ADDRESS => {
                 let mut r = Reader(payload);
                 let wake_id = pm_proto::WakeId::from_bytes(r.array()?);

@@ -936,13 +936,14 @@ class AppModel(
     /**
      * « Renouveler toutes mes files » (après saisie ou perte du téléphone) : nouvelles files annoncées
      * chiffrées à chaque contact, demande de remplacement des files où nous écrivons, anciennes files
-     * abandonnées (détruites après 3 jours). Une table saisie avant devient inutile.
+     * abandonnées (détruites après 3 jours) ; les boîtes de groupe sont remplacées de la même façon.
+     * Une table saisie avant devient inutile.
      */
     fun renewAllQueues() = act({
         val n = it.renewAllQueues()
         it.syncCourier(settings.mode)
         n
-    }) { n -> notice = "Nouvelles files annoncées à $n contact(s). Les anciennes seront abandonnées dans 3 jours." }
+    }) { n -> notice = "$n file(s) remplacée(s), conversations et groupes. Les anciennes seront abandonnées dans 3 jours." }
 
     /** Mesures du facteur (écran de debug), `null` si indisponibles. */
     var facteurStats by mutableStateOf<app.privatemessenger.facteur.FacteurStats?>(null)

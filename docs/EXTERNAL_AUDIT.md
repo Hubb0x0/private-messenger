@@ -73,6 +73,10 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
    nouvelle tentative est tenu pour « déjà arrivé » ; le chiffré de l'étape en attente reste dans le
    coffre jusqu'à confirmation ; aucun délai propre aux étapes en attente (seule l'expiration des
    contacts inactifs les supprime).
+8 bis. **Boîte de groupe déplacée** (PROTOCOL §8, message de type 18 ; `core/tests/groups.rs`, test
+   interne `a_box_notice_for_someone_else_is_ignored`). À revoir : l'annonce vit à côté de l'état MLS
+   (aucun commit) ; un membre ne peut déplacer que sa propre boîte ; la ré-annonce après un changement
+   d'époque part à l'entretien, donc un membre ajouté entre-temps dépose d'abord dans l'ancienne boîte.
 9. **Paramètres** : taille des blocs, TTL des relais, délais d'expiration, paramètres Argon2id par défaut
    sur des téléphones d'entrée de gamme (PROTOCOL §13 q. 4).
 10. **Groupes** : pas de mise à jour périodique des feuilles, administrateur unique non transférable,

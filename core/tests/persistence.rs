@@ -303,6 +303,48 @@ fn groups_and_pending_group_keys_survive_a_restart() {
     assert_eq!(texts(&bob.1.poll(&mut t.net, NOW).unwrap()), ["trois"]);
 }
 
+/// Une boîte de groupe déplacée (« renouveler toutes mes files ») survit au redémarrage des deux
+/// côtés : l'ancienne boîte reste relevée pendant la grâce, et l'autre membre dépose dans la nouvelle.
+#[test]
+fn a_moved_group_box_survives_a_restart() {
+    let mut t = two();
+    t.bob
+        .1
+        .share_key_package(&mut t.net, &t.a, &relay(), "Bob")
+        .unwrap();
+    t.alice.1.poll(&mut t.net, NOW).unwrap();
+    let g = t
+        .alice
+        .1
+        .create_group(&mut t.net, &relay(), "Alice")
+        .unwrap();
+    t.alice.1.add_member(&mut t.net, &g, &t.b).unwrap();
+    t.bob.1.poll(&mut t.net, NOW).unwrap();
+
+    // Bob renouvelle tout (une conversation, une boîte de groupe), puis redémarre.
+    assert_eq!(t.bob.1.renew_all_queues(&mut t.net, NOW).unwrap(), 2);
+    let (sb, mb) = t.bob;
+    let mut bob = restart(t.dirs[1].path(), sb, mb);
+    // Alice écrit avant d'avoir relevé l'annonce : l'ancienne boîte est toujours relevée.
+    t.alice
+        .1
+        .send_group(&mut t.net, &g, &text("avant"))
+        .unwrap();
+    assert_eq!(texts(&bob.1.poll(&mut t.net, NOW).unwrap()), ["avant"]);
+
+    // Alice relève l'annonce, redémarre, et écrit après la fin de la grâce : nouvelle boîte.
+    t.alice.1.poll(&mut t.net, NOW).unwrap();
+    let (sa, ma) = t.alice;
+    let mut alice = restart(t.dirs[0].path(), sa, ma);
+    let later = NOW + pm_core::courier::RETIRE_GRACE_SECS + 1;
+    let (sb, mb) = bob;
+    let mut bob = restart(t.dirs[1].path(), sb, mb);
+    bob.1.poll(&mut t.net, later).unwrap();
+    bob.1.maintain(&mut t.net, later);
+    alice.1.send_group(&mut t.net, &g, &text("après")).unwrap();
+    assert_eq!(texts(&bob.1.poll(&mut t.net, later).unwrap()), ["après"]);
+}
+
 #[test]
 fn undelivered_group_deposits_survive_a_restart() {
     let mut t = two();

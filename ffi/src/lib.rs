@@ -893,7 +893,8 @@ impl PrivateMessenger {
 
     /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : nouvelles files pour
     /// chaque conversation, annoncées chiffrées aux contacts, qui changent aussi les leurs ; les
-    /// anciennes sont abandonnées. Renvoie le nombre de conversations renouvelées.
+    /// anciennes sont abandonnées. Les boîtes de groupe sont remplacées de la même façon (annonce
+    /// chiffrée dans le groupe). Renvoie le nombre de files remplacées (conversations et groupes).
     pub fn renew_all_queues(&self) -> Result<u32> {
         self.run(|i| {
             let at = now();

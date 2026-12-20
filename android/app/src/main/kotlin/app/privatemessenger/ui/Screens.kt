@@ -1199,8 +1199,8 @@ internal const val RHYTHM_NOTES =
 internal const val RENEW_EXPLANATION =
     "Après la saisie ou la perte du téléphone : de nouvelles files sont créées et annoncées, chiffrées, " +
         "à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées " +
-        "(détruites après 3 jours) : ce qu'un tiers aurait copié du facteur ne sert plus à rien. Les " +
-        "groupes ne sont pas concernés."
+        "(détruites après 3 jours) : ce qu'un tiers aurait copié du facteur ne sert plus à rien. Vos " +
+        "boîtes de groupe sont remplacées de la même façon."
 
 @Composable
 private fun RhythmScreen(model: AppModel, first: Boolean) {

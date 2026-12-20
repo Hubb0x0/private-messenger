@@ -1060,8 +1060,9 @@ impl Messenger {
     /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : pour chaque conversation
     /// établie, nouvelle file de réception (annoncée par `Handshake::Move`, l'ancienne restant relevée
     /// pendant [`crate::courier::RETIRE_GRACE_SECS`] puis détruite), et demande au contact de changer la
-    /// sienne (`Handshake::Renew`). Les boîtes de groupe ne sont pas concernées. Renvoie le nombre de
-    /// conversations renouvelées ; une erreur réseau arrête au premier échec (relancer plus tard).
+    /// sienne (`Handshake::Renew`). Les boîtes de groupe sont remplacées aussi (annonce chiffrée dans le
+    /// groupe, [`Body::GroupBox`]). Renvoie le nombre de files remplacées (conversations et groupes) ;
+    /// une erreur réseau arrête au premier échec (relancer plus tard).
     pub fn renew_all_queues(&mut self, link: &mut dyn RelayLink, now: u64) -> Result<usize> {
         let ids: Vec<ContactId> = self
             .contacts
@@ -1080,7 +1081,8 @@ impl Messenger {
             }
             renewed = renewed.saturating_add(1);
         }
-        Ok(renewed)
+        // Les boîtes de groupe aussi : elles figurent dans la table du facteur.
+        Ok(renewed.saturating_add(self.renew_group_boxes(link, now)?))
     }
 
     /// Entretien des files, appelé par l'application (au déverrouillage, puis périodiquement tant
@@ -1089,6 +1091,7 @@ impl Messenger {
     /// quotidien. Au mieux : une erreur arrête l'entretien jusqu'à l'appel suivant.
     pub fn maintain(&mut self, link: &mut dyn RelayLink, now: u64) {
         self.flush_all_unsent(link);
+        self.maintain_groups(link, now);
         let ids: Vec<ContactId> = self
             .contacts
             .iter()
@@ -1843,7 +1846,7 @@ impl Messenger {
                 self.retire_old(link, &id);
             }
         }
-        self.poll_groups(link, events)?;
+        self.poll_groups(link, now, events)?;
         self.flush_all_unsent(link);
         // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
         events.extend(self.expire_inactive(link, now));
@@ -2130,6 +2133,8 @@ impl Messenger {
                 }
                 // Clé de groupe partagée par le contact : validée et conservée, rien d'autre (A4).
                 Body::GroupKey(bytes) => self.groups.on_key_package(id, bytes),
+                // N'a de sens que dans un groupe : ignorée dans une conversation.
+                Body::GroupBox { .. } => None,
                 Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
                 // Étape de protocole prévue (PROTOCOL §6) : ne modifie que le réglage local de cette
                 // conversation, toujours visible par l'utilisateur dans l'historique.

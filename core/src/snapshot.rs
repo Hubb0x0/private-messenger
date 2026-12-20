@@ -22,8 +22,9 @@ const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
 /// Version du format d'instantané (2 : réveils groupés ; 3 : clés d'envoi des boîtes de groupe par
 /// époque, red team RT-12 ; 4 : facteur ; 5 : messages repris après un changement de file, RT-19 ;
 /// 6 : files de réserve, liste de relais, pauses leurres, RT-17 ; 7 : durée éphémère par défaut et
-/// proposition encore ouverte par contact ; 8 : étape de poignée de main en attente de confirmation).
-pub(crate) const VERSION: u8 = 8;
+/// proposition encore ouverte par contact ; 8 : étape de poignée de main en attente de confirmation ;
+/// 9 : boîtes de groupe déplacées).
+pub(crate) const VERSION: u8 = 9;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 

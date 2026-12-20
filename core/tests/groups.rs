@@ -28,6 +28,8 @@ struct Net {
     relays: HashMap<String, RelayState>,
     offline: HashSet<String>,
     sends: HashMap<String, usize>,
+    /// Files détruites (`DEL` accepté par le relais).
+    deleted: Vec<pm_proto::RecvId>,
 }
 
 impl RelayLink for Net {
@@ -52,7 +54,15 @@ impl RelayLink for Net {
         if signed.needs_pow() {
             signed = signed.solve_pow(&nonce, state.pow_bits()).unwrap();
         }
-        Ok(state.handle(&signed, &nonce, NOW / 3600))
+        let deleting = match signed.command() {
+            Command::Del { recv_id } => Some(*recv_id),
+            _ => None,
+        };
+        let response = state.handle(&signed, &nonce, NOW / 3600);
+        if let (Some(recv_id), Response::Ok) = (deleting, &response) {
+            self.deleted.push(recv_id);
+        }
+        Ok(response)
     }
 }
 
@@ -68,8 +78,25 @@ fn net() -> Net {
         relays: HashMap::from([(R1.to_owned(), relay()), (R2.to_owned(), relay())]),
         offline: HashSet::new(),
         sends: HashMap::new(),
+        deleted: Vec::new(),
     }
 }
+
+/// Files que le facteur relève pour cet utilisateur (conversations et boîtes de groupe).
+fn collected(m: &Messenger) -> Vec<pm_proto::RecvId> {
+    m.courier_table(pm_core::courier::Mode::Discreet)
+        .recv
+        .iter()
+        .map(|e| e.recv_id)
+        .collect()
+}
+
+fn total_sends(net: &Net) -> usize {
+    net.sends.values().sum()
+}
+
+/// Fin de la période pendant laquelle une ancienne file est encore relevée.
+const AFTER_GRACE: u64 = NOW + pm_core::courier::RETIRE_GRACE_SECS + 1;
 
 fn r(addr: &str) -> RelayAddress {
     RelayAddress::new(addr).unwrap()
@@ -457,4 +484,204 @@ fn leaving_deletes_the_local_group_and_inbox() {
         bob.send_group(&mut net, &group, &text("x")),
         Err(Error::NotFound)
     ));
+}
+
+/// « Renouveler toutes mes files » remplace aussi la boîte de groupe : la table saisie avec le
+/// téléphone ne permet plus de relever les messages du groupe.
+#[test]
+fn renewing_all_queues_moves_the_group_box_and_messages_keep_arriving() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    // Rotation automatique coupée : seul le renouvellement demandé change la table dans ce test.
+    bob.set_rotation(None).unwrap();
+    let seized = collected(&bob);
+    // Bob a une conversation (Alice) et un groupe : deux files renouvelées.
+    assert_eq!(bob.renew_all_queues(&mut net, NOW).unwrap(), 2);
+
+    // Carol n'a pas encore relevé l'annonce : son message part vers l'ancienne boîte, encore relevée.
+    carol.send_group(&mut net, &group, &text("avant")).unwrap();
+    assert_eq!(
+        group_texts(&poll(&mut net, &mut bob), &group),
+        [(2, "avant".to_owned())]
+    );
+    // Recevoir l'annonce ne déclenche aucun envoi (règle A4), et rien n'apparaît à l'écran.
+    let sends = total_sends(&net);
+    assert!(poll(&mut net, &mut carol).is_empty());
+    assert_eq!(total_sends(&net), sends);
+    poll(&mut net, &mut alice);
+
+    // Fin de la grâce : les anciennes files sont détruites et sorties de la table du facteur.
+    bob.poll(&mut net, AFTER_GRACE).unwrap();
+    bob.maintain(&mut net, AFTER_GRACE);
+    let now = collected(&bob);
+    assert_eq!(now.len(), seized.len());
+    for old in &seized {
+        assert!(!now.contains(old));
+        assert!(
+            net.deleted.contains(old),
+            "ancienne file détruite sur le relais"
+        );
+    }
+
+    // Les deux autres membres écrivent maintenant dans la nouvelle boîte.
+    alice.send_group(&mut net, &group, &text("un")).unwrap();
+    carol.send_group(&mut net, &group, &text("deux")).unwrap();
+    assert_eq!(
+        group_texts(&bob.poll(&mut net, AFTER_GRACE).unwrap(), &group),
+        [(0, "un".to_owned()), (2, "deux".to_owned())]
+    );
+    // Et Bob écrit toujours au groupe.
+    bob.send_group(&mut net, &group, &text("trois")).unwrap();
+    assert_eq!(
+        group_texts(&poll(&mut net, &mut alice), &group),
+        [(2, "deux".to_owned()), (1, "trois".to_owned())]
+    );
+    assert_eq!(
+        group_texts(&poll(&mut net, &mut carol), &group),
+        [(0, "un".to_owned()), (1, "trois".to_owned())]
+    );
+}
+
+/// Un membre qui relève l'annonce après la destruction de l'ancienne boîte ne perd pas ses messages :
+/// ses dépôts refusés sont redirigés vers la nouvelle boîte dès qu'il l'apprend.
+#[test]
+fn a_late_member_redirects_its_waiting_deposits_to_the_new_box() {
+    let World {
+        mut net,
+        mut bob,
+        mut carol,
+        group,
+        ..
+    } = world();
+    bob.renew_all_queues(&mut net, NOW).unwrap();
+    bob.poll(&mut net, AFTER_GRACE).unwrap();
+    bob.maintain(&mut net, AFTER_GRACE);
+
+    // Carol n'a rien relevé : elle dépose dans l'ancienne boîte, qui n'existe plus.
+    carol.send_group(&mut net, &group, &text("tard")).unwrap();
+    assert_eq!(carol.group_outbox_len(&group).unwrap(), 1);
+    assert!(bob.poll(&mut net, AFTER_GRACE).unwrap().is_empty());
+    // Elle relève l'annonce, puis son dépôt en attente repart vers la nouvelle boîte.
+    poll(&mut net, &mut carol);
+    poll(&mut net, &mut carol);
+    assert_eq!(carol.group_outbox_len(&group).unwrap(), 0);
+    assert_eq!(
+        group_texts(&bob.poll(&mut net, AFTER_GRACE).unwrap(), &group),
+        [(2, "tard".to_owned())]
+    );
+}
+
+/// Un membre ajouté après le déplacement d'une boîte l'apprend : le membre déplacé ré-annonce sa boîte
+/// à son entretien suivant (jamais en réponse à un message).
+#[test]
+fn a_member_added_later_learns_the_moved_box() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        group,
+        ..
+    } = world();
+    bob.renew_all_queues(&mut net, NOW).unwrap();
+    poll(&mut net, &mut alice);
+    bob.poll(&mut net, AFTER_GRACE).unwrap();
+    bob.maintain(&mut net, AFTER_GRACE);
+
+    let mut dave = user();
+    let (d, a_d) = connect(&mut net, &mut alice, &mut dave);
+    dave.share_key_package(&mut net, &a_d, &r(R1), "Dave")
+        .unwrap();
+    poll(&mut net, &mut alice);
+    alice.add_member(&mut net, &group, &d).unwrap();
+    poll(&mut net, &mut dave);
+
+    // Bob relève le commit : cela seul n'envoie rien au groupe (A4)…
+    let sends = total_sends(&net);
+    bob.poll(&mut net, AFTER_GRACE).unwrap();
+    assert_eq!(total_sends(&net), sends);
+    // … c'est l'entretien, lancé par l'application, qui ré-annonce la boîte, une seule fois.
+    bob.maintain(&mut net, AFTER_GRACE);
+    let after = total_sends(&net);
+    assert!(after > sends);
+    bob.maintain(&mut net, AFTER_GRACE);
+    assert_eq!(total_sends(&net), after);
+
+    poll(&mut net, &mut dave);
+    dave.send_group(&mut net, &group, &text("salut")).unwrap();
+    assert_eq!(
+        group_texts(&bob.poll(&mut net, AFTER_GRACE).unwrap(), &group),
+        [(3, "salut".to_owned())]
+    );
+}
+
+/// L'administratrice aussi peut déplacer sa boîte.
+#[test]
+fn the_administrator_moves_its_own_box_too() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    // Deux conversations (Bob, Carol) et un groupe.
+    assert_eq!(alice.renew_all_queues(&mut net, NOW).unwrap(), 3);
+    poll(&mut net, &mut bob);
+    poll(&mut net, &mut carol);
+    alice.poll(&mut net, AFTER_GRACE).unwrap();
+    alice.maintain(&mut net, AFTER_GRACE);
+    bob.send_group(&mut net, &group, &text("pour alice"))
+        .unwrap();
+    assert_eq!(
+        group_texts(&alice.poll(&mut net, AFTER_GRACE).unwrap(), &group),
+        [(1, "pour alice".to_owned())]
+    );
+    // Elle administre toujours le groupe depuis sa nouvelle boîte.
+    alice.remove_member(&mut net, &group, 2).unwrap();
+    assert!(
+        carol
+            .poll(&mut net, AFTER_GRACE)
+            .unwrap()
+            .contains(&Event::GroupRemoved {
+                group: group.clone()
+            })
+    );
+}
+
+/// Une annonce de boîte n'a de sens que dans un groupe : dans une conversation, elle est ignorée ; et
+/// l'interface d'envoi au groupe la refuse (seul le renouvellement la produit).
+#[test]
+fn a_box_notice_is_refused_outside_its_only_use() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        group,
+        ..
+    } = world();
+    // Carte de membre bien formée (PROTOCOL §8) : version, relais, identifiant, clé de file, graine, nom.
+    let mut card = vec![1u8, u8::try_from(R1.len()).unwrap()];
+    card.extend_from_slice(R1.as_bytes());
+    card.extend_from_slice(&[7u8; 96]);
+    card.push(3);
+    card.extend_from_slice(b"Bob");
+    let notice = AppMessage::new(
+        MessageId::random().unwrap(),
+        None,
+        0,
+        Body::GroupBox { leaf: 1, card },
+    )
+    .unwrap();
+    assert!(matches!(
+        bob.send_group(&mut net, &group, &notice),
+        Err(Error::InvalidParams)
+    ));
+    let alice_at_bob = bob.contacts().first().cloned().unwrap();
+    bob.send(&mut net, &alice_at_bob, &notice).unwrap();
+    assert!(poll(&mut net, &mut alice).is_empty());
 }
