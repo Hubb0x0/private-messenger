@@ -1,0 +1,12 @@
+# Règle propre au bac à sable des médias (partie 3) : fichier séparé, car `semgrep --test` exige que
+# chaque règle d'un fichier s'applique au fichier de cas de test.
+rules:
+  - id: sandbox-is-self-contained
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le bac à sable des médias ne touche ni au cœur, ni au coffre, ni au modèle, ni aux fichiers, ni au
+      réseau : il reçoit des octets et rend des pixels.
+    pattern-regex: '\b(uniffi\.|AppModel|Backend|Vault|PmApplication|facteur\.|java\.io\.File|openFileOutput|openFileInput|filesDir|cacheDir|getSystemService|startActivity|startService|sendBroadcast|ContentResolver)\b'
+    paths:
+      include: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**", "sandbox.kt"]

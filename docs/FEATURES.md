@@ -355,8 +355,8 @@ Tor), dans son propre processus.
   sécurité ; tout autre QR est ignoré sans détail et le scan continue), caméra coupée dès le premier QR
   retenu.
 - **Conversation** : historique, envoi, modification et suppression pour tous (appui long sur ses
-  propres messages), pièces jointes (sélecteur de fichiers du système, 1 Mio au plus ; images affichées
-  après décodage borné à 2048 px de côté, enregistrement manuel), messages éphémères (5 min à 4 semaines),
+  propres messages), pièces jointes (sélecteur de fichiers du système, 1 Mio au plus, enregistrement
+  manuel ; photos : voir « Photos isolées » ci-dessous), messages éphémères (5 min à 4 semaines),
   renommer, repousser l'expiration, supprimer le contact (confirmation). Envoi bloqué avec message clair
   si la clé du contact a changé.
 - **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact, puis
@@ -454,6 +454,37 @@ Tor), dans son propre processus.
 - Job `android` (tâche 20) : bibliothèque Rust pour arm64-v8a (NDK), liaisons Kotlin, APK de release,
   tests Robolectric et lint ; dépendances Gradle vérifiées par empreinte
   (`android/gradle/verification-metadata.xml`).
+- **Photos isolées** (plan de travail, partie 3, point 1) :
+  - *Rien n'est affiché d'office.* Une photo reçue ou envoyée apparaît comme un bouton
+    « Photo (N Kio) — toucher pour afficher » ; aucun octet n'est analysé avant cet appui. Quitter la
+    conversation ou verrouiller oublie les photos ouvertes.
+  - *Décodage hors du processus principal.* `sandbox.MediaSandboxService` tourne dans un processus
+    `android:isolatedProcess` (`:medias`) : aucune permission, aucun réseau, aucun accès aux fichiers de
+    l'application ni au coffre ; non exporté. **Un processus neuf par image** (Android 10 et plus :
+    instance isolée nommée ; Android 9 : service délié après chaque image). Le service refuse de décoder
+    s'il ne tourne pas dans un processus isolé.
+  - *Formats et bornes.* JPEG et PNG seulement, reconnus par leur signature (le type annoncé par
+    l'expéditeur est ignoré) ; fichier de 24 Mio au plus ; dimensions déclarées de 16 384 px au plus par
+    côté ; image réduite à 2 048 px au plus par côté ; orientation EXIF appliquée dans le bac à sable.
+  - *Pixels bruts redessinés.* Le bac à sable rend des pixels ARGB dans une mémoire partagée en lecture
+    seule ; le processus principal revérifie l'état, les dimensions (1 à 2 048) et la taille de la mémoire,
+    puis copie les pixels dans une image neuve. Réponse absente, fausse ou en retard (20 s), processus
+    isolé tué par l'image : « Image illisible. », rien d'autre.
+  - *Envoi.* Une photo choisie (JPEG ou PNG) est décodée dans le bac à sable puis **réencodée** en JPEG
+    depuis ses pixels (qualité 85, 70 puis 55, puis dimensions réduites, jusqu'à tenir dans 1 Mio) : aucun
+    octet du fichier d'origine ne part, donc aucune métadonnée (EXIF, GPS, appareil, vignette, profil),
+    et le nom du fichier n'est pas envoyé. Le cœur nettoie encore le résultat (liste blanche de segments).
+    Les autres formats d'image (WebP, HEIC, GIF…) sont refusés.
+  - Tests : `MediaTest` (vrai décodeur ; aller-retour par le Binder ; bac à sable mort ou menteur),
+    `AppTest` (rien avant l'appui, envoi réencodé), `FacteurTest` (manifeste : service isolé, non exporté),
+    `scripts/apk-audit.py` (seul service isolé prévu, non exporté, sans filtre d'intention), règles semgrep
+    `image-decoders-only-in-sandbox` et `sandbox-is-self-contained` (`.semgrep/sandbox.yml`).
+    Ce que seul un appareil peut montrer (le processus isolé n'a vraiment aucun droit ; une image qui tue
+    le décodeur ne tue que lui) : `docs/DEVICE_TESTING.md`, §3.
+- **Aucun appel audio ou vidéo** (règle 11) : `scripts/apk-audit.py` refuse toute bibliothèque d'appel
+  (WebRTC, pjsip, linphone, jitsi, ringrtc, livekit, mediasoup, Twilio, Agora — code ou bibliothèque
+  native), tout appel aux API `android.telecom`, `android.net.sip`, `android.net.rtp`, et toute permission
+  ou fonction de téléphonie ; règle semgrep `no-call-libraries-android`.
 - Règles semgrep `.semgrep/android.yml` (tâche 20) : aucune journalisation (règle 5), aucune connexion
   réseau depuis Kotlin (Tor seulement, via le cœur), aucun identifiant d'appareil (règle F18), aucune
   préférence en clair (`SharedPreferences`, `DataStore`), aucun service Google (Play Services,

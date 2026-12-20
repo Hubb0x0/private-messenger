@@ -43,7 +43,17 @@ android {
     // Dossiers produits avant Gradle par scripts/android-build.sh (chemins fixes, pas de tâche Gradle).
     sourceSets["main"].kotlin.directories.add(layout.buildDirectory.dir("rust/bindings").get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs").get().asFile.path)
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Robolectric simule `SharedMemory` (bac à sable des médias) en touchant aux descripteurs de
+        // fichiers de la JVM : accès à ouvrir explicitement pour la JVM des tests uniquement.
+        unitTests.all {
+            it.jvmArgs(
+                "--add-opens=java.base/java.io=ALL-UNNAMED",
+                "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",
+            )
+        }
+    }
     lint {
         warningsAsErrors = false
         abortOnError = true

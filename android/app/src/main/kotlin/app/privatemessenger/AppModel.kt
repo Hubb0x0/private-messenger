@@ -18,8 +18,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.graphics.Bitmap
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.MessageView
@@ -149,6 +151,10 @@ class AppModel(
     private val pow: PowMeter? = null,
     /** Vrai seulement dans l'APK de debug : écran « Mesures (debug) ». */
     val debugTools: Boolean = false,
+    /** Bac à sable des médias (processus isolé) : seul endroit où une image est décodée. */
+    private val media: MediaSandbox? = null,
+    /** Fil des appels au bac à sable (ils peuvent durer : jamais sur celui du cœur). */
+    private val mediaIo: CoroutineDispatcher = io,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -176,6 +182,14 @@ class AppModel(
     var online by mutableStateOf<Boolean?>(null)
         private set
     var settings by mutableStateOf(Settings())
+        private set
+
+    /**
+     * Images que l'utilisateur a choisi d'ouvrir dans la conversation affichée (identifiant du message →
+     * pixels rendus par le bac à sable). Rien n'y entre sans un appui ; vidé à chaque changement d'écran
+     * et au verrouillage.
+     */
+    var openedImages by mutableStateOf<Map<String, Bitmap>>(emptyMap())
         private set
 
     /**
@@ -298,6 +312,7 @@ class AppModel(
     private fun hideState() {
         contacts = emptyList()
         history = emptyList()
+        openedImages = emptyMap()
         safety = null
         pending = 0
         online = null
@@ -340,6 +355,7 @@ class AppModel(
         error = null
         notice = null
         history = emptyList()
+        openedImages = emptyMap()
         safety = null
         screen = target
         scope.launch {
@@ -476,18 +492,71 @@ class AppModel(
     fun deleteForEveryone(contact: String, target: String) =
         act({ it.deleteForEveryone(contact, target) })
 
-    /** Envoie une pièce jointe (métadonnées des images retirées par le cœur). */
+    /**
+     * Envoie une pièce jointe. Une photo (JPEG ou PNG) n'est jamais envoyée telle quelle : voir
+     * [sendImage]. Les autres formats d'image sont refusés (leurs métadonnées ne seraient pas retirées).
+     */
     fun sendAttachment(contact: String, mime: String, name: String?, data: ByteArray) {
+        if (mime == "image/jpeg" || mime == "image/png") return sendImage(contact, data)
+        if (mime.startsWith("image/")) {
+            error = "Seules les photos JPEG et PNG peuvent être envoyées."
+            return
+        }
         if (data.isEmpty() || data.size > MAX_ATTACHMENT_BYTES) {
             error = "Pièce jointe vide ou trop grande (1 Mio au plus)."
             return
         }
-        val kind = when {
-            mime == "image/jpeg" || mime == "image/png" -> AttachmentType.IMAGE
-            mime.startsWith("audio/") -> AttachmentType.VOICE
-            else -> AttachmentType.FILE
-        }
+        val kind = if (mime.startsWith("audio/")) AttachmentType.VOICE else AttachmentType.FILE
         act({ it.sendAttachment(contact, kind, mime, name, data) })
+    }
+
+    /**
+     * Envoie une photo : décodée par le bac à sable, puis **réencodée** à partir des seuls pixels. Aucun
+     * octet du fichier choisi ne part (ni EXIF, ni GPS, ni vignette, ni nom de fichier), et le fichier
+     * lui-même — peut-être reçu d'ailleurs, donc hostile — n'est jamais analysé dans ce processus.
+     */
+    private fun sendImage(contact: String, data: ByteArray) {
+        val b = backend ?: return
+        val sandbox = media
+        if (sandbox == null || data.isEmpty() || data.size > MAX_IMAGE_SOURCE_BYTES) {
+            error = "Photo vide ou trop grande."
+            return
+        }
+        touch()
+        busy = true
+        error = null
+        scope.launch {
+            val encoded = try {
+                withContext(mediaIo) {
+                    sandbox.decodeImage(data)?.let { encodeOutgoingImage(it, MAX_ATTACHMENT_BYTES) }
+                }
+            } finally {
+                busy = false
+            }
+            if (backend !== b) return@launch
+            if (encoded == null) {
+                error = "Photo illisible."
+            } else {
+                act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded) })
+            }
+        }
+    }
+
+    /**
+     * Ouvre une image reçue ou envoyée, à la demande de l'utilisateur (rien n'est affiché d'office) :
+     * décodage dans le bac à sable, pixels bruts redessinés ici.
+     */
+    fun openImage(messageId: String) {
+        val b = backend ?: return
+        val sandbox = media ?: return
+        val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
+            ?.takeIf { it.kind == AttachmentType.IMAGE }?.data ?: return
+        touch()
+        scope.launch {
+            val bitmap = withContext(mediaIo) { sandbox.decodeImage(data) }
+            if (backend !== b || history.none { it.id == messageId }) return@launch
+            if (bitmap == null) error = "Image illisible." else openedImages = openedImages + (messageId to bitmap)
+        }
     }
 
     /** Règle la durée des messages éphémères (0 = désactivés). */
@@ -958,6 +1027,9 @@ class AppModel(
 
         /** Taille maximale d'une pièce jointe (limite du cœur). */
         const val MAX_ATTACHMENT_BYTES = 1 shl 20
+
+        /** Taille maximale d'une photo choisie pour l'envoi (elle est réencodée sous 1 Mio). */
+        const val MAX_IMAGE_SOURCE_BYTES = app.privatemessenger.sandbox.ImageSandbox.MAX_INPUT
 
         private const val PREF_RELAY = "relay"
         private const val PREF_LOCK = "lock_secs"

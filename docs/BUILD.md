@@ -16,7 +16,8 @@ cargo audit --deny warnings
 cargo deny check
 semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
 semgrep --test --metrics=off --config .semgrep/android.yml .semgrep/android.kt
-semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
+semgrep --test --metrics=off --config .semgrep/sandbox.yml .semgrep/sandbox.kt
+semgrep scan --metrics=off --error --config .semgrep/rules.yml --config .semgrep/dynamic-code.yml --config .semgrep/android.yml --config .semgrep/sandbox.yml --config p/rust --config p/kotlin --config p/dockerfile --config p/docker-compose .
 ```
 
 ## Application Android (tâche 20)

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -29,7 +30,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
+import uniffi.pm_ffi.AttachmentType
+import uniffi.pm_ffi.Content
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
@@ -422,16 +424,83 @@ class AppTest {
         assertEquals(90u, model.settings.inactivityDays)
     }
 
+    // --- Partie 3, point 1 : photos (le décodeur lui-même est testé dans MediaTest) ---
+
+    private fun receiveImage(contact: String, bytes: ByteArray = byteArrayOf(1, 2, 3)): String {
+        val id = state.nextId()
+        val message = uniffi.pm_ffi.MessageView(
+            id, false, 1_700_000_000uL, null, null,
+            Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes),
+        )
+        state.histories.getOrPut(contact) { mutableListOf() } += message
+        state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        return id
+    }
+
     @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE) // vrai décodeur (le mode par défaut simule les images)
-    fun received_images_are_decoded_with_bounded_size() {
-        val big = android.graphics.Bitmap.createBitmap(5000, 100, android.graphics.Bitmap.Config.ARGB_8888)
-        val png = java.io.ByteArrayOutputStream().also {
-            big.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-        }.toByteArray()
-        val decoded = requireNotNull(Images.decodeBounded(png))
-        assertTrue(decoded.width <= Images.MAX_SIDE)
-        assertEquals(null, Images.decodeBounded(byteArrayOf(1, 2, 3)))
+    fun a_received_image_is_never_decoded_before_the_user_opens_it() {
+        onboard()
+        val alice = addContact()
+        val id = receiveImage(alice)
+        rule.onNodeWithTag("image-open").assertIsDisplayed()
+        assertTrue("rien n'est confié au décodeur sans un appui", app.media.requests.isEmpty())
+        assertTrue(model.openedImages.isEmpty())
+
+        click("image-open")
+        assertEquals(1, app.media.requests.size)
+        assertArrayEquals(byteArrayOf(1, 2, 3), app.media.requests.single())
+        assertTrue(id in model.openedImages)
+        rule.onNodeWithTag("image-opened").assertIsDisplayed()
+
+        // Quitter la conversation ou verrouiller : plus aucune image ouverte en mémoire du modèle.
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        assertTrue(model.openedImages.isEmpty())
+    }
+
+    @Test
+    fun an_unreadable_image_or_a_dead_sandbox_only_shows_an_error() {
+        onboard()
+        val alice = addContact()
+        receiveImage(alice)
+        app.media.result = null // format refusé, image piégée, processus isolé tué : même issue
+        click("image-open")
+        assertEquals("Image illisible.", model.error)
+        assertTrue(model.openedImages.isEmpty())
+        assertTrue("l'application continue", model.unlocked)
+        type("message-input", "toujours là")
+        click("send")
+        rule.onNodeWithText("toujours là").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_photo_is_sent_re_encoded_without_any_original_byte_or_name() {
+        onboard()
+        val alice = addContact()
+        val original = "FAUX-JPEG GPS=48.8566,2.3522 Appareil=Pixel".toByteArray()
+        rule.runOnUiThread { model.sendAttachment(alice, "image/jpeg", "IMG_20260101_paris.jpg", original) }
+        rule.waitForIdle()
+        assertArrayEquals("le fichier choisi n'est analysé que par le bac à sable", original, app.media.requests.single())
+        val sent = state.histories.getValue(alice).last().content as Content.Attachment
+        assertEquals(AttachmentType.IMAGE, sent.kind)
+        assertEquals("image/jpeg", sent.mime)
+        assertEquals("le nom du fichier ne part pas", null, sent.name)
+        assertTrue(sent.data.size <= AppModel.MAX_ATTACHMENT_BYTES)
+        assertFalse("aucun octet d'origine", String(sent.data, Charsets.ISO_8859_1).contains("GPS="))
+
+        // Autres formats d'image : refusés plutôt qu'envoyés avec leurs métadonnées.
+        val before = state.histories.getValue(alice).size
+        rule.runOnUiThread { model.sendAttachment(alice, "image/webp", "a.webp", original) }
+        rule.waitForIdle()
+        assertEquals("Seules les photos JPEG et PNG peuvent être envoyées.", model.error)
+        // Photo illisible : rien n'est envoyé.
+        app.media.result = null
+        rule.runOnUiThread { model.sendAttachment(alice, "image/png", "b.png", original) }
+        rule.waitForIdle()
+        assertEquals("Photo illisible.", model.error)
+        assertEquals(before, state.histories.getValue(alice).size)
     }
 
     @Test

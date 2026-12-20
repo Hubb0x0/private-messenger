@@ -355,6 +355,18 @@ class FakeBattery : BatteryExemption {
     }
 }
 
+/** Faux bac à sable : compte les demandes et rend l'image prévue (`null` : image illisible). */
+class FakeMedia : MediaSandbox {
+    val requests = mutableListOf<ByteArray>()
+    var result: android.graphics.Bitmap? =
+        android.graphics.Bitmap.createBitmap(8, 6, android.graphics.Bitmap.Config.ARGB_8888)
+
+    override fun decodeImage(data: ByteArray): android.graphics.Bitmap? {
+        requests += data
+        return result
+    }
+}
+
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
 class TestApplication : PmApplication() {
     val factory = FakeFactory()
@@ -362,6 +374,7 @@ class TestApplication : PmApplication() {
     val courier = FakeCourier()
     val battery = FakeBattery()
     val measured = mutableListOf<Int>()
+    val media = FakeMedia()
     var clock = 0L
 
     override fun createPowMeter(): PowMeter = PowMeter { bits, runs ->
@@ -370,6 +383,8 @@ class TestApplication : PmApplication() {
     }
 
     override fun createCourier(): CourierControl = courier
+    override fun createMedia(): MediaSandbox = media
+    override fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun createFactory(courier: CourierControl): BackendFactory = factory
     override fun createBattery(): BatteryExemption = battery
     override fun createDistributors(): PushDistributors = distributors

@@ -84,3 +84,23 @@ rules:
     paths:
       include: ["android/app/src/main/**/*.kt", "*.kt"]
       exclude: ["**/src/test/**"]
+
+  - id: image-decoders-only-in-sandbox
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Les décodeurs d'images du système ne s'emploient que dans le bac à sable isolé (paquet sandbox) :
+      une image reçue ou choisie n'est jamais analysée dans le processus qui détient le coffre.
+    pattern-regex: '\b(BitmapFactory|ImageDecoder|ExifInterface|BitmapRegionDecoder|AnimatedImageDrawable|Drawable\.createFromStream|MediaMetadataRetriever|MediaPlayer|MediaExtractor|SoundPool|RingtoneManager|ExoPlayer)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/sandbox/**"]
+
+  - id: no-call-libraries-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Règle 11 : aucun appel audio ou vidéo, jamais. Ni bibliothèque d'appel, ni API de téléphonie.
+    pattern-regex: '\b(org\.webrtc|webrtc|pjsip|linphone|ringrtc|livekit|mediasoup|android\.telecom|android\.net\.sip|android\.net\.rtp|ConnectionService|MODE_IN_COMMUNICATION|VOICE_COMMUNICATION)\b'
+    paths:
+      include: ["android/**/*.kt", "android/**/*.kts", "android/**/*.toml", "android/**/*.xml", "*.kt"]

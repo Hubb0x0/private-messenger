@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package app.privatemessenger
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Binder
+import android.os.DeadObjectException
+import android.os.Parcel
+import android.os.SharedMemory
+import app.privatemessenger.sandbox.ImageSandbox
+import app.privatemessenger.sandbox.SandboxBinder
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Partie 3, point 1 : décodage des images dans le bac à sable. Vrai décodeur (mode graphique natif).
+ * L'isolement lui-même (processus sans permission) est une garantie d'Android, vérifiée ici par ce qui
+ * dépend de nous : le manifeste (scripts/apk-audit.py), le refus de travailler hors d'un processus isolé,
+ * et la tenue du processus principal quand le bac à sable meurt ou ment.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApplication::class, sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class MediaTest {
+    private fun image(width: Int, height: Int, format: Bitmap.CompressFormat, quality: Int = 90): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.rgb(200, 30, 60))
+        return ByteArrayOutputStream().also { bitmap.compress(format, quality, it) }.toByteArray()
+    }
+
+    @Test
+    fun only_jpeg_and_png_are_decoded_with_bounded_size() {
+        val png = requireNotNull(ImageSandbox.decode(image(5000, 100, Bitmap.CompressFormat.PNG)))
+        assertTrue(png.width <= ImageSandbox.MAX_SIDE)
+        val jpeg = requireNotNull(ImageSandbox.decode(image(64, 48, Bitmap.CompressFormat.JPEG)))
+        assertEquals(64 to 48, jpeg.width to jpeg.height)
+        assertEquals(Bitmap.Config.ARGB_8888, jpeg.config)
+
+        // Tout autre format est refusé d'après son contenu, même si le système saurait le décoder.
+        @Suppress("DEPRECATION")
+        assertNull(ImageSandbox.decode(image(64, 48, Bitmap.CompressFormat.WEBP)))
+        assertNull(ImageSandbox.decode("GIF89a".toByteArray() + ByteArray(64)))
+        assertNull(ImageSandbox.decode(byteArrayOf(1, 2, 3)))
+        assertNull(ImageSandbox.decode(ByteArray(0)))
+        // En-tête JPEG valide puis n'importe quoi : image illisible, pas d'exception.
+        assertNull(ImageSandbox.decode(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + ByteArray(500) { 7 }))
+        // Dimensions déclarées aberrantes (bombe de décompression).
+        assertNull(ImageSandbox.decode(image(ImageSandbox.MAX_DECLARED_SIDE + 1, 1, Bitmap.CompressFormat.PNG)))
+        // Trop gros.
+        assertNull(ImageSandbox.decode(ByteArray(ImageSandbox.MAX_INPUT + 1)))
+    }
+
+    @Test
+    fun pixels_cross_the_binder_and_are_redrawn_in_a_new_image() {
+        val source = image(40, 30, Bitmap.CompressFormat.PNG)
+        val out = requireNotNull(decodeThroughBinder(SandboxBinder(isolated = { true }), source))
+        assertEquals(40 to 30, out.width to out.height)
+        assertEquals(Color.rgb(200, 30, 60), out.getPixel(20, 15))
+    }
+
+    @Test
+    fun the_sandbox_refuses_to_work_outside_an_isolated_process() {
+        var decoded = 0
+        val binder = SandboxBinder(isolated = { false }, decode = { decoded++; null })
+        assertNull(decodeThroughBinder(binder, image(8, 8, Bitmap.CompressFormat.PNG)))
+        assertEquals("rien n'est décodé dans un processus qui a des droits", 0, decoded)
+        // Sous Robolectric le processus n'est pas isolé : le service réel refuse donc aussi.
+        assertNull(decodeThroughBinder(SandboxBinder(), image(8, 8, Bitmap.CompressFormat.PNG)))
+    }
+
+    /** Bac à sable compromis ou mort : chaque réponse est jouée par [reply]. */
+    private fun hostile(reply: (Parcel) -> Unit) = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            reply(requireNotNull(reply))
+            return true
+        }
+    }
+
+    @Test
+    fun a_dead_or_lying_sandbox_never_brings_the_main_process_down() {
+        val png = image(8, 8, Bitmap.CompressFormat.PNG)
+        // Processus isolé tué pendant le décodage (image piégée).
+        assertNull(decodeThroughBinder(hostile { throw DeadObjectException() }, png))
+        assertNull(decodeThroughBinder(hostile { throw IllegalStateException("réponse tronquée") }, png))
+        // Réponse vide, état inconnu.
+        assertNull(decodeThroughBinder(hostile { }, png))
+        assertNull(decodeThroughBinder(hostile { it.writeInt(7) }, png))
+        // Dimensions hors bornes.
+        for ((w, h) in listOf(0 to 8, 8 to -1, ImageSandbox.MAX_SIDE + 1 to 8, Int.MAX_VALUE to Int.MAX_VALUE)) {
+            assertNull(decodeThroughBinder(hostile {
+                it.writeInt(SandboxBinder.OK); it.writeInt(w); it.writeInt(h)
+                SharedMemory.create(null, 64).writeToParcel(it, 0)
+            }, png))
+        }
+        // Dimensions annoncées plus grandes que la mémoire fournie.
+        assertNull(decodeThroughBinder(hostile {
+            it.writeInt(SandboxBinder.OK); it.writeInt(100); it.writeInt(100)
+            SharedMemory.create(null, 64).writeToParcel(it, 0)
+        }, png))
+        // Pas de mémoire partagée du tout.
+        assertNull(decodeThroughBinder(hostile {
+            it.writeInt(SandboxBinder.OK); it.writeInt(4); it.writeInt(4)
+        }, png))
+        // Le client refuse aussi d'envoyer une image vide ou trop grosse.
+        assertNull(decodeThroughBinder(SandboxBinder(isolated = { true }), ByteArray(0)))
+    }
+
+    @Test
+    fun an_outgoing_photo_is_re_encoded_under_the_size_limit() {
+        // Image bruitée (incompressible) : il faut réduire qualité puis dimensions.
+        val noisy = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+        val random = java.util.Random(1)
+        val pixels = IntArray(1024 * 1024) { random.nextInt() or (0xFF shl 24) }
+        noisy.setPixels(pixels, 0, 1024, 0, 0, 1024, 1024)
+        val limit = 100 * 1024
+        val out = requireNotNull(encodeOutgoingImage(noisy, limit))
+        assertTrue(out.size <= limit)
+        assertEquals("JPEG", true, ImageSandbox.isJpeg(out))
+        assertNotNull(ImageSandbox.decode(out))
+        // Une petite image passe sans réduction ; une limite impossible donne « illisible », pas une boucle.
+        val small = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        assertNotNull(encodeOutgoingImage(small, limit))
+        assertNull(encodeOutgoingImage(noisy, 10))
+        assertFalse(noisy.isRecycled)
+    }
+}

@@ -43,3 +43,21 @@ fun services() {
     // ok: no-google-services-android
     val z = com.google.zxing.qrcode.QRCodeWriter()
 }
+
+fun images(data: ByteArray) {
+    // ruleid: image-decoders-only-in-sandbox
+    val b = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
+    // ruleid: image-decoders-only-in-sandbox
+    val p = android.media.MediaPlayer()
+    // ok: image-decoders-only-in-sandbox
+    val pixels = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+}
+
+fun calls() {
+    // ruleid: no-call-libraries-android
+    val pc = org.webrtc.PeerConnectionFactory.builder()
+    // ruleid: no-call-libraries-android
+    val t = android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER
+    // ok: no-call-libraries-android
+    val source = android.media.MediaRecorder.AudioSource.MIC
+}

@@ -1520,3 +1520,51 @@ Demande du propriétaire : installer un relais sans ordinateur ni commande. Choi
 
 Aucune dépendance Rust ajoutée. Outils du serveur : paquets Debian/Ubuntu `docker.io`, `docker-compose`
 ou `docker-compose-v2`, `docker-buildx`, `nftables`, `unattended-upgrades`, `git`, `python3`.
+
+## Partie 3 — règle 11 « aucun appel » et photos isolées (plan de travail, phase 7)
+
+**Règle 11 (décision permanente du propriétaire)** : aucun appel audio ou vidéo, jamais. Inscrite dans
+CLAUDE.md §1. Vérifications : `scripts/apk-audit.py` (bibliothèques d'appel en code ou en natif, appels
+aux API de téléphonie du système, permissions et fonctions de téléphonie), règle semgrep
+`no-call-libraries-android`. `androidx.core` cite la classe `TelecomManager` comme simple constante dans
+sa table des noms de services (`ContextCompat`) : l'audit interdit donc les *appels* à `android.telecom`,
+pas la présence du nom — même distinction que pour `WebView.findAddress`. Le second test demandé (le
+microphone n'est tenu que pendant l'enregistrement) arrive avec les messages vocaux.
+
+**Photos : choix de conception**
+- *Processus isolé plutôt que décodeur Rust.* `android:isolatedProcess` retire toute permission, le
+  réseau et les fichiers ; le décodeur reste celui du système (corrigé par les mises à jour d'Android),
+  sans nouvelle dépendance. Un décodeur Rust dans le processus principal aurait ajouté des dépendances
+  sans retirer la raison d'isoler (bombes de décompression, failles logiques).
+- *Un processus neuf par image* (`bindIsolatedService`, Android 10+) : une image qui compromettrait le
+  décodeur ne voit ni les précédentes ni les suivantes. Coût : quelques dizaines de millisecondes par
+  ouverture, acceptable puisque l'ouverture est manuelle.
+- *Binder brut et mémoire partagée*, sans AIDL : une seule transaction, réponse traitée comme hostile
+  (état, dimensions, taille revérifiés). Les pixels sont copiés dans une image neuve du processus
+  principal : rien de ce que le bac à sable a construit n'est utilisé tel quel.
+- *JPEG et PNG seulement*, comme le nettoyage du cœur (`pm_core::media`). WebP, HEIC, GIF et AVIF sont
+  refusés à l'envoi et à l'affichage : moins de décodeurs exposés.
+- *Réencodage à l'envoi* (demandé par le propriétaire) : JPEG qualité 85 → 70 → 55, puis dimensions
+  réduites de 1/4 à chaque tour (8 au plus). L'orientation EXIF, autrefois perdue, est maintenant
+  appliquée aux pixels avant réencodage. Conséquence : une photo envoyée est recompressée (perte de
+  qualité légère) ; pour envoyer un fichier image tel quel il n'y a pas de voie — choix volontaire, un
+  fichier non réencodé garderait ses métadonnées dans les formats que le cœur ne sait pas nettoyer.
+- `Images.kt` (décodage dans le processus principal) est supprimé.
+
+**Tests modifiés (règle 6)**
+- `FacteurTest.the_courier_runs_in_its_own_process_and_is_not_exported` affirmait « le seul service est
+  le facteur ». Il y en a désormais deux ; le test exige exactement le facteur et le bac à sable, et que
+  ce dernier soit isolé, non exporté, dans `:medias`. L'intention (aucun autre service lié au réseau)
+  est conservée et renforcée.
+- `AppTest.received_images_are_decoded_with_bounded_size` et `UnitTest.image_sample_size…` visaient
+  `Images`, supprimé : remplacés par `MediaTest.only_jpeg_and_png_are_decoded_with_bounded_size` (mêmes
+  affirmations, plus les formats refusés) et le même test de `sampleSize` sur `ImageSandbox`.
+
+**Configuration des tests** : la JVM des tests unitaires reçoit `--add-opens java.base/java.io` et
+`--add-exports java.base/jdk.internal.access` (`android/app/build.gradle.kts`), nécessaires à la
+simulation de `SharedMemory` par Robolectric. Aucun effet sur l'APK.
+
+**semgrep** : la règle `sandbox-is-self-contained` vit dans `.semgrep/sandbox.yml`, car `semgrep --test`
+échoue quand une règle d'un fichier ne s'applique pas au fichier de cas de test.
+
+Aucune dépendance ajoutée.

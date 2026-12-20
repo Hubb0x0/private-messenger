@@ -31,6 +31,7 @@ Tu travailles **par petites tâches**, et tu ne passes jamais à la tâche suiva
 8. **Aucun code mort ou fonction cachée** : tout ce que fait l'app est documenté dans `docs/FEATURES.md`.
 9. Licence du projet : **AGPL-3.0** (compatible avec libsignal).
 10. En cas de doute sur un choix de sécurité, tu **t'arrêtes et tu poses la question** plutôt que de deviner.
+11. **Aucun appel audio ou vidéo, jamais** (décision permanente du propriétaire). Aucune bibliothèque d'appel (WebRTC ou équivalent) dans l'APK ; le microphone n'est demandé que pendant l'enregistrement d'un message vocal et relâché aussitôt. Deux tests le vérifient (audit de l'APK ; test de la permission).
 
 ---
 

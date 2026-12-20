@@ -67,6 +67,16 @@
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
         <!--
+          Bac à sable des médias (partie 3) : processus isolé — identifiant jetable, aucune permission,
+          aucun réseau, aucun accès au stockage ni au keystore — où sont décodées les images. Non exporté ;
+          il refuse en plus de travailler s'il n'est pas isolé.
+        -->
+        <service
+            android:name=".sandbox.MediaSandboxService"
+            android:process=":medias"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <!--
           Relance du facteur au démarrage (RT-17) : non exporté (seul le système l'atteint), dans le
           processus du facteur ; ne démarre le facteur que s'il a déjà servi.
         -->

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger.ui
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -366,7 +367,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
         if (uri == null) return@rememberLauncherForActivityResult
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val data = resolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_ATTACHMENT_BYTES + 1) }
+        val data = resolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_IMAGE_SOURCE_BYTES + 1) }
         if (data != null) model.sendAttachment(contactId, mime, uri.lastPathSegment?.substringAfterLast('/'), data)
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
@@ -421,6 +422,8 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             items(model.history, key = { it.id }) { message ->
                 MessageBubble(
                     message,
+                    opened = model.openedImages[message.id],
+                    onOpen = { model.openImage(message.id) },
                     onEdit = { text ->
                         editing = message.id
                         input.set(text)
@@ -483,6 +486,8 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
 @Composable
 private fun MessageBubble(
     message: MessageView,
+    opened: Bitmap?,
+    onOpen: () -> Unit,
     onEdit: (String) -> Unit,
     onDelete: () -> Unit,
     onSave: (ByteArray) -> Unit,
@@ -512,7 +517,7 @@ private fun MessageBubble(
                         else "Messages éphémères : ${duration(c.seconds.toLong())}",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    is Content.Attachment -> AttachmentView(c, onSave)
+                    is Content.Attachment -> AttachmentView(c, opened, onOpen, onSave)
                 }
                 Text(
                     time(message.at.toLong()) + (message.expiresAt?.let { " · s'efface à " + time(it.toLong()) } ?: ""),
@@ -531,12 +536,23 @@ private fun MessageBubble(
     }
 }
 
+/**
+ * Pièce jointe. Une image n'est **jamais affichée d'office** : l'utilisateur la touche pour l'ouvrir, et
+ * elle est alors décodée dans le processus isolé (`AppModel.openImage`). Ce fichier ne décode rien.
+ */
 @Composable
-private fun AttachmentView(c: Content.Attachment, onSave: (ByteArray) -> Unit) {
+private fun AttachmentView(c: Content.Attachment, opened: Bitmap?, onOpen: () -> Unit, onSave: (ByteArray) -> Unit) {
     if (c.kind == AttachmentType.IMAGE) {
-        val bitmap = remember(c.data.contentHashCode()) { app.privatemessenger.Images.decodeBounded(c.data) }
-        if (bitmap != null) {
-            Image(bitmap.asImageBitmap(), contentDescription = c.name ?: "image", modifier = Modifier.width(220.dp))
+        if (opened != null) {
+            Image(
+                opened.asImageBitmap(),
+                contentDescription = "Photo",
+                modifier = Modifier.width(220.dp).testTag("image-opened"),
+            )
+        } else {
+            TextButton(onClick = onOpen, modifier = Modifier.testTag("image-open")) {
+                Text("🖼 Photo (${c.data.size / 1024 + 1} Kio) — toucher pour afficher")
+            }
         }
     } else {
         Text("📎 ${c.name ?: c.mime} (${c.data.size / 1024 + 1} Kio)")

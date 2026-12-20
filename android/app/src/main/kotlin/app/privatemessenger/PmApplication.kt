@@ -17,8 +17,8 @@ open class PmApplication : Application() {
     lateinit var model: AppModel
         private set
 
-    /** Vrai dans le processus principal (faux dans `:facteur`). */
-    val isMainProcess: Boolean get() = !Application.getProcessName().endsWith(FACTEUR_SUFFIX)
+    /** Vrai dans le processus principal (faux dans `:facteur` et dans le bac à sable `:medias`). */
+    val isMainProcess: Boolean get() = isMainProcessName(Application.getProcessName())
 
     override fun onCreate() {
         super.onCreate()
@@ -35,11 +35,19 @@ open class PmApplication : Application() {
             createBattery(),
             createPowMeter(),
             BuildConfig.DEBUG,
+            createMedia(),
+            mediaDispatcher(),
         )
     }
 
     /** Le facteur (processus `:facteur`) ; remplacé dans les tests. */
     protected open fun createCourier(): CourierControl = AndroidCourier(this)
+
+    /** Bac à sable des médias (processus isolé) ; remplacé dans les tests. */
+    protected open fun createMedia(): MediaSandbox = AndroidMediaSandbox(this)
+
+    /** Fil des appels au bac à sable. */
+    protected open fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
     /** Accès au cœur Rust ; remplacé dans les tests. */
     protected open fun createFactory(courier: CourierControl): BackendFactory =
@@ -67,7 +75,11 @@ open class PmApplication : Application() {
     /** Cadence des tâches de fond. */
     protected open fun timing(): Timing = Timing()
 
-    private companion object {
-        const val FACTEUR_SUFFIX = ":facteur"
+    companion object {
+        /**
+         * Le processus principal porte le nom du paquet, sans suffixe : tout processus secondaire
+         * (`:facteur`, `:medias`) a un nom qui contient « : » et ne crée jamais le modèle ni le coffre.
+         */
+        fun isMainProcessName(name: String): Boolean = ':' !in name
     }
 }

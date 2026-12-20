@@ -104,9 +104,19 @@ class UnitTest {
 
     @Test
     fun image_sample_size_bounds_the_largest_side() {
-        assertEquals(1, Images.sampleSize(2048))
-        assertEquals(2, Images.sampleSize(2049))
-        assertEquals(8, Images.sampleSize(16_384))
+        val sandbox = app.privatemessenger.sandbox.ImageSandbox
+        assertEquals(1, sandbox.sampleSize(2048))
+        assertEquals(2, sandbox.sampleSize(2049))
+        assertEquals(8, sandbox.sampleSize(16_384))
+    }
+
+    @Test
+    fun only_the_process_without_a_suffix_is_the_main_process() {
+        // Le facteur et le bac à sable des médias ne créent jamais le modèle ni le coffre.
+        assertTrue(PmApplication.isMainProcessName("app.privatemessenger"))
+        assertFalse(PmApplication.isMainProcessName("app.privatemessenger:facteur"))
+        assertFalse(PmApplication.isMainProcessName("app.privatemessenger:medias"))
+        assertFalse(PmApplication.isMainProcessName("app.privatemessenger:medias:image7"))
     }
 
     @Test

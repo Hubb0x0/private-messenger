@@ -67,3 +67,27 @@ affiche le temps moyen et maximal pour chaque difficulté (10 essais par difficu
 21 et 22 bits » ; compter jusqu'à quelques minutes sur un téléphone lent, sans réseau). Il sert à fixer le plafond de difficulté
 adaptative accepté par l'application (DECISIONS, RT-06). Lancer la mesure téléphone branché puis
 débranché, écran allumé ; noter les six valeurs dans docs/AUDIT.md avec le modèle du téléphone.
+
+## 3. Photos : le bac à sable est vraiment isolé (partie 3, point 1)
+
+Les tests automatiques vérifient le manifeste, le refus de décoder hors d'un processus isolé et la tenue
+de l'application quand le bac à sable meurt. L'isolement lui-même est fait par Android : il se constate
+sur un téléphone (ou un émulateur), avec `adb`, sur une version **debug**.
+
+1. Recevoir une photo, ouvrir la conversation **sans toucher la photo** :
+   `adb shell ps -A | grep privatemessenger` ne montre aucun processus `:medias`.
+2. Toucher la photo, puis relancer la commande aussitôt : un processus `app.privatemessenger:medias…`
+   apparaît, sous un utilisateur `u0_i…` (identifiant isolé) et non `u0_a…` ; il disparaît après
+   l'affichage.
+3. Pendant qu'il existe : `adb shell run-as app.privatemessenger ls files` fonctionne (application), mais
+   le processus isolé n'a aucun groupe réseau : `adb shell cat /proc/<pid>/status | grep Groups` ne
+   contient pas `3003` (inet).
+4. Image piégée : envoyer depuis un autre téléphone un fichier `.jpg` tronqué (premiers kilo-octets d'une
+   vraie photo). Résultat attendu : « Image illisible. », l'application reste ouverte et déverrouillée.
+5. Mort du décodeur : toucher une grande photo et, pendant le décodage,
+   `adb shell kill <pid du processus :medias>` (root ou émulateur). Résultat attendu : « Image
+   illisible. », l'application reste ouverte ; toucher de nouveau la photo l'affiche.
+6. Envoi : choisir une photo prise avec la localisation activée ; sur le téléphone du destinataire,
+   « Enregistrer », puis lire le fichier avec un outil EXIF : aucune métadonnée.
+
+À noter dans docs/AUDIT.md : modèle, version d'Android, résultat des six points.

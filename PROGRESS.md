@@ -1211,3 +1211,34 @@ ordre de lecture de `sshd_config`, tube sous `pipefail`, `sshd -T` qui affiche `
 Non testé : un vrai premier démarrage chez un hébergeur (à faire par le propriétaire).
 Risques sécurité : redémarrage du relais = files effacées (redémarrage mensuel au plus, jours décalés) ;
 jeton de lecture dans les données cloud-init (courte durée, lecture seule) ; SSH (fermé par défaut).
+
+## Plan de travail complet — Partie 3 : phase 7
+Statut : en cours
+Études présentées au propriétaire (aucun code avant accord) : `docs/studies/P3_3_VOIX_ANONYMISEE.md`,
+`P3_4_COFFRE_LEURRE.md`, `P3_5_MIXNET.md`, `P3_7_COEUR_ISOLE.md`.
+
+### 3.0 Règle permanente « aucun appel » + 3.1 photos isolées
+Plan :
+- [x] CLAUDE.md §1, règle 11. Audit de l'APK : aucune classe ni bibliothèque d'appel (WebRTC, pjsip,
+      linphone, jitsi, android.telecom), aucune permission d'appel. (Le test de la permission du
+      microphone arrive avec les messages vocaux, 3.2.)
+- [x] Tests d'abord (Robolectric) : rien n'est décodé avant un appui ; seuls JPEG et PNG, taille et
+      dimensions bornées ; le service refuse de travailler s'il n'est pas isolé ; un bac à sable qui
+      meurt ou répond n'importe quoi ne fait pas tomber l'application ; l'envoi réencode (aucun octet
+      d'origine, donc aucune métadonnée) ; le manifeste déclare le service isolé, non exporté.
+- [x] `sandbox/ImageSandbox.kt` (service `android:isolatedProcess`, un processus jetable par image),
+      `Media.kt` (client : mémoire partagée, pixels bruts redessinés), écran (toucher pour ouvrir).
+- [x] semgrep : aucun décodeur d'image hors du paquet `sandbox` ; le paquet `sandbox` ne touche ni au
+      coffre ni au réseau. Audit de l'APK : service isolé et non exporté.
+- [x] Docs : FEATURES, THREAT_MODEL, DEVICE_TESTING (essais sur appareil), DECISIONS.
+Risques sécurité : analyse d'images hostiles (confinée) ; réponse du bac à sable traitée comme hostile
+(dimensions et taille revérifiées) ; aucune permission nouvelle.
+Résultat boucle (3.0 + 3.1) : build Android ✅ (0 avertissement Kotlin) tests ✅ (50 tests : AppTest 30,
+MediaTest 5, FacteurTest 6, UnitTest 9) lint ✅ audit APK ✅ (« APK conforme », contre-épreuve de la règle
+d'appel) semgrep ✅ (0 résultat ; tests des règles 7/7 et 1/1) fuzz n.a. (aucun analyseur nouveau dans le
+processus principal ; le décodeur est celui du système, confiné) revue ✅ démo ✅ (aller-retour réel par
+le Binder et la mémoire partagée dans `MediaTest`). Rust inchangé (cargo non relancé ; la CI le refait).
+Revue §7 : aucune crypto ; données du bac à sable bornées et revérifiées ; aucune journalisation ; aucune
+connexion ; aucune permission nouvelle ; aucun code dynamique. Reste à faire sur appareil :
+docs/DEVICE_TESTING.md §3. API 28 : deux décodages simultanés peuvent partager un même processus isolé
+(pas d'instance nommée avant Android 10) ; l'isolement vis-à-vis du coffre est le même.

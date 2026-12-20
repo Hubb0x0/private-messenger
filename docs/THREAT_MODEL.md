@@ -251,9 +251,16 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   côté Rust (`Zeroizing`) ; le tampon intermédiaire de JNA ne l'est pas.
 - **Clavier** : `IME_FLAG_NO_PERSONALIZED_LEARNING` est une demande ; un clavier malveillant ou non
   respectueux peut l'ignorer (recommander un clavier sans réseau, comme celui de GrapheneOS).
-- **Décodeur d'images du système** : les images reçues d'un contact sont décodées par `BitmapFactory`
-  (taille bornée avant décodage). Une faille du décodeur d'Android reste une surface d'attaque ; seuls
-  les contacts acceptés peuvent envoyer des images.
+- **Décodeur d'images du système** : une image n'est décodée qu'après un appui de l'utilisateur, dans
+  un processus isolé jetable (`android:isolatedProcess` : aucune permission, aucun réseau, aucun accès
+  au coffre), JPEG et PNG seulement ; le processus principal ne reçoit que des pixels bruts qu'il
+  revérifie et redessine. Une faille du décodeur d'Android ne donne donc plus accès aux messages ni aux
+  clés : il faudrait en plus une évasion du bac à sable d'Android (faille du noyau ou du Binder), ou une
+  faille dans la copie de pixels du processus principal. Limites : l'image compromise peut afficher
+  n'importe quels pixels (rien de plus) ; l'isolement est une garantie d'Android, vérifiée sur appareil
+  (`docs/DEVICE_TESTING.md`, §3) et non par les tests automatiques ; seuls les contacts acceptés peuvent
+  envoyer des images. Les autres analyseurs restent dans le processus principal : QR (zxing, Java, à
+  mémoire sûre) et, à l'envoi, rien d'autre que du Rust.
 - **Presse-papiers** : copier un lien d'invitation l'expose aux applications qui lisent le
   presse-papiers (marqué sensible sur Android 13+) ; le QR en personne reste la voie recommandée.
 - **Secret d'appareil** : sans StrongBox, la clé vit dans le TEE. Clé du keystore effacée (réinitialisation

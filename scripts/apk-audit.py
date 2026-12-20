@@ -62,6 +62,27 @@ DEX_FORBIDDEN = [
     "Landroid/webkit/WebView;.evaluateJavascript",
     "Landroid/webkit/WebView;.addJavascriptInterface",
 ]
+# Règle 11 (aucun appel audio ou vidéo, jamais) : aucune bibliothèque d'appel, ni en code (classes
+# définies ou simplement référencées), ni en bibliothèque native, et aucune permission de téléphonie.
+CALL_CODE = [
+    "Lorg/webrtc/", "Lorg/pjsip/", "Lorg/linphone/", "Lorg/jitsi/", "Lcom/twilio/", "Lio/agora/",
+    "Lio/livekit/", "Lorg/mediasoup/", "Lorg/signal/ringrtc/",
+]
+# API d'appel du système : tout *appel* est interdit. Une simple constante de classe ne l'est pas
+# (`androidx.core.content.ContextCompat` cite `TelecomManager` dans sa table des noms de services).
+CALL_API = re.compile(r"invoke-[^\n]*L(android/telecom|android/net/sip|android/net/rtp)/")
+CALL_NATIVE = re.compile(r"(webrtc|jingle|pjsip|pjsua|linphone|ringrtc|mediasoup|livekit|agora|srtp)", re.I)
+CALL_PERMISSIONS = {
+    "android.permission.MANAGE_OWN_CALLS", "android.permission.CALL_PHONE", "android.permission.USE_SIP",
+    "android.permission.BIND_TELECOM_CONNECTION_SERVICE", "android.permission.ANSWER_PHONE_CALLS",
+    "android.permission.READ_PHONE_STATE", "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.BLUETOOTH_CONNECT", "android.permission.FOREGROUND_SERVICE_PHONE_CALL",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE", "android.permission.FOREGROUND_SERVICE_CAMERA",
+    "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.SYSTEM_ALERT_WINDOW",
+}
+# Bac à sable des médias (partie 3) : services qui doivent tourner dans un processus isolé (aucune
+# permission, aucun réseau, aucun accès aux fichiers de l'application), non exportés.
+ISOLATED = {f"{PACKAGE}.sandbox.MediaSandboxService"}
 SECRETS = [
     re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(rb"AKIA[0-9A-Z]{16}"),  # clé d'accès AWS
@@ -103,8 +124,28 @@ def check_manifest(root):
         fail("usesCleartextTraffic n'est pas false")
     for p in root.iter("uses-permission"):
         name = p.get(A + "name")
-        if name not in PERMISSIONS:
+        if name in CALL_PERMISSIONS:
+            fail(f"permission d'appel interdite (règle 11) : {name}")
+        elif name not in PERMISSIONS:
             fail(f"permission non prévue : {name}")
+    for f in root.iter("uses-feature"):
+        if "telephony" in (f.get(A + "name") or "") or "sip" in (f.get(A + "name") or ""):
+            fail(f"fonction de téléphonie déclarée (règle 11) : {f.get(A + 'name')}")
+    isolated = set()
+    for c in app.iter("service"):
+        name = c.get(A + "name")
+        if c.get(A + "isolatedProcess") == "true":
+            isolated.add(name)
+            if name not in ISOLATED:
+                fail(f"service isolé non prévu : {name}")
+            if c.get(A + "exported") != "false":
+                fail(f"service isolé exporté : {name}")
+            if not (c.get(A + "process") or "").startswith(":"):
+                fail(f"service isolé sans processus privé : {name}")
+            if c.findall("intent-filter"):
+                fail(f"service isolé avec filtre d'intention : {name}")
+    for name in ISOLATED - isolated:
+        fail(f"{name} n'est pas déclaré android:isolatedProcess")
     exported = []
     for kind in ("activity", "activity-alias", "service", "receiver", "provider"):
         for c in app.iter(kind):
@@ -135,6 +176,9 @@ def check_native(apk, tmp):
                 path = pathlib.Path(tmp) / n.replace("/", "_")
                 path.write_bytes(z.read(n))
                 libs.append((n, path))
+    for name, _ in libs:
+        if CALL_NATIVE.search(name.rsplit("/", 1)[-1]):
+            fail(f"{name} : bibliothèque d'appel interdite (règle 11)")
     for name, path in libs:
         header = subprocess.run(["readelf", "-hW", path], capture_output=True, text=True).stdout
         progs = subprocess.run(["readelf", "-lW", path], capture_output=True, text=True).stdout
@@ -183,6 +227,12 @@ def check_dex(apk, tmp):
                 for f in DEX_FORBIDDEN:
                     if f in code:
                         fail(f"{n} : appel interdit {f}")
+                for f in CALL_CODE:
+                    if f in code:
+                        fail(f"{n} : bibliothèque d'appel interdite (règle 11) {f}")
+                found = CALL_API.search(code)
+                if found:
+                    fail(f"{n} : API d'appel du système utilisée (règle 11) {found.group(1)}")
             for rx in SECRETS:
                 if rx.search(data):
                     fail(f"{n} : secret reconnaissable ({rx.pattern[:24]!r}…)")
