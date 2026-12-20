@@ -1192,7 +1192,7 @@ sont imposés ; la durée du retrait d'une ancienne file dépend de ce qui y res
 du processus principal (invitations, boîtes de groupe) n'ont pas la forme d'un créneau.
 
 ## Plan de travail complet — Partie 2 : déploiement du relais depuis un téléphone
-Statut : en cours
+Statut : terminée
 Plan :
 - [x] Test d'abord : `scripts/check-relay-host.sh` (pare-feu avec essai réel, journaux, mises à jour,
       relais conforme, adresse affichée, secrets à usage unique effacés) et étapes CI.
@@ -1201,6 +1201,13 @@ Plan :
 - [x] CI : tâche « Tor réel » déployée par cloud-init ; aller-retour sauvegarde/destruction/réinstallation.
 - [x] `docs/RELAY_DEPLOY.md` : pas à pas, deux hébergeurs, adresse depuis le téléphone, ajout dans
       l'application, mises à jour, sauvegarde, destruction, coût et trafic, limites.
-- [ ] CI verte, fusion.
+- [x] CI verte, fusion.
+Résultat : la tâche CI « Tor réel » installe le relais par le fichier cloud-init, vérifie le serveur, fait
+passer les tests de bout en bout Tor par ce relais, puis sauvegarde, détruit et réinstalle à la même
+adresse ; paquets vérifiés sous Debian 13 et Ubuntu 24.04 ; semgrep propre. Cinq passages de CI ont été
+nécessaires (rien de cela n'est exécutable dans mon environnement, sans Docker ni systemd) ; chacun a
+révélé un défaut distinct, corrigé : client `docker` séparé sous Debian 13, répertoire `/run/sshd`,
+ordre de lecture de `sshd_config`, tube sous `pipefail`, `sshd -T` qui affiche `SILENT` pour `QUIET`.
+Non testé : un vrai premier démarrage chez un hébergeur (à faire par le propriétaire).
 Risques sécurité : redémarrage du relais = files effacées (redémarrage mensuel au plus, jours décalés) ;
 jeton de lecture dans les données cloud-init (courte durée, lecture seule) ; SSH (fermé par défaut).
