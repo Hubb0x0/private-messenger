@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    # Les branches `emu/…` ne servent qu'à essayer le workflow des émulateurs : elles portent un commit
+    # déjà vérifié par cette CI sur sa branche d'origine.
+    branches-ignore: ["emu/**"]
   pull_request:
   # Lancement manuel (relance de la CI sur une branche sans nouveau commit).
   workflow_dispatch:
