@@ -1,0 +1,23 @@
+<b>Unaudited prototype.</b> Do not use this app for sensitive conversations until an external security audit has been carried out and published.
+
+A private, free-software (AGPL-3.0) messenger for Android.
+
+<b>What it does</b>
+• No phone number, no email, no account: your identity is created on the device.
+• End-to-end encrypted messages (libsignal, with post-quantum protection); groups with MLS.
+• All traffic goes through Tor. Relays only see fixed-size encrypted blocks and cannot tell who talks to whom.
+• A "courier" collects and delivers your messages at a steady pace, so that the times you write reveal as little as possible.
+• Disappearing messages, photos stripped of their metadata, voice messages.
+• Vault encrypted with a passphrase and the phone's security chip. Screenshots are blocked.
+• No Google services, no telemetry, no trackers.
+• Relays of your choice: you can host your own.
+• No audio or video calls.
+
+<b>What it does not protect against</b>
+• A phone already infected with spyware, or unlocked in the wrong hands.
+• A contact who photographs the screen or forwards your messages.
+• An adversary able to watch the whole Internet at once (Tor and the courier reduce this risk; they do not remove it).
+
+Recommended system: GrapheneOS.
+
+Every release can be rebuilt bit for bit from the source code and compared with the published APK.

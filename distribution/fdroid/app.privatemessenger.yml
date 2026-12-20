@@ -1,0 +1,43 @@
+# BROUILLON — recette F-Droid (fdroiddata, metadata/app.privatemessenger.yml).
+# Non soumise, non testée sur le serveur de construction de F-Droid. Rien n'est envoyé à F-Droid sans
+# l'accord du propriétaire (docs/DISTRIBUTION.md). Les champs entre <chevrons> sont à remplir.
+Categories:
+  - Internet
+  - Security
+License: AGPL-3.0-only
+AuthorName: <nom public du projet>
+SourceCode: <adresse publique du dépôt>
+IssueTracker: <adresse publique du dépôt>/issues
+
+AutoName: Messagerie privée
+
+RepoType: git
+Repo: <adresse publique du dépôt>.git
+# Builds reproductibles : F-Droid reconstruit, compare à l'APK signé par l'éditeur, et ne publie cet
+# APK que s'il est identique à la signature près.
+Binaries: <adresse publique du dépôt>/releases/download/v%v/private-messenger.apk
+
+Builds:
+  - versionName: 0.0.1
+    versionCode: 1
+    commit: <étiquette v0.0.1>
+    sudo:
+      - apt-get update
+      - apt-get install -y build-essential clang cmake perl python3 curl
+    output: android/app/build/outputs/apk/release/app-release-unsigned.apk
+    prebuild:
+      # Rust à la version de rust-toolchain.toml, et la cible Android.
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+      - $HOME/.cargo/bin/rustup target add aarch64-linux-android
+    build:
+      # Même enchaînement que scripts/reproducible-build.sh (chemins et dates neutralisés).
+      - export PATH="$HOME/.cargo/bin:$PATH" ANDROID_HOME="$$SDK$$"
+      - scripts/reproducible-build.sh "$PWD/sortie" android
+    ndk: 29.0.14206865
+
+AllowedAPKSigningKeys: <empreinte SHA-256 du certificat de signature de l'APK>
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 0.0.1
+CurrentVersionCode: 1

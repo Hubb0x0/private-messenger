@@ -20,6 +20,8 @@
 | Divulgation publique coordonnée | 90 jours au plus après le signalement, ou dès la publication du correctif |
 
 - Les signalements de bonne foi ne feront l'objet d'aucune poursuite.
+- Le déroulé suivi de notre côté (reproduction par un test, classement, correctif en privé,
+  publication, avis) est décrit dans `docs/MAINTENANCE.md`, §1.
 - Chaque faille corrigée est documentée dans `docs/AUDIT.md` (cause, correctif, test de non-régression).
 
 ## Périmètre

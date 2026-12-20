@@ -1,0 +1,23 @@
+<b>Prototype non audité.</b> N'utilisez pas cette application pour des échanges sensibles tant qu'un audit de sécurité externe n'a pas été réalisé et publié.
+
+Messagerie privée, libre (AGPL-3.0), pour Android.
+
+<b>Ce qu'elle fait</b>
+• Aucun numéro de téléphone, aucun e-mail, aucun compte : votre identité est créée sur l'appareil.
+• Messages chiffrés de bout en bout (libsignal, avec protection post-quantique) ; groupes avec MLS.
+• Tout le trafic passe par Tor. Les relais ne voient que des blocs chiffrés de taille fixe et ne savent pas qui parle à qui.
+• Un « facteur » relève et dépose vos messages à un rythme régulier, pour que les horaires d'envoi en disent le moins possible.
+• Messages éphémères, photos débarrassées de leurs métadonnées, messages vocaux.
+• Coffre chiffré par une phrase de passe et par la puce de sécurité du téléphone. Captures d'écran bloquées.
+• Aucun service Google, aucune télémétrie, aucun traqueur.
+• Relais au choix : vous pouvez héberger le vôtre.
+• Aucun appel audio ou vidéo.
+
+<b>Ce contre quoi elle ne protège pas</b>
+• Un téléphone déjà infecté par un logiciel espion, ou déverrouillé entre de mauvaises mains.
+• Un contact qui photographie l'écran ou transmet vos messages.
+• Un adversaire capable d'observer tout Internet à la fois (Tor et le facteur réduisent ce risque, sans le supprimer).
+
+Système recommandé : GrapheneOS.
+
+Chaque version peut être reconstruite à l'identique depuis le code source et comparée à l'APK publié.

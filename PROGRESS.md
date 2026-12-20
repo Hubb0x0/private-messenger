@@ -1472,3 +1472,42 @@ Démo : `third_party_keyboard_and_accessibility_services_are_announced` (parcour
 Revue §7 : aucune connexion, aucune permission, rien dans les journaux ; nom d'application borné.
 Non vérifiable ici : le comportement sur un vrai téléphone (DEVICE_TESTING §7), en particulier la
 visibilité des claviers selon les versions d'Android.
+
+### 5.2 [ÉTUDE] Vérification formelle (Tamarin ou ProVerif)
+Statut : bloquée (accord du propriétaire attendu)
+Plan : étude écrite, aucun modèle : `docs/studies/P5_2_VERIFICATION_FORMELLE.md` (ce qu'un modèle peut
+prouver ou non, outils, proposition en deux modèles, quatre questions). Les outils ne sont pas installés
+dans cet environnement : rien n'a été exécuté.
+Résultat boucle : n.a. (aucun code)
+
+### 5.3 Reconstruction indépendante de l'APK
+Statut : terminée (documentation)
+Plan : `docs/REBUILD.md` : outils et versions, reconstruction, comparaison avec `SHA256SUMS`,
+authenticité de `SHA256SUMS` (journal de transparence), comparaison de l'APK signé, limites.
+Résultat boucle : n.a. (documentation seule ; les scripts cités existent et tournent en CI)
+Notes : la marche à suivre n'a pas été suivie par une personne extérieure sur une autre machine
+(inscrit dans `docs/OWNER_CHECKLIST.md`). La commande `apksigcopier compare` n'a pas été exécutée ici
+(aucun APK signé n'existe encore).
+
+### 5.4 Distribution : F-Droid, Accrescent, releases GitHub
+Statut : terminée (préparation ; rien n'est publié)
+Plan : `docs/DISTRIBUTION.md` ; brouillon de recette `distribution/fdroid/app.privatemessenger.yml` ;
+textes de la fiche en français et en anglais dans `fastlane/metadata/android/`.
+Résultat boucle : n.a. (documentation et métadonnées ; aucun code de l'application)
+Notes : recette F-Droid **non testée** (`fdroidserver` non lancé ici ; disponibilité de Gradle 9.6, du
+SDK 37 et du NDK sur leur serveur inconnue). Accrescent demande un jeu d'APK (`bundletool`) et une icône
+512 × 512 : pas prêt. Exigences d'Accrescent lues sur leur site le 2026-12-20.
+
+### 5.5 Maintenance
+Statut : terminée (documentation)
+Plan : `docs/MAINTENANCE.md` (déroulé quand une faille est signalée, politique de mise à jour des
+dépendances, contrôle mensuel) ; renvoi depuis `docs/SECURITY.md`.
+Résultat boucle : n.a.
+Notes : le signalement privé de vulnérabilités annoncé par `docs/SECURITY.md` doit être activé par le
+propriétaire dans les réglages du dépôt (`docs/OWNER_CHECKLIST.md`, §2).
+
+### 5.7 docs/OWNER_CHECKLIST.md
+Statut : terminée (documentation)
+Plan : compte GitHub (clés physiques, commits signés), réglages du dépôt, clés hors ligne, tests sur
+téléphone, serveurs, décisions attendues, conditions avant diffusion.
+Résultat boucle : n.a.
