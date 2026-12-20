@@ -301,7 +301,7 @@ class Steps {
             model.screen is Screen.Invite || model.error != null
         }
         val screen = model.screen
-        assertTrue("invitation refusée", screen is Screen.Invite)
+        assertTrue("invitation refusée ; ${state()}", screen is Screen.Invite)
         report("pm_invite", (screen as Screen.Invite).link)
         linger()
     }
@@ -318,11 +318,21 @@ class Steps {
         click("accept-review")
         waitFor("écran de confirmation", SLOW) { model.screen is Screen.ConfirmInvitation }
         assertTrue(shown("confirm-fingerprint"))
-        click("accept-confirm")
-        waitFor("invitation acceptée (Tor)", NETWORK, present = true) {
-            model.contacts.size == before + 1 || model.error != null
+        // Tor vient de redémarrer avec l'étape (le lanceur de tests arrête l'application entre deux
+        // étapes) : une première tentative peut dépasser le délai réseau. Comme un utilisateur, on
+        // réessaie, trois fois au plus, et seulement sur l'erreur « réseau » ; toute autre erreur échoue.
+        val network = rule.activity.getString(app.privatemessenger.R.string.error_network)
+        for (attempt in 1..3) {
+            click("accept-confirm")
+            waitFor("invitation acceptée (Tor)", NETWORK, present = true) {
+                model.contacts.size == before + 1 || (model.error != null && !model.busy)
+            }
+            if (model.contacts.size == before + 1 || model.error != network) break
+            if (model.screen !is Screen.ConfirmInvitation) break
+            report("pm_retry", "accept-$attempt")
+            if (attempt < 3) ui { model.dismissNotice() }
         }
-        assertEquals("invitation refusée", before + 1, model.contacts.size)
+        assertEquals("invitation refusée ; ${state()}", before + 1, model.contacts.size)
         linger()
     }
 
