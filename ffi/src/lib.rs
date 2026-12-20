@@ -209,8 +209,12 @@ pub enum Content {
         mime: String,
         /// Nom proposé.
         name: Option<String>,
-        /// Contenu.
+        /// Contenu. Toujours vide pour une vue unique : voir [`PrivateMessenger::open_once`].
         data: Vec<u8>,
+        /// Vue unique : le destinataire ne l'ouvre qu'une fois, l'expéditeur n'en garde aucune copie.
+        view_once: bool,
+        /// Vue unique déjà ouverte (ou envoyée par nous) : plus aucun contenu dans le coffre.
+        opened: bool,
     },
     /// Changement de la durée des messages éphémères (0 = désactivés).
     EphemeralTimer {
@@ -504,7 +508,13 @@ fn view(
             kind: info.kind().into(),
             mime: info.mime().to_owned(),
             name: info.name().map(str::to_owned),
-            data: attachment.map(<[u8]>::to_vec).unwrap_or_default(),
+            data: if info.view_once() {
+                Vec::new()
+            } else {
+                attachment.map(<[u8]>::to_vec).unwrap_or_default()
+            },
+            view_once: info.view_once(),
+            opened: info.view_once() && attachment.is_none(),
         },
         Body::SetEphemeral { seconds } => Content::EphemeralTimer { seconds: *seconds },
         _ => return None,
@@ -652,9 +662,30 @@ impl Inner {
             Event::ContactRequested { contact } => MessengerEvent::ContactRequested {
                 contact: hex(contact.as_bytes()),
             },
-            Event::ContactConnected { contact } => MessengerEvent::ContactConnected {
-                contact: hex(contact.as_bytes()),
-            },
+            Event::ContactConnected { contact } => {
+                // Minuterie par défaut appliquée à la nouvelle conversation : visible dans l'historique
+                // comme un réglage ordinaire (entrée locale, rien n'est envoyé ici).
+                let seconds = self.messenger.ephemeral(&contact)?;
+                if seconds != 0 {
+                    let note = AppMessage::new(
+                        MessageId::random()?,
+                        None,
+                        0,
+                        Body::SetEphemeral { seconds },
+                    )?;
+                    self.store.save_message(&StoredMessage {
+                        contact: contact.clone(),
+                        outgoing: true,
+                        at,
+                        expires_at: None,
+                        message: note,
+                        attachment: None,
+                    })?;
+                }
+                MessengerEvent::ContactConnected {
+                    contact: hex(contact.as_bytes()),
+                }
+            }
             Event::IdentityChanged { contact } => MessengerEvent::IdentityChanged {
                 contact: hex(contact.as_bytes()),
             },
@@ -1061,6 +1092,7 @@ impl PrivateMessenger {
         mime: String,
         name: Option<String>,
         data: Vec<u8>,
+        view_once: bool,
     ) -> Result<String> {
         let c = contact_id(&contact)?;
         self.run(|i| {
@@ -1070,14 +1102,49 @@ impl PrivateMessenger {
                 name: name.as_deref(),
                 data: &data,
                 reply_to: None,
+                view_once,
             };
-            let id = i.messenger.send_attachment(
+            let sent = i.messenger.send_attachment(
                 &mut Durable::new(i.link.as_mut(), &i.store),
                 &c,
                 &out,
             )?;
-            Ok(hex(id.as_bytes()))
+            let id = hex(sent.header.id().as_bytes());
+            let at = now();
+            // Historique de l'expéditeur : le contenu envoyé, sauf pour une vue unique (aucune copie).
+            i.store.save_message(&StoredMessage {
+                contact: c.clone(),
+                outgoing: true,
+                at,
+                expires_at: sent.header.expires_at(at),
+                attachment: (!view_once).then_some(sent.data),
+                message: sent.header,
+            })?;
+            Ok(id)
         })
+    }
+
+    /// Ouvre une pièce jointe reçue à vue unique : rend son contenu **une seule fois**. Il est effacé du
+    /// coffre avant d'être rendu ; un second appel donne [`MessengerError::NotFound`].
+    pub fn open_once(&self, contact: String, message: String) -> Result<Vec<u8>> {
+        let c = contact_id(&contact)?;
+        let m = message_id(&message)?;
+        let inner = self.lock()?;
+        inner
+            .store
+            .take_attachment(&c, &m, now())?
+            .ok_or(MessengerError::NotFound)
+    }
+
+    /// Durée éphémère appliquée à toute nouvelle conversation, en secondes (0 = aucune).
+    pub fn default_ephemeral(&self) -> Result<u32> {
+        Ok(self.lock()?.messenger.default_ephemeral())
+    }
+
+    /// Règle la durée éphémère des nouvelles conversations (0, ou 5 minutes à 4 semaines). Les
+    /// conversations existantes ne changent pas.
+    pub fn set_default_ephemeral(&self, seconds: u32) -> Result<()> {
+        self.run(|i| Ok(i.messenger.set_default_ephemeral(seconds)?))
     }
 
     /// Envoie un message factice (bruit de trafic) à un contact choisi au hasard. Faux si aucun contact.

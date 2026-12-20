@@ -97,6 +97,7 @@ fn outgoing<'a>(kind: AttachmentKind, mime: &'a str, data: &'a [u8]) -> Outgoing
         name: None,
         data,
         reply_to: None,
+        view_once: false,
     }
 }
 
@@ -113,7 +114,11 @@ fn image_arrives_without_metadata_in_blocks_identical_to_messages() {
     let before = net.blobs.len();
     let mut out = outgoing(AttachmentKind::Image, "image/heic", GPS_JPG);
     out.name = Some("vacances.jpg");
-    let id = alice.send_attachment(&mut net, &b, &out).unwrap();
+    let id = alice
+        .send_attachment(&mut net, &b, &out)
+        .unwrap()
+        .header
+        .id();
 
     let clean = sanitize(GPS_JPG).unwrap();
     let chunks = clean.len().div_ceil(CHUNK_LEN);

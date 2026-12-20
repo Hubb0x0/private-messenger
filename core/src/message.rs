@@ -58,6 +58,11 @@ const KIND_CHUNK: u8 = 11;
 const KIND_GROUP_KEY: u8 = 12;
 const KIND_WAKE_ADDRESS: u8 = 13;
 const KIND_WAKE_CLEAR: u8 = 14;
+// 15 et 16 appartiennent à la poignée de main (`handshake.rs`) : les deux familles ne se recouvrent pas.
+const KIND_PROPOSE_EPHEMERAL: u8 = 17;
+
+/// Bit « vue unique » de l'octet de genre d'une pièce jointe.
+const ONCE_BIT: u8 = 0x80;
 
 /// Données d'un bloc de pièce jointe (octets).
 pub const CHUNK_LEN: usize = MAX_PAYLOAD_LEN - ID_LEN - 2;
@@ -107,6 +112,7 @@ pub struct AttachmentInfo {
     size: u32,
     mime: String,
     name: Option<String>,
+    view_once: bool,
 }
 
 impl AttachmentInfo {
@@ -126,7 +132,24 @@ impl AttachmentInfo {
             size,
             mime: mime.to_owned(),
             name: name.map(str::to_owned),
+            view_once: false,
         })
+    }
+
+    /// Marque la pièce jointe « à vue unique » : le destinataire ne peut l'ouvrir qu'une fois et
+    /// l'expéditeur n'en garde aucune copie. Réservé aux images et aux messages vocaux (un fichier
+    /// s'exporte, ce qui n'aurait aucun sens) : [`Error::Malformed`] sinon.
+    pub fn once(mut self) -> Result<Self> {
+        if self.kind == AttachmentKind::File {
+            return Err(Error::Malformed);
+        }
+        self.view_once = true;
+        Ok(self)
+    }
+
+    /// Vrai pour une pièce jointe à vue unique.
+    pub fn view_once(&self) -> bool {
+        self.view_once
     }
 
     /// Genre.
@@ -232,6 +255,12 @@ pub enum Body {
         /// Durée en secondes.
         seconds: u32,
     },
+    /// Durée par défaut de l'expéditeur, proposée une seule fois à l'établissement de la conversation
+    /// (0 = aucune). Le destinataire retient la plus courte durée non nulle ; n'entraîne aucun envoi.
+    ProposeEphemeral {
+        /// Durée en secondes.
+        seconds: u32,
+    },
     /// Message factice (bruit de trafic), jeté à la réception.
     Noise,
     /// En-tête d'une pièce jointe (son identifiant est celui de ce message).
@@ -275,6 +304,12 @@ impl AppMessage {
         match &body {
             Body::Text(t) | Body::Edit { text: t, .. } => check_text(t)?,
             Body::SetEphemeral { seconds } => check_expiry(*seconds)?,
+            Body::ProposeEphemeral { seconds } => {
+                check_expiry(*seconds)?;
+                if expire_secs != 0 || reply_to.is_some() {
+                    return Err(Error::Malformed);
+                }
+            }
             Body::Chunk { index, data, .. } => {
                 if *index >= MAX_CHUNKS || data.is_empty() || data.len() > CHUNK_LEN {
                     return Err(Error::Malformed);
@@ -362,9 +397,13 @@ impl AppMessage {
                 payload.extend_from_slice(&seconds.to_be_bytes());
                 KIND_EPHEMERAL
             }
+            Body::ProposeEphemeral { seconds } => {
+                payload.extend_from_slice(&seconds.to_be_bytes());
+                KIND_PROPOSE_EPHEMERAL
+            }
             Body::Noise => KIND_NOISE,
             Body::Attachment(info) => {
-                payload.push(info.kind.code());
+                payload.push(info.kind.code() | if info.view_once { ONCE_BIT } else { 0 });
                 payload.extend_from_slice(&info.size.to_be_bytes());
                 push_short(&mut payload, info.mime.as_bytes())?;
                 push_short(&mut payload, info.name.as_deref().unwrap_or("").as_bytes())?;
@@ -464,10 +503,14 @@ impl AppMessage {
             KIND_EPHEMERAL => Body::SetEphemeral {
                 seconds: u32::from_be_bytes(payload.try_into().map_err(|_| Error::Malformed)?),
             },
+            KIND_PROPOSE_EPHEMERAL => Body::ProposeEphemeral {
+                seconds: u32::from_be_bytes(payload.try_into().map_err(|_| Error::Malformed)?),
+            },
             KIND_NOISE if payload.is_empty() => Body::Noise,
             KIND_ATTACHMENT => {
                 let mut r = Reader(payload);
-                let kind = AttachmentKind::from_code(r.u8()?)?;
+                let code = r.u8()?;
+                let kind = AttachmentKind::from_code(code & !ONCE_BIT)?;
                 let size = u32::from_be_bytes(r.array()?);
                 let mime = std::str::from_utf8(r.short()?).map_err(|_| Error::Malformed)?;
                 let name = std::str::from_utf8(r.short()?).map_err(|_| Error::Malformed)?;
@@ -475,7 +518,12 @@ impl AppMessage {
                     return Err(Error::Malformed);
                 }
                 let name = if name.is_empty() { None } else { Some(name) };
-                Body::Attachment(AttachmentInfo::new(kind, size, mime, name)?)
+                let info = AttachmentInfo::new(kind, size, mime, name)?;
+                Body::Attachment(if code & ONCE_BIT == 0 {
+                    info
+                } else {
+                    info.once()?
+                })
             }
             KIND_CHUNK => {
                 let mut r = Reader(payload);

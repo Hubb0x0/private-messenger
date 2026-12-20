@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use pm_ffi::{
-    Content, CourierChannel, CourierMode, CourierService, InProcessRelay, MessengerError,
-    MessengerEvent, PrivateMessenger, QueueExpiry,
+    AttachmentType, Content, CourierChannel, CourierMode, CourierService, InProcessRelay,
+    MessengerError, MessengerEvent, PrivateMessenger, QueueExpiry,
 };
 
 const RELAY: &str = "relais.test:5223";
@@ -524,4 +524,161 @@ fn scanned_qr_codes_are_classified_without_any_effect() {
     ] {
         assert_eq!(b.scan_qr(junk), ScannedQr::Ignored);
     }
+}
+
+/// Photo de référence du dépôt (JPEG avec métadonnées, retirées à l'envoi).
+const JPEG: &[u8] = include_bytes!("../../core/tests/fixtures/gps.jpg");
+
+fn attachment(c: &Content) -> (&[u8], bool, bool) {
+    match c {
+        Content::Attachment {
+            data,
+            view_once,
+            opened,
+            ..
+        } => (data, *view_once, *opened),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn view_once_media_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    let (b, a) = connect(&alice, &bob);
+
+    // Envoi ordinaire : l'expéditeur garde ce qu'il a envoyé dans son historique.
+    let kept = alice
+        .send_attachment(
+            b.clone(),
+            AttachmentType::Image,
+            "image/jpeg".into(),
+            None,
+            JPEG.to_vec(),
+            false,
+        )
+        .unwrap();
+    // Vue unique : l'expéditeur ne garde aucune copie.
+    let once = alice
+        .send_attachment(
+            b.clone(),
+            AttachmentType::Image,
+            "image/jpeg".into(),
+            None,
+            JPEG.to_vec(),
+            true,
+        )
+        .unwrap();
+    let history = alice.history(b.clone()).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().all(|m| m.outgoing));
+    assert_eq!(history[0].id, kept);
+    let (data, view_once, opened) = attachment(&history[0].content);
+    assert!(!data.is_empty() && !view_once && !opened);
+    assert_eq!(history[1].id, once);
+    assert_eq!(attachment(&history[1].content), (&[][..], true, true));
+    // L'expéditeur ne peut pas la rouvrir, ni ouvrir par cette voie une pièce jointe ordinaire.
+    for id in [&once, &kept] {
+        assert!(matches!(
+            alice.open_once(b.clone(), id.clone()),
+            Err(MessengerError::NotFound)
+        ));
+    }
+    // Un fichier à vue unique est refusé.
+    assert!(matches!(
+        alice.send_attachment(
+            b.clone(),
+            AttachmentType::File,
+            "a/b".into(),
+            None,
+            vec![1, 2, 3],
+            true
+        ),
+        Err(MessengerError::InvalidInput)
+    ));
+
+    // Chez le destinataire : ni l'événement ni l'historique ne portent le contenu.
+    let events = bob.poll().unwrap();
+    let [
+        MessengerEvent::Message { message: first, .. },
+        MessengerEvent::Message {
+            message: second, ..
+        },
+    ] = &events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert!(!attachment(&first.content).0.is_empty());
+    assert_eq!(attachment(&second.content), (&[][..], true, false));
+    let entry = &bob.history(a.clone()).unwrap()[1];
+    assert_eq!(attachment(&entry.content), (&[][..], true, false));
+
+    // Une seule ouverture ; ensuite l'entrée reste, marquée ouverte, y compris après redémarrage.
+    let opened = bob.open_once(a.clone(), once.clone()).unwrap();
+    assert!(opened.starts_with(&JPEG[..2]));
+    assert!(matches!(
+        bob.open_once(a.clone(), once.clone()),
+        Err(MessengerError::NotFound)
+    ));
+    assert!(matches!(
+        bob.open_once(a.clone(), kept.clone()),
+        Err(MessengerError::NotFound)
+    ));
+    drop(bob);
+    let bob = PrivateMessenger::open_in_process(
+        db.path().to_str().unwrap().to_owned(),
+        b"phrase".to_vec(),
+        DEVICE.to_vec(),
+        Arc::clone(&relay),
+    )
+    .unwrap();
+    let history = bob.history(a.clone()).unwrap();
+    assert!(!attachment(&history[0].content).0.is_empty());
+    assert_eq!(attachment(&history[1].content), (&[][..], true, true));
+    assert!(matches!(
+        bob.open_once(a, once),
+        Err(MessengerError::NotFound)
+    ));
+}
+
+#[test]
+fn default_timer_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    assert_eq!(alice.default_ephemeral().unwrap(), 0);
+    assert!(matches!(
+        alice.set_default_ephemeral(10),
+        Err(MessengerError::InvalidInput)
+    ));
+    alice.set_default_ephemeral(3600).unwrap();
+    assert_eq!(alice.default_ephemeral().unwrap(), 3600);
+
+    let (b, a) = connect(&alice, &bob);
+    // Chez Alice : appliquée dès l'établissement et visible dans l'historique.
+    assert_eq!(alice.contacts().unwrap()[0].ephemeral_secs, 3600);
+    let history = alice.history(b.clone()).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].content,
+        Content::EphemeralTimer { seconds: 3600 }
+    );
+    // Chez Bob (aucun défaut) : la proposition d'Alice s'applique et apparaît comme un réglage.
+    let events = bob.poll().unwrap();
+    let [MessengerEvent::Message { message, .. }] = &events[..] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(message.content, Content::EphemeralTimer { seconds: 3600 });
+    assert_eq!(bob.contacts().unwrap()[0].ephemeral_secs, 3600);
+
+    bob.send_text(a, "bonjour".into(), None).unwrap();
+    let events = alice.poll().unwrap();
+    let [MessengerEvent::Message { message, .. }] = &events[..] else {
+        panic!()
+    };
+    assert_eq!(message.expires_at, Some(message.at + 3600));
+    let _ = b;
 }

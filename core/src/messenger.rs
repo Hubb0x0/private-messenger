@@ -223,6 +223,23 @@ pub struct OutgoingAttachment<'a> {
     pub data: &'a [u8],
     /// Message auquel la pièce jointe répond.
     pub reply_to: Option<MessageId>,
+    /// Vue unique (image ou message vocal seulement) : voir [`AttachmentInfo::once`].
+    pub view_once: bool,
+}
+
+/// Pièce jointe envoyée : ce que l'expéditeur peut garder dans son historique.
+#[derive(Clone, Debug)]
+pub struct SentAttachment {
+    /// En-tête envoyé.
+    pub header: AppMessage,
+    /// Contenu réellement envoyé (métadonnées retirées).
+    pub data: Vec<u8>,
+}
+
+/// Durée éphémère valide : 0 (aucune) ou dans les bornes du format.
+fn valid_timer(seconds: u32) -> bool {
+    seconds == 0
+        || (crate::message::MIN_EXPIRY_SECS..=crate::message::MAX_EXPIRY_SECS).contains(&seconds)
 }
 
 /// Nombre de dépôts d'une pièce jointe de `parts` messages (en-tête + blocs) : la puissance de deux
@@ -458,6 +475,9 @@ struct Contact {
     incoming: Vec<Incoming>,
     /// Durée des messages éphémères de la conversation (0 = désactivé).
     ephemeral: u32,
+    /// Vrai tant que la proposition de durée par défaut du contact peut encore être prise en compte :
+    /// depuis l'établissement, jusqu'à la première proposition reçue ou au premier réglage explicite.
+    timer_open: bool,
     /// Dernier signe de vie du contact : création, ou dernier message déchiffré venant de lui.
     last_seen: u64,
     /// Avertissement d'inactivité déjà émis pour le décompte en cours.
@@ -549,6 +569,7 @@ impl Contact {
             i.write(w)?;
         }
         w.u32(self.ephemeral);
+        w.bool(self.timer_open);
         w.u64(self.last_seen);
         w.bool(self.warned);
         WakeAddress::write_opt(self.wake.as_ref(), w)?;
@@ -595,6 +616,7 @@ impl Contact {
             send,
             incoming,
             ephemeral: r.u32()?,
+            timer_open: r.bool()?,
             last_seen: r.u64()?,
             warned: r.bool()?,
             wake: WakeAddress::read_opt(r)?,
@@ -633,6 +655,8 @@ pub struct Messenger {
     relays: Vec<RelayAddress>,
     /// Pauses leurres par file et par jour confiées au facteur (0 : désactivées, le défaut).
     decoy_pauses: u8,
+    /// Durée éphémère appliquée à toute nouvelle conversation (0 = aucune).
+    default_ephemeral: u32,
 }
 
 /// Nombre maximal de relais dans la liste de l'utilisateur.
@@ -659,6 +683,7 @@ impl Messenger {
             rotation_days: Some(crate::courier::DEFAULT_ROTATION_DAYS),
             relays: Vec::new(),
             decoy_pauses: 0,
+            default_ephemeral: 0,
         })
     }
 
@@ -710,6 +735,7 @@ impl Messenger {
             w.str(relay.as_str())?;
         }
         w.u8(self.decoy_pauses);
+        w.u32(self.default_ephemeral);
         w.finish()
     }
 
@@ -787,6 +813,10 @@ impl Messenger {
         if decoy_pauses > pm_courier::table::MAX_DECOY_PAUSES {
             return Err(Error::Corrupted);
         }
+        let default_ephemeral = r.u32()?;
+        if !valid_timer(default_ephemeral) {
+            return Err(Error::Corrupted);
+        }
         r.end()?;
         Ok(Self {
             client,
@@ -800,6 +830,7 @@ impl Messenger {
             rotation_days,
             relays,
             decoy_pauses,
+            default_ephemeral,
         })
     }
 
@@ -1173,6 +1204,7 @@ impl Messenger {
                 send: None,
                 incoming: Vec::new(),
                 ephemeral: 0,
+                timer_open: false,
                 last_seen: now,
                 warned: false,
                 wake: None,
@@ -1231,6 +1263,7 @@ impl Messenger {
                         send: Some(send),
                         incoming: Vec::new(),
                         ephemeral: 0,
+                        timer_open: false,
                         last_seen: now,
                         warned: false,
                         wake: None,
@@ -1320,6 +1353,43 @@ impl Messenger {
         self.send_plain(link, contact, &plain)
     }
 
+    /// Durée éphémère appliquée à toute nouvelle conversation (0 = aucune, le défaut).
+    pub fn default_ephemeral(&self) -> u32 {
+        self.default_ephemeral
+    }
+
+    /// Règle la durée éphémère des nouvelles conversations : 0, ou de
+    /// [`MIN_EXPIRY_SECS`](crate::message::MIN_EXPIRY_SECS) à
+    /// [`MAX_EXPIRY_SECS`](crate::message::MAX_EXPIRY_SECS) ; [`Error::InvalidParams`] sinon. Les
+    /// conversations existantes ne changent pas. À l'établissement d'une conversation, la durée est
+    /// appliquée chez soi et proposée une fois au contact (`Body::ProposeEphemeral`) ; si les deux côtés
+    /// ont un défaut, la plus courte durée non nulle l'emporte des deux côtés.
+    pub fn set_default_ephemeral(&mut self, seconds: u32) -> Result<()> {
+        if !valid_timer(seconds) {
+            return Err(Error::InvalidParams);
+        }
+        self.default_ephemeral = seconds;
+        Ok(())
+    }
+
+    /// Conversation tout juste établie : applique la durée par défaut et la propose au contact. Au
+    /// mieux : si la proposition se perd, chaque message porte de toute façon sa propre durée.
+    fn open_timer(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        let seconds = self.default_ephemeral;
+        if let Some(c) = self.contacts.get_mut(id) {
+            c.ephemeral = seconds;
+            c.timer_open = true;
+        }
+        if seconds == 0 {
+            return;
+        }
+        let proposal = MessageId::random()
+            .and_then(|mid| AppMessage::new(mid, None, 0, Body::ProposeEphemeral { seconds }));
+        if let Ok(proposal) = proposal {
+            let _ = self.send(link, id, &proposal);
+        }
+    }
+
     /// Durée des messages éphémères de la conversation (0 = désactivé).
     pub fn ephemeral(&self, contact: &ContactId) -> Result<u32> {
         Ok(self.contacts.get(contact).ok_or(Error::NotFound)?.ephemeral)
@@ -1344,10 +1414,9 @@ impl Messenger {
         )
         .map_err(|_| Error::InvalidParams)?;
         self.send(link, contact, &change)?;
-        self.contacts
-            .get_mut(contact)
-            .ok_or(Error::NotFound)?
-            .ephemeral = seconds;
+        let c = self.contacts.get_mut(contact).ok_or(Error::NotFound)?;
+        c.ephemeral = seconds;
+        c.timer_open = false;
         Ok(change)
     }
 
@@ -1370,13 +1439,14 @@ impl Messenger {
     /// annoncé), puis un en-tête et ses blocs, chacun dans un message ordinaire de taille fixe.
     /// [`Error::InvalidParams`] (rien n'est envoyé) si le contenu dépasse la taille maximale, si une image
     /// n'est ni JPEG ni PNG, ou si le type ou le nom sont invalides ; [`Error::Malformed`] si une image
-    /// est corrompue. Renvoie l'identifiant de la pièce jointe (celui de l'en-tête).
+    /// est corrompue. Renvoie l'en-tête envoyé (son identifiant est celui de la pièce jointe) et le
+    /// contenu réellement parti, pour l'historique de l'expéditeur.
     pub fn send_attachment(
         &mut self,
         link: &mut dyn RelayLink,
         contact: &ContactId,
         out: &OutgoingAttachment<'_>,
-    ) -> Result<MessageId> {
+    ) -> Result<SentAttachment> {
         let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
@@ -1403,6 +1473,11 @@ impl Messenger {
         let size = u32::try_from(clean.len()).map_err(|_| Error::InvalidParams)?;
         let info =
             AttachmentInfo::new(out.kind, size, mime, name).map_err(|_| Error::InvalidParams)?;
+        let info = if out.view_once {
+            info.once().map_err(|_| Error::InvalidParams)?
+        } else {
+            info
+        };
         let header = AppMessage::new(
             MessageId::random()?,
             out.reply_to,
@@ -1432,7 +1507,10 @@ impl Messenger {
         for part in &parts {
             self.send(link, contact, part)?;
         }
-        Ok(header.id())
+        Ok(SentAttachment {
+            header,
+            data: clean,
+        })
     }
 
     /// Nombre de pièces jointes en cours de réception (tous contacts confondus).
@@ -1929,11 +2007,39 @@ impl Messenger {
                 Body::SetEphemeral { seconds } => {
                     if let Some(c) = self.contacts.get_mut(id) {
                         c.ephemeral = *seconds;
+                        c.timer_open = false;
                     }
                     Some(Event::Message {
                         contact: id.clone(),
                         message,
                     })
+                }
+                // Durée par défaut du contact, proposée à l'établissement : prise en compte une seule
+                // fois, et jamais après un réglage explicite. La plus courte durée non nulle l'emporte ;
+                // rien n'est envoyé en réponse (A4). Un changement apparaît dans l'historique comme un
+                // réglage ordinaire.
+                Body::ProposeEphemeral { seconds } => {
+                    let c = self.contacts.get_mut(id).filter(|c| c.timer_open);
+                    let changed = c.and_then(|c| {
+                        c.timer_open = false;
+                        let merged = match (c.ephemeral, *seconds) {
+                            (0, other) | (other, 0) => other,
+                            (ours, theirs) => ours.min(theirs),
+                        };
+                        (merged != c.ephemeral).then(|| {
+                            c.ephemeral = merged;
+                            merged
+                        })
+                    });
+                    changed
+                        .and_then(|seconds| {
+                            AppMessage::new(message.id(), None, 0, Body::SetEphemeral { seconds })
+                                .ok()
+                        })
+                        .map(|message| Event::Message {
+                            contact: id.clone(),
+                            message,
+                        })
                 }
                 _ => Some(Event::Message {
                     contact: id.clone(),
@@ -1958,6 +2064,7 @@ impl Messenger {
                 self.register_sender(link, id, sender_pub)?;
                 self.set_stage(id, Stage::Ready);
                 self.send_plain(link, id, &Handshake::Ready.encode()?)?;
+                self.open_timer(link, id);
                 Ok(Some(Event::ContactConnected {
                     contact: id.clone(),
                 }))
@@ -2007,6 +2114,7 @@ impl Messenger {
             }
             (Stage::AwaitingReady, Handshake::Ready) => {
                 self.set_stage(id, Stage::Ready);
+                self.open_timer(link, id);
                 Ok(Some(Event::ContactConnected {
                     contact: id.clone(),
                 }))
@@ -2538,6 +2646,7 @@ mod tests {
                 }),
                 incoming: Vec::new(),
                 ephemeral: 0,
+                timer_open: false,
                 last_seen: 0,
                 warned: false,
                 wake: None,

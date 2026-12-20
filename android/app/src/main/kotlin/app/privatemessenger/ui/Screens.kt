@@ -396,6 +396,14 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                             },
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text(if (model.viewOnce) "Vue unique : oui" else "Vue unique : non") },
+                        onClick = {
+                            menu = false
+                            model.toggleViewOnce()
+                        },
+                        modifier = Modifier.testTag("view-once-toggle"),
+                    )
                     DropdownMenuItem(text = { Text("Joindre un fichier") }, onClick = {
                         menu = false
                         pick.launch(arrayOf("*/*"))
@@ -428,7 +436,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     message,
                     opened = model.openedImages[message.id],
                     voice = (message.content as? Content.Attachment)
-                        ?.takeIf { it.kind == AttachmentType.VOICE }
+                        ?.takeIf { it.kind == AttachmentType.VOICE && !it.viewOnce }
                         .let { c ->
                             VoiceView(
                                 seconds = c?.let { remember(message.id) { model.voiceSeconds(it.data) } },
@@ -437,6 +445,8 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                             )
                         },
                     onOpen = { model.openImage(message.id) },
+                    onOpenOnce = { model.openOnce(message.id) },
+                    onClose = { model.closeImage(message.id) },
                     onEdit = { text ->
                         editing = message.id
                         input.set(text)
@@ -454,6 +464,14 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 Text("Modification d'un message", Modifier.weight(1f))
                 TextButton(onClick = { editing = null; input.clear() }) { Text("Annuler") }
             }
+        }
+        if (model.viewOnce) {
+            Text(
+                "Vue unique : la prochaine photo ou le prochain message vocal ne pourra être ouvert " +
+                    "qu'une fois. Cela n'empêche pas votre contact de photographier son écran.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp).testTag("view-once-on"),
+            )
         }
         if (model.recording) {
             // Enregistrement : rien d'autre à l'écran que l'arrêt, l'abandon et l'avertissement.
@@ -538,6 +556,8 @@ private fun MessageBubble(
     onEdit: (String) -> Unit,
     onDelete: () -> Unit,
     onSave: (ByteArray) -> Unit,
+    onOpenOnce: () -> Unit,
+    onClose: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -564,7 +584,12 @@ private fun MessageBubble(
                         else "Messages éphémères : ${duration(c.seconds.toLong())}",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    is Content.Attachment -> AttachmentView(c, opened, voice, onOpen, onSave)
+                    is Content.Attachment ->
+                        if (c.viewOnce) {
+                            OnceView(c, message.outgoing, opened, voice.playing, onOpenOnce, onClose)
+                        } else {
+                            AttachmentView(c, opened, voice, onOpen, onSave)
+                        }
                 }
                 Text(
                     time(message.at.toLong()) + (message.expiresAt?.let { " · s'efface à " + time(it.toLong()) } ?: ""),
@@ -623,6 +648,38 @@ private fun AttachmentView(
         Text("📎 ${c.name ?: c.mime} (${c.data.size / 1024 + 1} Kio)")
     }
     TextButton(onClick = { onSave(c.data) }) { Text("Enregistrer") }
+}
+
+/**
+ * Photo ou message vocal à vue unique. L'expéditeur n'en garde aucune copie ; le destinataire l'ouvre une
+ * seule fois (`AppModel.openOnce`) et ne peut pas l'enregistrer.
+ */
+@Composable
+private fun OnceView(
+    c: Content.Attachment,
+    outgoing: Boolean,
+    opened: Bitmap?,
+    playing: Boolean,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val what = if (c.kind == AttachmentType.VOICE) "Message vocal" else "Photo"
+    when {
+        outgoing -> Text("$what à vue unique — envoi sans copie", Modifier.testTag("once-sent"))
+        opened != null -> {
+            Image(
+                opened.asImageBitmap(),
+                contentDescription = "Photo",
+                modifier = Modifier.width(220.dp).testTag("image-opened"),
+            )
+            TextButton(onClick = onClose, modifier = Modifier.testTag("once-close")) { Text("Fermer (définitif)") }
+        }
+        playing -> Text("$what à vue unique — écoute en cours", Modifier.testTag("once-playing"))
+        c.opened -> Text("$what à vue unique — déjà ouvert", Modifier.testTag("once-opened"))
+        else -> TextButton(onClick = onOpen, modifier = Modifier.testTag("once-open")) {
+            Text("$what à vue unique — toucher pour ouvrir (une seule fois)")
+        }
+    }
 }
 
 /** Ce qu'il faut pour afficher un message vocal. */
@@ -733,6 +790,20 @@ private fun SettingsScreen(model: AppModel) {
             }
             Text(
                 "L'application se verrouille aussi après 5 minutes sans interaction.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            Text("Messages éphémères des nouvelles conversations", fontWeight = FontWeight.Bold)
+            EPHEMERAL_CHOICES.forEach { secs ->
+                Choice(
+                    if (secs == 0L) "Désactivés" else duration(secs),
+                    s.defaultEphemeral.toLong() == secs,
+                    "default-ephemeral-$secs",
+                ) { model.setDefaultEphemeral(secs.toUInt()) }
+            }
+            Text(
+                "Appliqué à chaque nouveau contact. Si votre contact a aussi un réglage, la durée la plus " +
+                    "courte l'emporte. Les conversations existantes ne changent pas.",
                 style = MaterialTheme.typography.bodySmall,
             )
 

@@ -91,6 +91,8 @@ data class Settings(
     val relay: String = "",
     val lockSecs: Long = DEFAULT_LOCK_SECS,
     val inactivityDays: UInt? = null,
+    /** Durée éphémère appliquée à toute nouvelle conversation, en secondes (0 : aucune). */
+    val defaultEphemeral: UInt = 0u,
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
     /** Rythme du facteur (Discret par défaut ; décisions du propriétaire). */
@@ -192,6 +194,10 @@ class AppModel(
      * et au verrouillage.
      */
     var openedImages by mutableStateOf<Map<String, Bitmap>>(emptyMap())
+        private set
+
+    /** Vue unique demandée pour la prochaine photo ou le prochain message vocal envoyé. */
+    var viewOnce by mutableStateOf(false)
         private set
 
     /** Un enregistrement vocal est en cours (le microphone est ouvert). */
@@ -324,6 +330,7 @@ class AppModel(
 
     private fun hideState() {
         stopVoice()
+        viewOnce = false
         contacts = emptyList()
         history = emptyList()
         openedImages = emptyMap()
@@ -373,6 +380,7 @@ class AppModel(
         error = null
         notice = null
         stopVoice()
+        viewOnce = false
         history = emptyList()
         openedImages = emptyMap()
         safety = null
@@ -521,13 +529,17 @@ class AppModel(
             error = "Seules les photos JPEG et PNG peuvent être envoyées."
             return
         }
+        if (viewOnce) {
+            error = "La vue unique ne concerne que les photos et les messages vocaux."
+            return
+        }
         if (data.isEmpty() || data.size > MAX_ATTACHMENT_BYTES) {
             error = "Pièce jointe vide ou trop grande (1 Mio au plus)."
             return
         }
         // Un fichier audio choisi reste un fichier ordinaire : il n'est jamais décodé par l'application.
         // Seul un enregistrement fait ici est un « message vocal ».
-        act({ it.sendAttachment(contact, AttachmentType.FILE, mime, name, data) })
+        act({ it.sendAttachment(contact, AttachmentType.FILE, mime, name, data, false) })
     }
 
     /**
@@ -542,6 +554,7 @@ class AppModel(
             error = "Photo vide ou trop grande."
             return
         }
+        val once = viewOnce
         touch()
         busy = true
         error = null
@@ -557,7 +570,9 @@ class AppModel(
             if (encoded == null) {
                 error = "Photo illisible."
             } else {
-                act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded) })
+                act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded, once) }) {
+                    viewOnce = false
+                }
             }
         }
     }
@@ -610,6 +625,7 @@ class AppModel(
         v.recorder.halt()
         v.giveBack()
         val b = backend ?: return v.recorder.cancel()
+        val once = viewOnce
         busy = true
         scope.launch {
             val data = try {
@@ -621,7 +637,9 @@ class AppModel(
             when {
                 data == null -> error = "Enregistrement trop court ou impossible."
                 data.size > MAX_ATTACHMENT_BYTES -> error = "Enregistrement trop long."
-                else -> act({ it.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data) })
+                else -> act({ it.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data, once) }) {
+                    viewOnce = false
+                }
             }
         }
     }
@@ -644,7 +662,7 @@ class AppModel(
         stopVoice()
         if (wasPlaying) return
         val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
-            ?.takeIf { it.kind == AttachmentType.VOICE }?.data ?: return
+            ?.takeIf { it.kind == AttachmentType.VOICE && !it.viewOnce }?.data ?: return
         touch()
         scope.launch {
             val pcm = withContext(mediaIo) { v.codec.decode(data) }
@@ -666,13 +684,77 @@ class AppModel(
         val b = backend ?: return
         val sandbox = media ?: return
         val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
-            ?.takeIf { it.kind == AttachmentType.IMAGE }?.data ?: return
+            ?.takeIf { it.kind == AttachmentType.IMAGE && !it.viewOnce }?.data ?: return
         touch()
         scope.launch {
             val bitmap = withContext(mediaIo) { sandbox.decodeImage(data) }
             if (backend !== b || history.none { it.id == messageId }) return@launch
             if (bitmap == null) error = "Image illisible." else openedImages = openedImages + (messageId to bitmap)
         }
+    }
+
+    /** Demande (ou annule) la vue unique pour la prochaine photo ou le prochain message vocal. */
+    fun toggleViewOnce() {
+        touch()
+        viewOnce = !viewOnce
+    }
+
+    /**
+     * Ouvre une photo ou un message vocal reçu à vue unique. Le contenu est **retiré du coffre avant
+     * d'être montré** : il ne s'ouvre qu'une fois, même s'il se révèle illisible. La photo reste à l'écran
+     * jusqu'à sa fermeture ([closeImage]), au changement d'écran ou au verrouillage ; le message vocal est
+     * joué une fois. Décodage dans le bac à sable, comme pour tout média.
+     */
+    fun openOnce(messageId: String) {
+        val b = backend ?: return
+        val contact = (screen as? Screen.Conversation)?.contact ?: return
+        val message = history.firstOrNull { it.id == messageId }?.takeIf { !it.outgoing } ?: return
+        val kind = (message.content as? Content.Attachment)?.takeIf { it.viewOnce && !it.opened }?.kind ?: return
+        if (recording || busy) return
+        stopVoice()
+        touch()
+        busy = true
+        error = null
+        scope.launch {
+            val shown: Any? = try {
+                withContext(mediaIo) {
+                    val data = b.openOnce(contact, messageId)
+                    try {
+                        when (kind) {
+                            AttachmentType.IMAGE -> media?.decodeImage(data)
+                            AttachmentType.VOICE -> voice?.codec?.decode(data)
+                            else -> null
+                        }
+                    } finally {
+                        data.fill(0)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } finally {
+                busy = false
+            }
+            if (backend !== b) return@launch
+            refresh(b)
+            val v = voice
+            when {
+                (screen as? Screen.Conversation)?.contact != contact -> Unit
+                shown is Bitmap -> openedImages = openedImages + (messageId to shown)
+                shown is ByteArray && v != null && !recording && playing == null -> {
+                    playing = messageId
+                    v.player.play(shown, v.codec.sampleRate) { if (playing == messageId) playing = null }
+                }
+                else -> error = "Contenu à vue unique illisible : il a été effacé."
+            }
+        }
+    }
+
+    /** Ferme une photo ouverte (pour une vue unique, elle ne pourra plus être rouverte). */
+    fun closeImage(messageId: String) {
+        touch()
+        openedImages = openedImages - messageId
     }
 
     /** Règle la durée des messages éphémères (0 = désactivés). */
@@ -797,6 +879,11 @@ class AppModel(
     fun setNoise(on: Boolean) = saveSetting(PREF_NOISE, if (on) "1" else "0") { copy(noise = on) }
 
     /** Expiration des contacts inactifs (`null` = désactivée). */
+    /** Durée éphémère des nouvelles conversations (0 : aucune) ; les conversations existantes ne changent pas. */
+    fun setDefaultEphemeral(seconds: UInt) = act({ it.setDefaultEphemeral(seconds) }) {
+        settings = settings.copy(defaultEphemeral = seconds)
+    }
+
     fun setInactivityLimit(days: UInt?) = act({ it.setInactivityLimit(days) }) {
         settings = settings.copy(inactivityDays = days)
     }
@@ -1100,6 +1187,7 @@ class AppModel(
         lockSecs = b.preference(PREF_LOCK)?.toLongOrNull()?.takeIf { it in LOCK_CHOICES }
             ?: Settings.DEFAULT_LOCK_SECS,
         inactivityDays = b.inactivityLimit(),
+        defaultEphemeral = b.defaultEphemeral(),
         queueExpiry = b.preference(PREF_QUEUE_EXPIRY)
             ?.let { name -> QueueExpiry.entries.firstOrNull { it.name == name } }
             ?: QueueExpiry.RELAY,

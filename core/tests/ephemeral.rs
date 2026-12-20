@@ -159,6 +159,7 @@ fn conversation_timer_is_shared_and_enforced_on_sending() {
         name: None,
         data: b"note",
         reply_to: None,
+        view_once: false,
     };
     alice.send_attachment(&mut net, &b, &out).unwrap();
     let ev = bob.poll(&mut net, NOW).unwrap();

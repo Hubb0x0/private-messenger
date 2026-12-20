@@ -116,6 +116,9 @@ pub struct StoredMessage {
     pub attachment: Option<Vec<u8>>,
 }
 
+/// Ligne d'un message avec sa pièce jointe : rang, message encodé, contenu.
+type AttachmentRow = (i64, Zeroizing<Vec<u8>>, Option<Vec<u8>>);
+
 /// Taille maximale d'une pièce jointe conservée (garde-fou de lecture).
 const MAX_STORED_ATTACHMENT: usize = 1 << 20;
 const _: () = assert!(crate::message::MAX_ATTACHMENT_LEN == 1 << 20);
@@ -325,6 +328,51 @@ impl Store {
             rusqlite::params![&contact.as_bytes()[..], &target.as_bytes()[..], outgoing],
         )?;
         Ok(n > 0)
+    }
+
+    /// Rend **une seule fois** le contenu d'une pièce jointe reçue à vue unique, et l'efface du coffre
+    /// (`secure_delete`) dans la même transaction, avant de le rendre : `None` si le message n'existe pas,
+    /// n'est pas une pièce jointe reçue à vue unique, est échu à `now`, ou a déjà été ouvert. Le message
+    /// reste dans l'historique, sans contenu.
+    pub fn take_attachment(
+        &self,
+        contact: &ContactId,
+        target: &MessageId,
+        now: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let row: Option<AttachmentRow> = tx
+            .query_row(
+                "SELECT seq, body, attachment FROM messages
+                 WHERE contact = ?1 AND id = ?2 AND outgoing = 0
+                   AND (expires_at IS NULL OR expires_at > ?3)",
+                rusqlite::params![
+                    &contact.as_bytes()[..],
+                    &target.as_bytes()[..],
+                    to_sql_time(now)
+                ],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        Zeroizing::new(r.get::<_, Vec<u8>>(1)?),
+                        r.get(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((seq, body, Some(data))) = row else {
+            return Ok(None);
+        };
+        let message = AppMessage::decode(&body).map_err(|_| Error::Corrupted)?;
+        if !matches!(message.body(), Body::Attachment(info) if info.view_once()) {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE messages SET attachment = NULL WHERE seq = ?1",
+            [seq],
+        )?;
+        tx.commit()?;
+        Ok(Some(data))
     }
 
     /// Efface définitivement (`secure_delete`) les messages et pièces jointes échus à `now`. Renvoie le

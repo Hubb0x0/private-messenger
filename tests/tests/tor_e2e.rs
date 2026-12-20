@@ -240,6 +240,7 @@ fn full_conversation_through_tor_on_two_onion_relays() {
         name: Some("photo.jpg"),
         data: photo,
         reply_to: None,
+        view_once: false,
     };
     let id = alice
         .messenger
@@ -249,7 +250,7 @@ fn full_conversation_through_tor_on_two_onion_relays() {
     let [Event::Attachment { header, data, .. }] = &ev[..] else {
         panic!("{ev:?}")
     };
-    assert_eq!(header.id(), id);
+    assert_eq!(header.id(), id.header.id());
     assert_eq!(data, &pm_core::media::sanitize(photo).unwrap());
     assert!(!data.windows(6).any(|w| w == b"Secret"));
 

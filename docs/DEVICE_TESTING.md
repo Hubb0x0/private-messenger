@@ -120,3 +120,17 @@ ou plus.
    microphone.
 
 À noter dans docs/AUDIT.md : modèle, version d'Android, résultat des huit points.
+
+## 5. Vue unique et durée par défaut (partie 3, point 6)
+
+Avec deux téléphones A et B :
+
+1. Sur A, Réglages → « Messages éphémères des nouvelles conversations » → 1 jour. Ajouter B comme
+   nouveau contact. Attendu : des deux côtés, la conversation indique « éphémère 1 jour » et une ligne
+   « Messages éphémères : 1 jour » apparaît dans l'historique.
+2. Sur A, menu de la conversation → « Vue unique : non » (le libellé passe à « oui », un rappel
+   s'affiche). Envoyer une photo. Attendu sur A : « Photo à vue unique — envoi sans copie ».
+3. Sur B : « toucher pour ouvrir (une seule fois) ». Ouvrir, puis « Fermer (définitif) ». Attendu :
+   « déjà ouvert », impossible de rouvrir, y compris après avoir verrouillé et rouvert l'application.
+4. Recommencer avec un message vocal : il est joué une seule fois.
+5. Envoyer un message contenant une adresse web. Attendu : texte simple, non cliquable, aucun aperçu.

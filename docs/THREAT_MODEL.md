@@ -399,3 +399,23 @@ Risques et atténuations :
   Android l'exige explicitement (mode « Rester connecté en arrière-plan »). Application tuée ou
   verrouillée : les réveils sont ignorés.
 
+## Médias à vue unique et durée par défaut (partie 3, point 6) — limites
+
+- **La vue unique est une politesse entre clients honnêtes, pas une protection contre le
+  destinataire.** Elle garantit que l'application officielle n'affiche le contenu qu'une fois, ne permet
+  pas de l'enregistrer et l'efface du coffre avant de le montrer. Elle n'empêche pas le destinataire de
+  photographier son écran avec un autre appareil, ni d'utiliser une application modifiée qui garde le
+  contenu. `FLAG_SECURE` bloque seulement les captures d'écran du téléphone lui-même.
+- Le contenu est effacé du coffre **avant** d'être montré : si l'application est tuée à cet instant, ou si
+  le fichier est illisible, il est perdu. C'est le choix voulu (jamais deux ouvertures).
+- Pendant l'affichage, l'image décodée est en mémoire vive ; elle est oubliée à la fermeture, au
+  changement d'écran et au verrouillage. Un téléphone déjà infecté reste hors périmètre.
+- L'expéditeur ne sait pas si le contenu a été ouvert : aucun accusé « vu » n'est envoyé.
+- Le relais ne distingue pas une vue unique d'une autre pièce jointe (l'indicateur est dans le message
+  chiffré).
+- **Durée par défaut.** La proposition envoyée à l'établissement de la conversation est un message
+  chiffré ordinaire de taille fixe : le relais voit un dépôt de plus, rien d'autre. Si elle se perd, les
+  deux côtés peuvent afficher des durées différentes ; chaque message s'efface tout de même des deux
+  appareils à la durée choisie par son expéditeur. Un contact peut toujours changer la durée de la
+  conversation (réglage visible dans l'historique) : la durée éphémère ne protège pas d'un contact qui
+  garde les messages.

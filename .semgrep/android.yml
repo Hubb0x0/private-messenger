@@ -105,6 +105,17 @@ rules:
     paths:
       include: ["android/**/*.kt", "android/**/*.kts", "android/**/*.toml", "android/**/*.xml", "*.kt"]
 
+  - id: no-link-previews-or-remote-content-android
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Aucun aperçu de lien ni contenu distant : un texte reçu est affiché tel quel, sans lien cliquable,
+      et rien n'est jamais chargé depuis une adresse contenue dans un message (ni chargeur d'images
+      distant, ni ouverture d'URL).
+    pattern-regex: '\b(Linkify|autoLink|LinkAnnotation|ClickableText|URLSpan|LocalUriHandler|UriHandler|openUri|AsyncImage|SubcomposeAsyncImage|rememberAsyncImagePainter|coil3?|com\.bumptech\.glide|com\.squareup\.picasso|OpenGraph|LinkPreview)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android/**/*.kts", "android/**/*.toml", "android.kt"]
+
   - id: voice-decoder-only-in-sandbox
     languages: [regex]
     severity: ERROR

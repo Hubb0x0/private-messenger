@@ -24,8 +24,9 @@ enum In {
     Delete([u8; 16]),
     Receipt([u8; 16]),
     SetEphemeral(u32),
+    ProposeEphemeral(u32),
     Noise,
-    Attachment(Kind, u32, String, Option<String>),
+    Attachment(Kind, u32, String, Option<String>, bool),
     Chunk([u8; 16], u16, Vec<u8>),
     GroupKey(Vec<u8>),
     WakeClear,
@@ -53,8 +54,9 @@ fuzz_target!(|input: Input| {
             target: MessageId::from_bytes(t),
         },
         In::SetEphemeral(seconds) => Body::SetEphemeral { seconds },
+        In::ProposeEphemeral(seconds) => Body::ProposeEphemeral { seconds },
         In::Noise => Body::Noise,
-        In::Attachment(kind, size, mime, name) => {
+        In::Attachment(kind, size, mime, name, once) => {
             let kind = match kind {
                 Kind::Image => AttachmentKind::Image,
                 Kind::File => AttachmentKind::File,
@@ -62,6 +64,14 @@ fuzz_target!(|input: Input| {
             };
             let Ok(info) = AttachmentInfo::new(kind, size, &mime, name.as_deref()) else {
                 return;
+            };
+            let info = if once {
+                let Ok(info) = info.once() else {
+                    return;
+                };
+                info
+            } else {
+                info
             };
             Body::Attachment(info)
         }
@@ -83,6 +93,8 @@ fuzz_target!(|input: Input| {
     };
     let bytes = m.encode().expect("tout message construit s'encode");
     assert_eq!(bytes.len(), APP_MESSAGE_LEN);
+    // Les codes des messages et ceux de la poignée de main ne se recouvrent jamais.
+    assert!(!pm_core::handshake::is_handshake(&bytes));
     let back = AppMessage::decode(&bytes).expect("tout message encodé se décode");
     assert_eq!(back, m);
 });

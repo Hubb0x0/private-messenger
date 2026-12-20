@@ -1272,3 +1272,43 @@ Notes :
   (DECISIONS, règle 6).
 - Non vérifiable ici : microphone réel, encodeur Opus du téléphone, lecture `AudioTrack`, chargement de la
   bibliothèque Rust dans le processus isolé.
+
+### 3.6 Reprises de Signal
+Statut : terminée (vérification sur téléphone : DEVICE_TESTING §5)
+Plan :
+- [x] Médias à vue unique (photo, message vocal) : indicateur dans l'en-tête de pièce jointe (bit de
+      poids fort de l'octet de genre ; interdit pour un fichier) ; l'expéditeur ne garde aucune copie ;
+      le destinataire ouvre une seule fois (`Store::take_attachment` : lecture puis effacement dans la même
+      transaction, `secure_delete`) ; l'historique ne rend jamais le contenu ; aucun accusé « vu ».
+- [x] Minuterie par défaut : réglage du coffre (0 ou 5 min à 4 semaines), appliqué à toute nouvelle
+      conversation. Nouveau message `ProposeEphemeral` envoyé une fois à l'établissement ; à la réception,
+      la durée la plus courte non nulle l'emporte ; ignoré après un réglage manuel ; n'entraîne aucun
+      envoi (A4).
+- [x] Aucun aperçu de lien, aucun contenu distant : test (un texte avec liens n'entraîne aucune requête ni
+      aucun lien cliquable) + règle semgrep.
+- [x] DECISIONS : liste de ce qui n'est pas repris de Signal, avec raisons.
+Fichiers : `core/src/message.rs`, `messenger.rs`, `store.rs`, `ffi/src/lib.rs`, Android (`AppModel`,
+`Screens`, tests), `core/fuzz` (cible `message`), docs.
+Risques sécurité : la vue unique ne protège pas d'un destinataire qui photographie l'écran ou modifie son
+application (à dire clairement) ; nouveau type de message (liste fermée A3, fuzzing ≥ 5 min) ; format de
+l'instantané modifié (lecture stricte) ; divergence de minuterie entre les deux côtés.
+Tests prévus : format (bit vue unique, fichier refusé, `ProposeEphemeral` borné) ; vue unique de bout en
+bout (une seule ouverture, absent du coffre et de l'historique, expéditeur sans copie) ; minuterie par
+défaut (convergence dans les quatre cas, réglage manuel prioritaire, aucune réponse envoyée) ; Android.
+Résultat boucle (3.6) : build ✅ (0 warning Rust, 0 avertissement Kotlin) tests ✅ (Rust : suite complète
+et `pm-ffi --features in-process-relay`, dont 10 tests `view_once_and_default_timer` et 2 tests de
+liaison ; Android 67 tests : AppTest 41, MediaTest 8, FacteurTest 6, UnitTest 12) clippy ✅ fmt ✅ audit ✅
+deny ✅ semgrep ✅ (règles testées 10/10 et 1/1) audit APK ✅ fuzz ✅ `app_message` (5 262 743 essais en
+332 s), `app_message_structured` (8 378 757 en 332 s), `snapshot` (22 478 218 en 332 s), aucun défaut
+revue §7 ✅ démo ✅ (tests de bout en bout cœur, liaison et Robolectric).
+Revue §7 : aucune primitive maison ; proposition et en-tête bornés et décodés strictement ; aucun
+`unwrap` sur données externes ; la proposition n'entraîne aucun envoi (A4, testé) ; contenu d'une vue
+unique effacé du coffre avant d'être rendu, tampon remis à zéro côté Android après décodage ; rien dans
+les journaux ; relais : mêmes blobs de taille fixe ; aucune connexion nouvelle ; métadonnée nouvelle : un
+dépôt de plus à l'établissement d'une conversation (THREAT_MODEL) ; aucun code dynamique.
+Notes :
+- Bogue corrigé : la liaison ne gardait pas les pièces jointes envoyées dans l'historique de l'expéditeur.
+- Collision de codes (15) entre la proposition et une étape de poignée de main, trouvée par les tests
+  avant tout commit ; code 17 retenu, garde ajoutée à la cible de fuzzing structurée.
+- Instantané du coffre : version 7 (un coffre de test existant doit être recréé).
+- Ce qui n'est pas repris de Signal : tableau dans DECISIONS.

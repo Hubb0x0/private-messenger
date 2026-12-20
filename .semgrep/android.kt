@@ -72,3 +72,14 @@ fun voice(data: ByteArray) {
     // ruleid: microphone-only-in-voice-recorder
     val permission = android.Manifest.permission.RECORD_AUDIO
 }
+
+fun links(text: String) {
+    // ruleid: no-link-previews-or-remote-content-android
+    val handler = androidx.compose.ui.platform.LocalUriHandler
+    // ruleid: no-link-previews-or-remote-content-android
+    android.text.util.Linkify.addLinks(null, 1)
+    // ruleid: no-link-previews-or-remote-content-android
+    coil.compose.AsyncImage(model = text, contentDescription = null)
+    // ok: no-link-previews-or-remote-content-android
+    androidx.compose.material3.Text(text)
+}

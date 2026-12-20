@@ -1631,3 +1631,64 @@ difficulté de base du test (4 bits) une fois sur seize ; le relais répond alor
 comportement voulu (preuve valable pour la difficulté de base, insuffisante pour la difficulté actuelle).
 Le test était donc faux, pas le relais. Correction : le test choisit une valeur de preuve qui ne satisfait
 pas la difficulté de base. Aucune vérification n'est retirée ni affaiblie.
+
+## Partie 3 — reprises de Signal (plan de travail, phase 7, point 6)
+
+Aucune dépendance ajoutée.
+
+**Médias à vue unique**
+
+- *Format.* Un bit de l'octet de genre de l'en-tête (`0x80`), admis pour une image ou un message vocal
+  seulement. Un fichier à vue unique est refusé : un fichier s'exporte, la promesse n'aurait aucun sens.
+  Écarté : un nouveau type de message (plus de surface pour le même résultat) ; un octet de drapeaux
+  supplémentaire (change la longueur de tous les en-têtes).
+- *Une seule ouverture.* `Store::take_attachment` lit puis efface dans la même transaction, **avant** de
+  rendre le contenu. Conséquence acceptée : un contenu illisible, ou une application tuée à cet instant,
+  et le contenu est perdu. L'inverse (effacer après l'affichage) permettrait deux ouvertures.
+- *Aucune copie chez l'expéditeur*, et *aucun accusé « vu »* (Signal en envoie un à l'expéditeur : c'est
+  une métadonnée de plus, et un message réseau qui déclencherait un envoi — règle A4).
+- *Limite dite dans l'application* : cela n'empêche pas le contact de photographier son écran.
+
+**Durée éphémère par défaut**
+
+- Chaque côté applique son réglage à la nouvelle conversation et le propose une fois au contact
+  (message de type 17). Règle de fusion : la plus courte durée non nulle. Raison : les deux côtés
+  arrivent à la même valeur quel que soit l'ordre d'arrivée, et le choix le plus protecteur l'emporte.
+- Écarté : envoyer un réglage ordinaire (type 6) de chaque côté — les deux messages se croisent et les
+  durées s'échangent au lieu de converger ; répondre à une proposition par un réglage — un message réseau
+  déclencherait un envoi (règle A4) ; laisser l'invitant décider seul — le réglage de celui qui accepte
+  ne serait pas « appliqué à toute nouvelle conversation ».
+- Une proposition ne compte qu'une fois par conversation et jamais après un réglage explicite.
+- Si la proposition se perd, les durées affichées peuvent différer ; chaque message porte sa propre durée.
+
+**Bogue corrigé au passage.** La liaison ne gardait aucune trace d'une pièce jointe envoyée dans
+l'historique de l'expéditeur (les tests Android utilisaient un faux cœur qui, lui, la gardait).
+`Messenger::send_attachment` renvoie maintenant l'en-tête et le contenu envoyé, que la liaison conserve
+(sauf vue unique). Test : `view_once_media_through_the_binding`.
+
+**Collision de codes évitée.** Le premier code choisi pour la proposition (15) était déjà celui d'une
+étape de poignée de main ; trouvé par les tests avant tout commit. Code retenu : 17. La cible de fuzzing
+`app_message_structured` vérifie désormais qu'aucun message applicatif n'est pris pour une poignée de main.
+
+**Instantané du coffre : version 7.** Deux champs ajoutés (durée par défaut ; proposition encore
+ouverte, par contact). Comme pour les versions précédentes, un instantané d'une autre version est refusé :
+aucune version n'a été publiée, il n'y a donc rien à migrer (un coffre de test doit être recréé).
+
+**Ce qui n'est PAS repris de Signal, et pourquoi**
+
+| Fonction de Signal | Décision | Raison |
+|---|---|---|
+| Numéro de téléphone (inscription, découverte de contacts) | Non | Règle 2 : aucun identifiant global. Un numéro relie le compte à une personne et à un opérateur, et la découverte de contacts révèle le carnet d'adresses. |
+| Appels audio et vidéo | Non, jamais | Règle 11 (décision permanente). Un appel en temps réel révèle horaires et durées, impose une bibliothèque volumineuse (WebRTC) et passe mal par Tor. |
+| Notifications par Google (FCM) | Non | Règle 3 : aucun service Google. Google verrait quand chaque appareil reçoit un message. Remplacé par le facteur et, en option, UnifiedPush sans contenu. |
+| GIF et autocollants distants (Giphy, packs téléchargés) | Non | Charger un contenu distant révèle l'activité à un tiers et ajoute des décodeurs exposés à des octets hostiles. |
+| Aperçus de liens | Non | Même raison : l'appareil contacterait le site (fuite d'adresse et d'horaire) et analyserait une page hostile. Test et règle semgrep. |
+| Sauvegarde dans le cloud | Non | Aucune copie hors de l'appareil sans action de l'utilisateur. Un export manuel chiffré est à l'étude (partie 4). |
+| Appareils liés (ordinateur, tablette) | Non | Chaque appareil lié est une copie des clés et un moyen d'espionner sans être vu ; cela demanderait aussi un identifiant de compte commun. |
+| Stories | Non | Diffusion à tous les contacts : contraire aux files par contact, et sans rapport avec la mission. |
+| Paiements | Non | Hors mission ; ajouterait des tiers, des obligations légales et une grande surface d'attaque. |
+| Accusé « vu » d'une vue unique, indicateur de saisie | Non | Métadonnées envoyées automatiquement. |
+| Expéditeur scellé, profils, noms d'utilisateur | Sans objet | Le relais ne connaît déjà aucun expéditeur ni compte (files par contact). |
+
+Repris de Signal : PQXDH et Double Ratchet (libsignal), numéro de sécurité, messages éphémères avec durée
+par défaut, médias à vue unique, verrouillage de l'écran, clavier incognito, blocage des captures.

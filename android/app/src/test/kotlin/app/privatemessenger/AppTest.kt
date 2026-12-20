@@ -432,7 +432,7 @@ class AppTest {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
             id, false, 1_700_000_000uL, null, null,
-            Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes),
+            Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
         state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
@@ -515,7 +515,7 @@ class AppTest {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
             id, false, 1_700_000_000uL, null, null,
-            Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data),
+            Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
         state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
@@ -951,6 +951,168 @@ class AppTest {
 
     private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTextCount(text: String) =
         onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size
+
+    // --- Partie 3, point 6 : reprises de Signal ---
+
+    private fun receiveOnce(contact: String, kind: AttachmentType, bytes: ByteArray): String {
+        val id = state.nextId()
+        val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
+        // Comme le cœur : ni l'événement ni l'historique ne portent le contenu d'une vue unique.
+        val message = uniffi.pm_ffi.MessageView(
+            id, false, 1_700_000_000uL, null, null,
+            Content.Attachment(kind, mime, null, ByteArray(0), true, false),
+        )
+        state.once[id] = bytes
+        state.histories.getOrPut(contact) { mutableListOf() } += message
+        state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        return id
+    }
+
+    private fun saveButtons() =
+        rule.onAllNodes(androidx.compose.ui.test.hasText("Enregistrer")).fetchSemanticsNodes().size
+
+    @Test
+    fun a_view_once_photo_opens_a_single_time_and_cannot_be_saved() {
+        onboard()
+        val alice = addContact()
+        val id = receiveOnce(alice, AttachmentType.IMAGE, byteArrayOf(9, 8, 7))
+        rule.onNodeWithTag("once-open").assertIsDisplayed()
+        assertTrue("rien n'est lu ni décodé sans un appui", app.media.requests.isEmpty())
+        assertTrue("openOnce" !in state.calls)
+        assertEquals(0, saveButtons())
+
+        click("once-open")
+        assertEquals(1, state.calls.count { it == "openOnce" })
+        assertEquals(1, app.media.requests.size)
+        assertTrue(id in model.openedImages)
+        assertTrue("retirée du coffre avant d'être montrée", id !in state.once)
+        rule.onNodeWithTag("image-opened").assertIsDisplayed()
+        assertEquals(0, saveButtons())
+
+        // Fermée : plus rien à rouvrir, et aucun nouvel appel au coffre ni au décodeur.
+        click("once-close")
+        assertTrue(model.openedImages.isEmpty())
+        rule.onNodeWithTag("once-opened").assertIsDisplayed()
+        rule.runOnUiThread { model.openOnce(id) }
+        rule.waitForIdle()
+        assertEquals(1, state.calls.count { it == "openOnce" })
+        assertEquals(1, app.media.requests.size)
+        assertTrue(model.openedImages.isEmpty())
+    }
+
+    @Test
+    fun a_view_once_photo_left_open_disappears_with_the_screen_and_an_unreadable_one_is_gone_too() {
+        onboard()
+        val alice = addContact()
+        val id = receiveOnce(alice, AttachmentType.IMAGE, byteArrayOf(1))
+        click("once-open")
+        assertTrue(id in model.openedImages)
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        assertTrue(model.openedImages.isEmpty())
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("once-opened").assertIsDisplayed()
+
+        // Image piégée ou bac à sable mort : le contenu est tout de même effacé (une seule tentative).
+        val bad = receiveOnce(alice, AttachmentType.IMAGE, byteArrayOf(2))
+        app.media.result = null
+        rule.runOnUiThread { model.openOnce(bad) }
+        rule.waitForIdle()
+        assertTrue(bad !in state.once)
+        assertTrue(model.openedImages.isEmpty())
+        assertEquals("Contenu à vue unique illisible : il a été effacé.", model.error)
+    }
+
+    @Test
+    fun a_view_once_voice_message_is_played_a_single_time() {
+        onboard()
+        val alice = addContact()
+        val id = receiveOnce(alice, AttachmentType.VOICE, FakeVoiceCodec.message(3_000))
+        assertTrue(app.player.played.isEmpty())
+        click("once-open")
+        assertEquals(1, app.player.played.size)
+        assertEquals(id, model.playing)
+        assertTrue(id !in state.once)
+        rule.onNodeWithTag("once-playing").assertIsDisplayed()
+        rule.runOnUiThread { model.openOnce(id) }
+        rule.waitForIdle()
+        assertEquals(1, app.player.played.size)
+        assertEquals(1, state.calls.count { it == "openOnce" })
+    }
+
+    @Test
+    fun view_once_is_chosen_per_sending_and_the_sender_keeps_no_copy() {
+        onboard()
+        val alice = addContact()
+        val photo = "FAUX-JPEG".toByteArray()
+        click("menu")
+        click("view-once-toggle")
+        assertTrue(model.viewOnce)
+        rule.onNodeWithTag("view-once-on").assertIsDisplayed()
+
+        // Un fichier n'est jamais à vue unique : refusé, rien ne part.
+        val before = state.histories[alice].orEmpty().size
+        rule.runOnUiThread { model.sendAttachment(alice, "application/pdf", "a.pdf", byteArrayOf(1, 2, 3)) }
+        rule.waitForIdle()
+        assertEquals(before, state.histories[alice].orEmpty().size)
+        assertTrue(model.viewOnce)
+
+        rule.runOnUiThread { model.sendAttachment(alice, "image/jpeg", "a.jpg", photo) }
+        rule.waitForIdle()
+        val sent = state.histories.getValue(alice).last().content as Content.Attachment
+        assertTrue(sent.viewOnce)
+        assertEquals("aucune copie chez l'expéditeur", 0, sent.data.size)
+        rule.onNodeWithTag("once-sent").assertIsDisplayed()
+        // Le choix ne vaut que pour un envoi.
+        assertFalse(model.viewOnce)
+        rule.runOnUiThread { model.sendAttachment(alice, "image/jpeg", "b.jpg", photo) }
+        rule.waitForIdle()
+        assertFalse((state.histories.getValue(alice).last().content as Content.Attachment).viewOnce)
+    }
+
+    @Test
+    fun the_default_timer_for_new_conversations_is_a_setting_kept_in_the_vault() {
+        onboard()
+        click("settings")
+        assertEquals(0u, model.settings.defaultEphemeral)
+        click("default-ephemeral-86400")
+        assertEquals(86_400u, state.defaultEphemeral)
+        assertEquals(86_400u, model.settings.defaultEphemeral)
+        rule.runOnUiThread { model.lock() }
+        rule.waitForIdle()
+        type("passphrase", PASS)
+        click("unlock")
+        assertEquals(86_400u, model.settings.defaultEphemeral)
+    }
+
+    @Test
+    fun links_in_a_message_are_plain_text_with_no_preview_and_no_request() {
+        onboard()
+        val alice = addContact()
+        val text = "voir https://exemple.test/photo.jpg et http://abcdefghijklmnop.onion/x www.exemple.test"
+        val id = state.nextId()
+        val message = uniffi.pm_ffi.MessageView(id, false, 1_700_000_000uL, null, null, Content.Text(text))
+        state.histories.getOrPut(alice) { mutableListOf() } += message
+        state.events += uniffi.pm_ffi.MessengerEvent.Message(alice, message)
+        val calls = state.calls.toList()
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+
+        // Le texte est affiché tel quel : aucun lien cliquable, aucune annotation d'URL.
+        val node = rule.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode()
+        val shown = node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single()
+        assertTrue(shown.getLinkAnnotations(0, shown.length).isEmpty())
+        assertTrue(shown.getStringAnnotations(0, shown.length).isEmpty())
+        assertFalse(androidx.compose.ui.semantics.SemanticsActions.OnClick in node.config)
+        // Rien n'est chargé : ni décodeur, ni activité lancée, ni appel au cœur autre que la relève et la
+        // mise à jour ordinaire de la table du facteur qui la suit toujours.
+        assertTrue(app.media.requests.isEmpty())
+        assertNull(org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity)
+        assertEquals(calls + listOf("poll", "syncCourier"), state.calls.toList())
+    }
 
     private companion object {
         const val PASS = "cheval correct pile agrafe"

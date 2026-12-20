@@ -361,7 +361,7 @@ tolérant). Entiers big-endian.
 | octets | champ |
 |---|---|
 | 0 | version (= 1) |
-| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe (§8), 13 adresse de réveil, 14 oubli de l'adresse de réveil (§11) (8 à 10 : poignée de main, §4.2) |
+| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe (§8), 13 adresse de réveil, 14 oubli de l'adresse de réveil (§11), 17 proposition de durée éphémère (8 à 10, 15 et 16 : poignée de main, §4.2 ; les deux familles de codes ne se recouvrent jamais, vérifié par fuzzing) |
 | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 | 3 | réservé (zéro) |
 | 4..20 | identifiant aléatoire du message |
@@ -372,6 +372,7 @@ tolérant). Entiers big-endian.
 
 Charges utiles : texte = UTF-8 non vide ≤ 8 134 octets ; modification = cible (16 o) + texte ;
 suppression / accusé = cible (16 o) ; éphémère = durée u32 (0 = désactivé, sinon 300 s à 4 semaines) ;
+proposition de durée (type 17) = durée u32, mêmes bornes, `expire_s = 0`, sans `reply_to` ;
 factice = vide ; adresse de réveil = `wake_id`(32) ‖ longueur(1) ‖ adresse du relais de réveil ; oubli de
 l'adresse = vide (types 13 et 14 : `expire_s = 0`, sans `reply_to`) ; en-tête de pièce jointe et bloc : §7.
 
@@ -393,6 +394,16 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
   secondes après l'envoi chez l'expéditeur, après la réception chez le destinataire. Le coffre
   (`Store::messages`) ne rend jamais un message échu, et `Store::purge_expired` l'efface avec sa pièce
   jointe (`PRAGMA secure_delete = ON` : pages réécrites par des zéros).
+- **Durée par défaut des nouvelles conversations** (`Messenger::set_default_ephemeral`, 0 par défaut) :
+  quand une conversation devient établie, chaque côté applique sa durée par défaut à la conversation et,
+  si elle n'est pas nulle, l'envoie **une fois** au contact dans un message de type 17 (« proposition »).
+  À la réception d'une proposition, le client retient la plus courte durée non nulle entre la sienne et
+  celle proposée ; les deux côtés arrivent ainsi à la même valeur quel que soit l'ordre d'arrivée. Une
+  proposition n'est prise en compte qu'une fois par conversation, et jamais après un réglage explicite
+  (type 6) envoyé ou reçu : un réglage fait à la main l'emporte toujours. Une proposition n'entraîne
+  **aucun envoi** (règle A4) ; si elle se perd, les durées peuvent différer entre les deux côtés, mais
+  chaque message porte sa propre durée et s'efface donc bien des deux appareils. Un changement dû à une
+  proposition apparaît dans l'historique comme un réglage ordinaire.
 
 ## 7. Pièces jointes (implémenté, tâche 15 : `Messenger::send_attachment`, `pm_core::media`)
 
@@ -411,7 +422,9 @@ Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « 
    fin d'image). Une image corrompue est refusée. Le genre « image » exige un JPEG ou un PNG ; le type MIME
    d'une image est déduit du contenu. Les autres formats ne sont pas nettoyés (l'application convertit les
    autres formats d'image en JPEG et applique l'orientation avant l'envoi).
-2. **En-tête** (`kind = 2`) : genre (u8 : 1 image, 2 fichier, 3 note vocale) ‖ taille u32 (1 octet à
+2. **En-tête** (`kind = 2`) : genre (u8 : 1 image, 2 fichier, 3 note vocale ; bit de poids fort
+   `0x80` = **vue unique**, admis pour une image ou une note vocale seulement, tout autre bit refusé) ‖
+   taille u32 (1 octet à
    1 Mio) ‖ longueur u8 + type MIME (`type/sous-type`, ASCII restreint, ≤ 64) ‖ longueur u8 + nom (UTF-8
    ≤ 128 octets, sans caractère de contrôle ni séparateur de chemin ; longueur 0 = aucun nom). Son
    identifiant de message est l'identifiant de la pièce jointe.
@@ -427,6 +440,13 @@ Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « 
    ancienne est abandonnée) ; supprimées avec le contact. L'événement `Attachment` n'est émis qu'une fois
    tout reçu.
 6. Le téléchargement passe par Tor, comme tout le reste (ce sont des relèves de file ordinaires).
+7. **Vue unique** : la pièce jointe voyage comme les autres (mêmes blocs, même taille masquée ; le relais
+   ne voit aucune différence). L'expéditeur n'en garde aucune copie. Chez le destinataire, le contenu
+   n'est jamais rendu par l'historique : `Store::take_attachment` le rend **une seule fois** et l'efface
+   du coffre (`secure_delete`) dans la même transaction, avant de le rendre. Aucun message « vu » n'est
+   envoyé à l'expéditeur (ce serait une métadonnée de plus). C'est une règle des clients honnêtes, pas
+   une garantie cryptographique : un destinataire peut photographier son écran ou modifier son
+   application.
 
 ## 8. Groupes (implémenté, tâche 18 : `pm_core::group`)
 

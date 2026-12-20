@@ -481,6 +481,19 @@ Tor), dans son propre processus.
     `image-decoders-only-in-sandbox` et `sandbox-is-self-contained` (`.semgrep/sandbox.yml`).
     Ce que seul un appareil peut montrer (le processus isolé n'a vraiment aucun droit ; une image qui tue
     le décodeur ne tue que lui) : `docs/DEVICE_TESTING.md`, §3.
+- **Médias à vue unique** (reprise de Signal, partie 3, point 6) : menu de la conversation, « Vue
+  unique : oui / non ». Le choix vaut pour **un** envoi (la prochaine photo ou le prochain message
+  vocal) et un rappel est affiché tant qu'il est actif : « … Cela n'empêche pas votre contact de
+  photographier son écran. » Un fichier n'est jamais à vue unique (refusé). Chez l'expéditeur : « envoi
+  sans copie ». Chez le destinataire : « toucher pour ouvrir (une seule fois) » ; le contenu est retiré
+  du coffre avant d'être montré (même s'il se révèle illisible) ; la photo reste à l'écran jusqu'à
+  « Fermer (définitif) », au changement d'écran ou au verrouillage ; un message vocal est joué une fois.
+  Pas de bouton « Enregistrer ». Décodage dans le bac à sable isolé, comme tout média.
+- **Aucun aperçu de lien, aucun contenu distant** : un texte reçu est affiché tel quel ; les adresses
+  qu'il contient ne sont ni cliquables ni chargées, et rien n'est jamais téléchargé à cause d'un message
+  (test `links_in_a_message_are_plain_text_with_no_preview_and_no_request`, règle semgrep
+  `no-link-previews-or-remote-content-android`). Le processus principal n'a de toute façon aucun accès
+  au réseau.
 - **Messages vocaux** (plan de travail, partie 3, point 2) :
   - *Enregistrer.* Bouton 🎤 dans la conversation (absent si le téléphone n'a pas d'encodeur Opus :
     Android 9). La permission du microphone n'est demandée qu'à ce moment. Pendant l'enregistrement :
@@ -561,6 +574,15 @@ Tor), dans son propre processus.
   cohérente ; au plus `MAX_INCOMING_ATTACHMENTS` (2) inachevées par contact ;
   `Messenger::incoming_attachments()` (nombre en cours).
 - Non retiré : les métadonnées des autres formats (PDF, documents, audio) — l'interface devra le signaler.
+- **Vue unique** (reprise de Signal, partie 3, point 6) : `OutgoingAttachment::view_once` (image ou
+  message vocal ; refusé pour un fichier, rien n'est envoyé). L'en-tête porte un indicateur
+  (`AttachmentInfo::once`, `view_once`). `Store::take_attachment(contact, message, instant)` rend le
+  contenu reçu une seule fois et l'efface du coffre avant de le rendre ; le message reste dans
+  l'historique, sans contenu. Liaison : `send_attachment(…, view_once)`, `open_once(contact, message)`,
+  et `Content::Attachment { view_once, opened }` (le contenu d'une vue unique n'est jamais dans
+  l'historique ni dans un événement). Aucun accusé « vu ».
+- **Historique de l'expéditeur** : `send_attachment` renvoie l'en-tête et le contenu réellement envoyé
+  (`SentAttachment`) ; la liaison les garde dans l'historique de l'expéditeur, sauf pour une vue unique.
 - **Messages vocaux** (`pm_core::voice`, partie 3, point 2) : conteneur du projet `PMV1` (signature,
   durée audible, nombre de paquets, paquets Opus préfixés par leur longueur ; aucun champ libre, aucun
   octet en trop) ; `pack` (assemble et vérifie), `inspect` (durées, sans décoder), `decode` (échantillons
@@ -580,6 +602,13 @@ Tor), dans son propre processus.
 - `Messenger::compose(contact, corps, réponse)` : message de contenu à la durée de la conversation ;
   `Messenger::send` refuse un contenu d'une autre durée ; les pièces jointes prennent la durée de la
   conversation (`OutgoingAttachment` n'a plus de champ d'expiration).
+- **Durée par défaut** (reprise de Signal, partie 3, point 6) : `Messenger::default_ephemeral()` /
+  `set_default_ephemeral(secondes)` (0 par défaut, sinon 5 min à 4 semaines, conservée dans le coffre).
+  Appliquée à toute nouvelle conversation au moment où elle est établie, et proposée une fois au contact
+  (message de type 17). Si les deux côtés ont une durée par défaut, la plus courte non nulle l'emporte des
+  deux côtés ; un réglage fait à la main l'emporte toujours sur une proposition ; une proposition ne fait
+  rien envoyer. Les conversations existantes ne changent pas. Réglages de l'application : « Messages
+  éphémères des nouvelles conversations ».
 - Effacement : `AppMessage::expires_at(instant)` (envoi ou réception), puis `Store::messages` /
   `Store::purge_expired` (voir Coffre local). L'application appelle `purge_expired` à l'ouverture et
   périodiquement (phase 5).

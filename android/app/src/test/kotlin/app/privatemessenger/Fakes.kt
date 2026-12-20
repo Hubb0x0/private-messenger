@@ -26,6 +26,10 @@ class FakeState {
     val prefs = mutableMapOf<String, String>()
     val events = mutableListOf<MessengerEvent>()
     var inactivity: UInt? = null
+    var defaultEphemeral = 0u
+
+    /** Contenus à vue unique encore dans le « coffre » (identifiant du message → octets). */
+    val once = mutableMapOf<String, ByteArray>()
     var queueExpiry = QueueExpiry.RELAY
     var invitations = 0u
     var noise = 0
@@ -170,7 +174,30 @@ class FakeBackend(private val s: FakeState) : Backend {
         mime: String,
         name: String?,
         data: ByteArray,
-    ): String = add(contact, Content.Attachment(kind, mime, name, data))
+        viewOnce: Boolean,
+    ): String {
+        if (viewOnce && kind == AttachmentType.FILE) throw MessengerException.InvalidInput()
+        // Vue unique : l'expéditeur ne garde aucune copie.
+        val kept = if (viewOnce) ByteArray(0) else data
+        return add(contact, Content.Attachment(kind, mime, name, kept, viewOnce, viewOnce))
+    }
+
+    override fun openOnce(contact: String, message: String): ByteArray {
+        val list = open().histories[contact] ?: throw MessengerException.NotFound()
+        val i = list.indexOfFirst { it.id == message && !it.outgoing }
+        val data = s.once.remove(message)
+        if (i < 0 || data == null) throw MessengerException.NotFound()
+        val c = list[i].content as Content.Attachment
+        list[i] = list[i].copy(content = c.copy(opened = true))
+        s.calls += "openOnce"
+        return data
+    }
+
+    override fun defaultEphemeral(): UInt = open().defaultEphemeral
+
+    override fun setDefaultEphemeral(seconds: UInt) {
+        open().defaultEphemeral = seconds
+    }
 
     override fun sendNoise(): Boolean {
         open().noise++
