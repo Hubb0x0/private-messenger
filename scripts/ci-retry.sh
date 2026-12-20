@@ -7,7 +7,8 @@
 #   <motif> : expression régulière étendue (grep -E) cherchée dans la sortie de la commande ; ou l'un
 #   des noms ci-dessous.
 #     gradle-reseau : dépôt Maven ou greffon injoignable, connexion coupée, délai dépassé
-#     tor-reseau    : « relais injoignable » (pm_core::Error::Network)
+#     tor-reseau    : « relais injoignable » (pm_core::Error::Network), y compris quand le test s'arrête
+#                     sur cette erreur par un `unwrap()` (« `Err` value: Network »)
 set -uo pipefail
 
 [ "$#" -ge 4 ] && [ "$3" = "--" ] || { echo "usage : $0 <tentatives> <motif> -- <commande…>" >&2; exit 2; }
@@ -21,7 +22,7 @@ case "$pattern" in
   gradle-reseau)
     pattern='Could not (GET|HEAD|resolve|download|transfer) |was not found in any of the following sources|Connection (reset|refused|timed out)|Read timed out|Connect timed out|Remote host terminated the handshake|Unable to tunnel through proxy|Received status code 5[0-9][0-9] from server|UnknownHostException|SocketTimeoutException' ;;
   tor-reseau)
-    pattern='relais injoignable' ;;
+    pattern='relais injoignable|on an `Err` value: Network$' ;;
 esac
 
 log=$(mktemp)
@@ -45,6 +46,7 @@ while :; do
   # Les commandes qui savent contourner un cache (Gradle garde 24 h le souvenir d'un module
   # « introuvable ») lisent ce numéro de tentative : scripts/android-build.sh.
   export CI_RETRY_ATTEMPT=$attempt
-  sleep "${CI_RETRY_DELAY:-30}"
+  # Attente croissante (30 s, puis 2 min, puis 4 min 30) : une panne de dépôt dure souvent plus d'une minute.
+  sleep $(( ${CI_RETRY_DELAY:-30} * (attempt - 1) * (attempt - 1) ))
   echo "ci-retry : tentative $attempt/$max." >&2
 done

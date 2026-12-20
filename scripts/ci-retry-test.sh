@@ -40,6 +40,15 @@ code=0; run 9 "relais injoignable" 3 tor-reseau || code=$?
 code=0; run 1 "test result: FAILED. assertion left == right" 3 tor-reseau || code=$?
 [ "$code" = 7 ] && [ "$(cat "$d/count")" = 1 ] || fail "échec de test relancé"
 
+# 4 bis. Test Tor réel arrêté par une erreur de transport au milieu de la conversation : relancé. Une
+#    autre erreur sortie par `unwrap()` (ici une erreur cryptographique) ne l'est pas.
+run 1 'called `Result::unwrap()` on an `Err` value: Network' 3 tor-reseau || fail "erreur de transport non relancée"
+[ "$(cat "$d/count")" = 2 ] || fail "nombre de lancements inattendu (4 bis)"
+code=0; run 1 'called `Result::unwrap()` on an `Err` value: Crypto' 3 tor-reseau || code=$?
+[ "$code" = 7 ] && [ "$(cat "$d/count")" = 1 ] || fail "erreur non réseau relancée"
+code=0; run 1 'called `Result::unwrap()` on an `Err` value: NetworkPolicy(Refused)' 3 tor-reseau || code=$?
+[ "$code" = 7 ] && [ "$(cat "$d/count")" = 1 ] || fail "erreur au nom voisin relancée"
+
 # 5. Arguments refusés : zéro tentative, plus de cinq.
 if scripts/ci-retry.sh 0 x -- true 2>/dev/null; then fail "0 tentative accepté"; fi
 if scripts/ci-retry.sh 6 x -- true 2>/dev/null; then fail "6 tentatives acceptées"; fi

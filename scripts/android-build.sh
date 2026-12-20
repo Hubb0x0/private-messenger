@@ -56,4 +56,13 @@ cd android
 # La vérification des empreintes (verification-metadata.xml) reste appliquée à tout ce qui est téléchargé.
 refresh=()
 [ "${CI_RETRY_ATTEMPT:-1}" -gt 1 ] && refresh=(--refresh-dependencies)
-gradle --no-daemon "${refresh[@]}" "${@:-assembleRelease}" ${ANDROID_CHECKS-testDebugUnitTest lintDebug}
+code=0
+gradle --no-daemon "${refresh[@]}" "${@:-assembleRelease}" ${ANDROID_CHECKS-testDebugUnitTest lintDebug} || code=$?
+if [ "$code" -ne 0 ] && [ -n "${CI:-}" ]; then
+  # Aide au diagnostic des pannes de dépôt en CI : état HTTP du greffon Kotlin dans les trois dépôts.
+  p=org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/maven-metadata.xml
+  for repo in https://dl.google.com/dl/android/maven2 https://repo.maven.apache.org/maven2 https://plugins.gradle.org/m2; do
+    echo "dépôt $repo : HTTP $(curl -s -o /dev/null -m 20 -w '%{http_code}' "$repo/$p" || echo erreur)" >&2
+  done
+fi
+exit "$code"

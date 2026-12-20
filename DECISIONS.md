@@ -1943,3 +1943,14 @@ propriétaire, inscrite ici.
 | Portefeuille, paiements, cryptomonnaies | Hors mission ; ajoute des tiers, des obligations légales, des clés d'une autre nature et une grande surface d'attaque. | Aucune dépendance de ce type (`cargo deny`, audit de l'APK). |
 | Aperçus de liens | L'appareil contacterait le site (fuite d'adresse et d'horaire) et analyserait une page hostile. | Test et règle semgrep `no-link-previews-or-remote-content-android`. |
 | Contenu distant (images, GIF, autocollants, polices chargés depuis Internet) | Même fuite, plus des décodeurs exposés. Tout ce que l'application affiche vient d'un message chiffré ou de l'APK. | Même règle semgrep ; le processus principal n'a aucun accès réseau (test). |
+
+**CI fiable, suite (après deux nouvelles pannes).** (1) Le greffon Kotlin est resté « introuvable » dans
+les trois dépôts pendant trois tentatives espacées de 30 s : l'attente devient croissante (30 s, 2 min,
+4 min 30) et, en cas d'échec en CI, `scripts/android-build.sh` affiche l'état HTTP du greffon dans chaque
+dépôt, pour savoir la prochaine fois lequel répond mal. (2) Le test « Tor réel » s'est arrêté au milieu
+d'une conversation sur une erreur de transport (`Err(Network)` sortie par `unwrap()`), que le motif
+« relais injoignable » ne reconnaissait pas : ce cas précis est maintenant relancé (trois tentatives au
+plus). Limite assumée : un défaut de notre code qui se manifesterait par une erreur de transport
+*intermittente* pourrait passer à la deuxième tentative ; chaque relance est écrite dans le journal du
+job (« panne de réseau reconnue »), et un défaut systématique échoue toujours aux trois. Toute autre
+erreur (cryptographique, affirmation fausse) échoue à la première tentative (testé).
