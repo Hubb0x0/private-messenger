@@ -234,6 +234,37 @@ type 16 renouvellement: (vide)
 5. Alice reçoit **prêt** : `ContactConnected`. Les messages applicatifs ne sont acceptés et envoyés qu'à
    partir de cet état (`NotReady` sinon).
 
+**Reprise après coupure** (plan de travail, partie 4). Une étape de la poignée de main comporte des
+commandes vers un ou deux relais ; le réseau peut tomber entre deux d'entre elles, ou après qu'un relais a
+appliqué une commande mais avant que sa réponse n'arrive. Pour qu'aucune coupure ne laisse la mise en
+relation sans issue, chaque étape est **décidée une fois, gardée dans l'état, puis rejouée** :
+
+- À la réception de la demande (resp. de l'acceptation), le client déchiffre, chiffre **une seule fois**
+  sa réponse (acceptation, resp. « prêt ») et garde dans son état : la clé publique d'expéditeur du
+  contact à enregistrer (`KEY`) et ce chiffré. L'état est enregistré dans le coffre **avant** que le
+  message reçu soit acquitté auprès du relais. États : `Accepting` (invitant), `Finishing` (invité).
+- Côté invité, si le dépôt de la demande n'est pas confirmé (erreur réseau), le chiffré de la demande est
+  gardé de la même façon (`Requesting`) au lieu d'abandonner l'acceptation.
+- À chaque relève, avant de lire la file du contact, le client rejoue l'étape en attente : `KEY` sur sa
+  propre file (sans effet s'il est déjà passé), puis dépôt du **même chiffré** dans la file du contact
+  (aucune clé de message n'est consommée par tentative). Relais injoignable : rien ne change, la relève
+  suivante réessaie.
+- Demande et acceptation sont l'unique dépôt non signé de leur file : une nouvelle tentative **refusée**
+  par le relais signifie que la première était arrivée ; l'étape est alors tenue pour confirmée. (Si
+  l'invitation a en réalité servi à quelqu'un d'autre, l'invité attend sans suite : rien d'autre n'est
+  envoyé, aucune clé n'est exposée ; le contact en attente peut être supprimé.) « Prêt » est un dépôt
+  signé ordinaire : un doublon éventuel est rejeté par libsignal chez le destinataire.
+- Recevoir l'acceptation en `Requesting`, ou « prêt » en `Accepting`, prouve que le dépôt non confirmé
+  était arrivé : l'étape suivante s'enchaîne.
+- La reprise n'émet que les commandes déjà prévues par la poignée de main, vers la file annoncée par la
+  session authentifiée ; aucun message reçu ne déclenche autre chose (règle A4).
+
+Une relève interrompue par le réseau rend les événements déjà produits (messages déchiffrés, étapes de
+mise en relation) au lieu de les perdre ; l'erreur n'est renvoyée que si rien n'a été produit.
+
+Non repris automatiquement : la création de l'invitation ou de la file de réponse (l'utilisateur relance
+l'action ; une file créée mais inconnue du client expire d'elle-même sur le relais).
+
 **File déplacée** (type 15, red team RT-13). Le relais est sans état durable : un redémarrage efface
 toutes ses files. Quand la relève signée de notre file de réception d'un contact **établi** reçoit
 `refusé`, le client crée une nouvelle file sur le même relais, tire une graine d'envoi neuve, en enregistre

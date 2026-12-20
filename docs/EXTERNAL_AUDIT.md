@@ -67,8 +67,12 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
    stabilisation ; faut-il une suite classique de repli ?
 7. **Anti-spam** : preuve de travail fixe ; difficulté adaptative ou jetons anonymes (Privacy Pass)
    nécessaires (PROTOCOL §9, §13 q. 6) ? Déni de service par calcul sur le client.
-8. **Poignée de main interrompue** : pas de reprise ; impact sur la sécurité (états partiels, pré-clés
-   consommées) et sur l'utilisabilité.
+8. **Poignée de main interrompue** : reprise ajoutée (PROTOCOL §4.2, « Reprise après coupure » ;
+   `core/tests/handshake_resume.rs` coupe chaque requête d'une mise en relation, avant et après son
+   application par le relais, avec et sans redémarrage). À revoir : un dépôt non signé refusé à la
+   nouvelle tentative est tenu pour « déjà arrivé » ; le chiffré de l'étape en attente reste dans le
+   coffre jusqu'à confirmation ; aucun délai propre aux étapes en attente (seule l'expiration des
+   contacts inactifs les supprime).
 9. **Paramètres** : taille des blocs, TTL des relais, délais d'expiration, paramètres Argon2id par défaut
    sur des téléphones d'entrée de gamme (PROTOCOL §13 q. 4).
 10. **Groupes** : pas de mise à jour périodique des feuilles, administrateur unique non transférable,

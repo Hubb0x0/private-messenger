@@ -325,6 +325,65 @@ enum Stage {
     AwaitingReady,
     /// Conversation établie.
     Ready,
+    /// Demande chiffrée, dépôt non confirmé par le relais (côté invité) : redéposée à chaque relève.
+    Requesting,
+    /// Demande reçue, acceptation pas encore confirmée par les relais (côté invitant).
+    Accepting,
+    /// Acceptation reçue, message « prêt » pas encore confirmé par les relais (côté invité).
+    Finishing,
+}
+
+/// Demande chiffrée dont le dépôt n'a pas été confirmé par le relais (`None` : confirmé).
+type Unconfirmed = Option<Zeroizing<Vec<u8>>>;
+
+/// Étape de poignée de main décidée mais pas encore confirmée par les relais (reprise après coupure).
+/// Elle est gardée dans l'état, donc dans le coffre, et rejouée telle quelle : le même chiffré est
+/// redéposé, aucune clé de message n'est consommée par tentative.
+struct Step {
+    /// Clé publique d'expéditeur du contact à enregistrer sur notre file (`KEY`) ; `None` une fois
+    /// confirmée (ou sans objet : demande).
+    register: Option<[u8; pm_proto::PUB_LEN]>,
+    /// Message de poignée de main déjà chiffré par la session, à déposer dans la file du contact.
+    wire: Zeroizing<Vec<u8>>,
+}
+
+impl Step {
+    fn write_opt(step: Option<&Self>, w: &mut Writer) -> Result<()> {
+        let Some(step) = step else {
+            w.u8(0);
+            return Ok(());
+        };
+        w.u8(1);
+        match &step.register {
+            None => w.u8(0),
+            Some(key) => {
+                w.u8(1);
+                w.raw(key);
+            }
+        }
+        w.bytes(&step.wire)
+    }
+
+    fn read_opt(r: &mut Reader<'_>) -> Result<Option<Self>> {
+        match r.u8()? {
+            0 => return Ok(None),
+            1 => {}
+            _ => return Err(Error::Corrupted),
+        }
+        let register = match r.u8()? {
+            0 => None,
+            1 => Some(r.array()?),
+            _ => return Err(Error::Corrupted),
+        };
+        let wire = r.bytes()?;
+        if wire.is_empty() || wire.len() > crate::queue::MAX_BLOB_PAYLOAD {
+            return Err(Error::Corrupted);
+        }
+        Ok(Some(Self {
+            register,
+            wire: Zeroizing::new(wire.to_vec()),
+        }))
+    }
 }
 
 /// Entretien des files d'une conversation (facteur) : signe de vie, rotation, ancienne file.
@@ -488,6 +547,8 @@ struct Contact {
     wake_told: Option<WakeId>,
     /// Entretien des files (facteur).
     upkeep: Upkeep,
+    /// Étape de poignée de main en attente de confirmation par les relais.
+    step: Option<Step>,
 }
 
 impl Stage {
@@ -500,6 +561,9 @@ impl Stage {
             Self::AwaitingAccept => w.u8(1),
             Self::AwaitingReady => w.u8(2),
             Self::Ready => w.u8(3),
+            Self::Requesting => w.u8(4),
+            Self::Accepting => w.u8(5),
+            Self::Finishing => w.u8(6),
         }
     }
 
@@ -511,6 +575,9 @@ impl Stage {
             1 => Self::AwaitingAccept,
             2 => Self::AwaitingReady,
             3 => Self::Ready,
+            4 => Self::Requesting,
+            5 => Self::Accepting,
+            6 => Self::Finishing,
             _ => return Err(Error::Corrupted),
         })
     }
@@ -580,7 +647,8 @@ impl Contact {
                 w.raw(id.as_bytes());
             }
         }
-        self.upkeep.write(w)
+        self.upkeep.write(w)?;
+        Step::write_opt(self.step.as_ref(), w)
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
@@ -608,7 +676,7 @@ impl Contact {
         for _ in 0..n {
             incoming.push(Incoming::read(r)?);
         }
-        Ok(Self {
+        let contact = Self {
             name: name.to_owned(),
             bundle,
             stage,
@@ -626,7 +694,17 @@ impl Contact {
                 _ => return Err(Error::Corrupted),
             },
             upkeep: Upkeep::read(r)?,
-        })
+            step: Step::read_opt(r)?,
+        };
+        // Une étape en attente n'existe que dans les états de reprise, et inversement.
+        let resuming = matches!(
+            contact.stage,
+            Stage::Requesting | Stage::Accepting | Stage::Finishing
+        );
+        if resuming != contact.step.is_some() || (resuming && contact.send.is_none()) {
+            return Err(Error::Corrupted);
+        }
+        Ok(contact)
     }
 }
 
@@ -1210,6 +1288,7 @@ impl Messenger {
                 wake: None,
                 wake_told: None,
                 upkeep: Upkeep::new(now),
+                step: None,
             },
         );
         Ok(invitation)
@@ -1253,12 +1332,23 @@ impl Messenger {
                     auth: recv.1,
                     key: invitation.queue_key().clone(),
                 };
+                // Dépôt non confirmé (réseau coupé) : la demande est gardée et redéposée à la relève.
+                let (stage, step) = match recv.2 {
+                    None => (Stage::AwaitingAccept, None),
+                    Some(wire) => (
+                        Stage::Requesting,
+                        Some(Step {
+                            register: None,
+                            wire,
+                        }),
+                    ),
+                };
                 self.contacts.insert(
                     contact.clone(),
                     Contact {
                         name: name.to_owned(),
                         bundle: None,
-                        stage: Stage::AwaitingAccept,
+                        stage,
                         recv: recv.0,
                         send: Some(send),
                         incoming: Vec::new(),
@@ -1269,6 +1359,7 @@ impl Messenger {
                         wake: None,
                         wake_told: None,
                         upkeep: Upkeep::new(now),
+                        step,
                     },
                 );
                 Ok(contact)
@@ -1286,7 +1377,7 @@ impl Messenger {
         contact: &ContactId,
         invitation: &Invitation,
         my_relay: &RelayAddress,
-    ) -> Result<(RecvQueue, AuthSeed)> {
+    ) -> Result<(RecvQueue, AuthSeed, Unconfirmed)> {
         let recv = create_queue(link, my_relay, self.queue_lifetime)?;
         let sender = random_auth()?;
         let request = Handshake::Request {
@@ -1295,7 +1386,7 @@ impl Messenger {
             queue_key: recv.key.clone(),
             sender_pub: sender.key().public(),
         };
-        let wire = self.client.encrypt(contact, &request.encode()?)?;
+        let wire = Zeroizing::new(self.client.encrypt(contact, &request.encode()?)?);
         let blob = seal_blob(invitation.queue_key(), invitation.send_id(), &wire)?;
         let sent = link.request(
             invitation.relay(),
@@ -1306,7 +1397,10 @@ impl Messenger {
             None,
         );
         match sent {
-            Ok(Response::Ok) => Ok((recv, sender)),
+            Ok(Response::Ok) => Ok((recv, sender, None)),
+            // Réseau coupé : on ne sait pas si la demande est arrivée. Elle est gardée pour être
+            // redéposée (le relais n'accepte qu'un dépôt non signé : pas de doublon possible).
+            Err(Error::Network) => Ok((recv, sender, Some(wire))),
             other => {
                 // Invitation déjà utilisée ou file détruite : on détruit la file de réponse.
                 let _ = delete_queue(link, &recv);
@@ -1653,11 +1747,29 @@ impl Messenger {
     /// Relève toutes les files : traite les poignées de main, renvoie les messages reçus, et détruit les
     /// invitations expirées. Les blobs illisibles (altérés, rejoués, inattendus) sont acquittés et
     /// ignorés.
+    ///
+    /// Relais injoignable en cours de relève : les événements déjà produits (messages déchiffrés,
+    /// étapes de mise en relation) sont rendus quand même, la relève suivante reprendra ; l'erreur n'est
+    /// renvoyée que si rien n'a été produit.
     pub fn poll(&mut self, link: &mut dyn RelayLink, now: u64) -> Result<Vec<Event>> {
-        self.expire_invitations(link, now);
         let mut events = Vec::new();
+        match self.poll_into(link, now, &mut events) {
+            Err(e) if events.is_empty() => Err(e),
+            _ => Ok(events),
+        }
+    }
+
+    fn poll_into(
+        &mut self,
+        link: &mut dyn RelayLink,
+        now: u64,
+        events: &mut Vec<Event>,
+    ) -> Result<()> {
+        self.expire_invitations(link, now);
         let ids: Vec<ContactId> = self.contacts.keys().cloned().collect();
         for id in ids {
+            // Étape de poignée de main interrompue (réseau coupé) : reprise avant la relève.
+            events.extend(self.advance(link, &id));
             // Un blob (même factice) dans la nouvelle file prouve que le contact a changé de file : file
             // d'où vient le dernier blob lu.
             let mut read_from: Option<RecvId> = None;
@@ -1715,7 +1827,7 @@ impl Messenger {
             if let (Some(blob_id), Some(c)) = (ack, self.contacts.get(&id)) {
                 acknowledge(link, &c.recv, blob_id)?;
             }
-            let drained = self.poll_retiring(link, &id, now, &mut events)?;
+            let drained = self.poll_retiring(link, &id, now, events)?;
             // Seul un blob lu dans la file **actuelle** compte (pas celui qui annonçait le changement).
             let moved = self.contacts.get(&id).is_some_and(|c| {
                 read_from == Some(c.recv.recv_id)
@@ -1729,12 +1841,12 @@ impl Messenger {
                 self.retire_old(link, &id);
             }
         }
-        self.poll_groups(link, &mut events)?;
+        self.poll_groups(link, events)?;
         self.flush_all_unsent(link);
         // Après la relève : un contact dont un message attendait sur le relais n'est pas détruit.
         events.extend(self.expire_inactive(link, now));
         events.extend(self.maintain_wake(link, now));
-        Ok(events)
+        Ok(())
     }
 
     /// Relève l'ancienne file d'un contact pendant sa période de grâce (messages encore en route).
@@ -2060,14 +2172,21 @@ impl Messenger {
                     sender_pub,
                 },
             ) => self.on_request(link, id, relay, send_id, queue_key, sender_pub),
-            (Stage::AwaitingAccept, Handshake::Accept { sender_pub }) => {
-                self.register_sender(link, id, sender_pub)?;
-                self.set_stage(id, Stage::Ready);
-                self.send_plain(link, id, &Handshake::Ready.encode()?)?;
-                self.open_timer(link, id);
-                Ok(Some(Event::ContactConnected {
-                    contact: id.clone(),
-                }))
+            // L'acceptation prouve que notre demande est arrivée, même si son dépôt n'avait pas été
+            // confirmé (`Requesting`).
+            (Stage::AwaitingAccept | Stage::Requesting, Handshake::Accept { sender_pub }) => {
+                let wire = Zeroizing::new(self.client.encrypt(id, &Handshake::Ready.encode()?)?);
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.stage = Stage::Finishing;
+                    c.step = Some(Step {
+                        register: Some(sender_pub),
+                        wire,
+                    });
+                }
+                // L'étape est enregistrée avant que le message reçu soit acquitté : une coupure ou un
+                // arrêt brutal ne la perd pas.
+                link.checkpoint(self)?;
+                Ok(self.advance(link, id))
             }
             // Le contact a remplacé sa file de réception disparue (RT-13) : nos envois y vont
             // désormais. Seulement une conversation établie, et par la session authentifiée.
@@ -2112,7 +2231,12 @@ impl Messenger {
                 }
                 Ok(None)
             }
-            (Stage::AwaitingReady, Handshake::Ready) => {
+            // « Prêt » prouve que notre acceptation est arrivée, même non confirmée (`Accepting`) ; il
+            // est signé par la clé d'expéditeur du contact, donc notre `KEY` est passé lui aussi.
+            (Stage::AwaitingReady | Stage::Accepting, Handshake::Ready) => {
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.step = None;
+                }
                 self.set_stage(id, Stage::Ready);
                 self.open_timer(link, id);
                 Ok(Some(Event::ContactConnected {
@@ -2415,15 +2539,11 @@ impl Messenger {
         queue_key: QueueKey,
         sender_pub: [u8; pm_proto::PUB_LEN],
     ) -> Result<Option<Event>> {
-        self.register_sender(link, id, sender_pub)?;
         let sender = random_auth()?;
         let accept = Handshake::Accept {
             sender_pub: sender.key().public(),
         };
-        let wire = self.client.encrypt(id, &accept.encode()?)?;
-        let blob = seal_blob(&queue_key, &send_id, &wire)?;
-        // Premier dépôt dans la file de réponse : non signé (la clé n'y est pas encore enregistrée).
-        expect_ok(link.request(&relay, Command::Send { send_id, blob }, None))?;
+        let wire = Zeroizing::new(self.client.encrypt(id, &accept.encode()?)?);
         if let Some(c) = self.contacts.get_mut(id) {
             c.send = Some(SendQueue {
                 relay,
@@ -2431,13 +2551,74 @@ impl Messenger {
                 auth: sender,
                 key: queue_key,
             });
-            c.stage = Stage::AwaitingReady;
+            c.stage = Stage::Accepting;
             // Pré-clés consommées et effacées par le client lors du déchiffrement de la demande.
             c.bundle = None;
+            c.step = Some(Step {
+                register: Some(sender_pub),
+                wire,
+            });
         }
-        Ok(Some(Event::ContactRequested {
-            contact: id.clone(),
-        }))
+        // L'étape est enregistrée avant que la demande soit acquittée (voir `advance`).
+        link.checkpoint(self)?;
+        Ok(self.advance(link, id))
+    }
+
+    /// Poursuit l'étape de poignée de main en attente de ce contact, s'il y en a une : enregistre la clé
+    /// d'expéditeur du contact sur notre file (`KEY`, sans effet si elle l'est déjà), puis dépose le
+    /// message déjà chiffré dans sa file. Relais injoignable : rien ne change, la relève suivante
+    /// réessaiera. Rien d'autre que ces deux commandes prévues n'est émis.
+    fn advance(&mut self, link: &mut dyn RelayLink, id: &ContactId) -> Option<Event> {
+        let c = self.contacts.get(id)?;
+        let stage = c.stage;
+        let register = c.step.as_ref()?.register;
+        if let Some(sender_pub) = register {
+            self.register_sender(link, id, sender_pub).ok()?;
+            self.contacts.get_mut(id)?.step.as_mut()?.register = None;
+        }
+        let c = self.contacts.get(id)?;
+        let (send, step) = (c.send.as_ref()?, c.step.as_ref()?);
+        let blob = seal_blob(&send.key, &send.send_id, &step.wire).ok()?;
+        // Demande et acceptation : unique dépôt non signé de la file. « Prêt » : dépôt signé ordinaire.
+        let signed = stage == Stage::Finishing;
+        let command = Command::Send {
+            send_id: send.send_id,
+            blob,
+        };
+        let response = link.request(&send.relay, command, signed.then(|| send.auth.key()));
+        let confirmed = match response {
+            Ok(Response::Ok) => true,
+            // Dépôt non signé refusé : la file a déjà reçu son unique dépôt non signé. C'est le nôtre,
+            // dont la réponse s'était perdue ; ou bien l'invitation a servi à quelqu'un d'autre, et
+            // l'attente restera sans suite (aucune clé n'est exposée, rien d'autre n'est envoyé).
+            Ok(Response::Err(pm_proto::ErrorCode::Refused)) => !signed,
+            _ => false,
+        };
+        if !confirmed {
+            return None;
+        }
+        let c = self.contacts.get_mut(id)?;
+        c.step = None;
+        match stage {
+            Stage::Requesting => {
+                c.stage = Stage::AwaitingAccept;
+                None
+            }
+            Stage::Accepting => {
+                c.stage = Stage::AwaitingReady;
+                Some(Event::ContactRequested {
+                    contact: id.clone(),
+                })
+            }
+            Stage::Finishing => {
+                c.stage = Stage::Ready;
+                self.open_timer(link, id);
+                Some(Event::ContactConnected {
+                    contact: id.clone(),
+                })
+            }
+            _ => None,
+        }
     }
 
     fn register_sender(
@@ -2652,6 +2833,7 @@ mod tests {
                 wake: None,
                 wake_told: None,
                 upkeep: Upkeep::new(0),
+                step: None,
             },
         );
         (alice, b, bob, a)

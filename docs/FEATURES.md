@@ -181,7 +181,9 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   expirée (`Expired`), déjà utilisée, ou dont l'identité ne correspond pas à l'empreinte
   (`IdentityMismatch`) ; crée la file de réponse et envoie la demande.
 - `Messenger::poll(lien, maintenant)` : relève toutes les files, mène la poignée de main à trois messages
-  (événements `ContactRequested`, `ContactConnected`), renvoie les messages reçus (`Message`), signale un
+  (événements `ContactRequested`, `ContactConnected`) et **reprend une étape interrompue** par une coupure
+  réseau (étape gardée dans le coffre, rejouée à chaque relève : PROTOCOL §4.2 ; une invitation acceptée
+  dont la demande n'a pas pu être déposée reste un contact en attente au lieu d'échouer), renvoie les messages reçus (`Message`), signale un
   changement de clé d'un contact (`IdentityChanged` : alerte, envoi bloqué jusqu'à validation), ignore les
   messages factices et tout blob illisible ou inattendu (type inconnu, mauvaise version, champ en trop),
   détruit les invitations expirées et efface leurs pré-clés. Un message reçu ne déclenche jamais d'autre

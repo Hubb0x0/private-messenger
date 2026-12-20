@@ -1720,3 +1720,25 @@ Le test de migration construit un coffre « ancien » en supprimant les tables r
 Avec le schéma v5, il doit aussi supprimer `group_messages`, sinon le coffre de départ n'est pas un vrai
 coffre v2. Le test vérifie toujours la même chose (un coffre v2 est migré et garde ses données) ; un test
 de migration v4 → v5 a été ajouté.
+
+## Partie 4 — reprise d'une poignée de main interrompue (plan de travail, point 2)
+
+- **Problème** : chaque étape déchiffrait le message reçu (ce qui consomme les pré-clés et fait avancer la
+  session), puis parlait aux relais. Une coupure entre les deux laissait l'étape à moitié faite ; le
+  message, relu plus tard, était rejeté comme doublon : mise en relation bloquée pour toujours, et parfois
+  un côté « connecté » sans que l'autre le sache.
+- **Choix** : l'étape est décidée une fois, gardée dans l'état (clé à enregistrer + chiffré à déposer),
+  enregistrée dans le coffre avant l'acquittement, et rejouée à chaque relève jusqu'à confirmation
+  (PROTOCOL §4.2). Le même chiffré est redéposé : pas de nouvelle clé de message par tentative.
+- **Alternatives écartées** : (1) rechiffrer à chaque tentative (consomme une clé de message par essai ;
+  des milliers d'essais hors ligne dépasseraient la tolérance de libsignal aux messages sautés) ;
+  (2) ne pas acquitter le message tant que l'étape n'a pas abouti (le message relu est rejeté comme
+  doublon par libsignal : c'était la cause du blocage) ; (3) un nouveau message « recommençons » (nouveau
+  type sur le réseau, surface d'attaque en plus, inutile).
+- **Aucun message nouveau sur le réseau** ; le format du relais ne change pas. Instantané de l'état en
+  version 8 (les versions précédentes sont refusées : aucune version publiée).
+- **Relève interrompue** : `Messenger::poll` rend désormais les événements déjà produits quand le réseau
+  tombe en cours de relève. Avant, un message déjà déchiffré (donc impossible à relire) pouvait être
+  perdu pour l'historique. Trouvé par le test de coupure exhaustif.
+- **Limite acceptée** : pas de délai propre aux étapes en attente ; un contact resté en attente se
+  supprime à la main ou par l'expiration des contacts inactifs.

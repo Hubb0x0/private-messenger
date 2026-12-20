@@ -1343,3 +1343,33 @@ l'application : un défaut trouvé par un test, les messages d'un groupe quitté
 jusqu'au changement d'écran, corrigé) ; consentement explicite avant tout ajout ; rien dans les journaux.
 Notes : non vérifiable ici, à faire sur appareils : docs/DEVICE_TESTING.md §6 (trois téléphones).
 Dans les groupes : texte seulement. Les groupes envoient toujours immédiatement (avertissement affiché).
+
+### 4.2 Reprise d'une poignée de main interrompue
+Statut : terminée
+Plan :
+- [x] Tests d'abord (`core/tests/handshake_resume.rs`) : coupure à chacune des requêtes d'une mise en
+      relation, requête perdue ou réponse perdue ; les deux côtés finissent connectés, chaque événement
+      une seule fois, puis la conversation fonctionne ; même chose avec un redémarrage des deux appareils
+      après chaque relève ; demande non confirmée gardée et redéposée ; invitation prise par un autre.
+- [x] Cœur : l'étape décidée (clé d'expéditeur à enregistrer, message de poignée de main déjà chiffré)
+      est gardée dans l'état (étapes `Requesting`, `Accepting`, `Finishing`), enregistrée avant
+      l'acquittement du message reçu, et rejouée à chaque relève jusqu'à confirmation par le relais.
+- [x] Instantané version 8 ; cible de fuzzing `snapshot` relancée ≥ 5 min.
+Fichiers : `core/src/messenger.rs`, `core/src/snapshot.rs`, tests, docs (PROTOCOL §4.2, AUDIT,
+EXTERNAL_AUDIT, FEATURES).
+Risques sécurité : aucun message nouveau sur le réseau ; la reprise ne rejoue que les commandes déjà
+prévues (`KEY` sur notre file, dépôt dans la file annoncée par la session authentifiée) ; le même
+chiffré est redéposé (pas de nouvelle clé de message par tentative) ; un message reçu ne déclenche rien
+de plus qu'avant (A4) ; chiffré en attente gardé dans le coffre et effacé de la mémoire (`Zeroizing`).
+Résultat boucle : build ✅ (0 avertissement) tests ✅ (`cargo test --all` : 82 lignes « ok », 0 échec ;
+liaison avec relais en processus ✅) clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (`snapshot` :
+22 444 642 exécutions en 332 s, aucun défaut) revue ✅ démo ✅ (`handshake_resume` : chaque requête d'une
+mise en relation coupée, avant et après application par le relais, avec et sans redémarrage).
+Deux passages de boucle ont échoué à l'étape qualité avant le passage vert (un type trop complexe dans
+le cœur, puis un `expect()` dans le fichier de test) : corrigés, boucle reprise à l'étape 4 chaque fois.
+Revue §7 : aucun message nouveau ; la reprise n'émet que `KEY` sur notre file et le dépôt du chiffré
+déjà calculé dans la file annoncée par la session ; chiffré en attente en `Zeroizing`, dans le coffre ;
+lecture de l'instantané stricte (étape présente si et seulement si l'état est un état de reprise).
+Notes : défaut voisin trouvé et corrigé : une relève coupée par le réseau perdait les événements déjà
+produits (message déchiffré mais jamais rendu). Android non reconstruit pour ce point (aucun fichier
+Kotlin touché) : fait en fin de partie et par la CI.
