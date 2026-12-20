@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use libsignal_protocol::IdentityKeyPair;
 use pm_core::Error;
@@ -58,7 +58,6 @@ struct Hostile {
     /// Blobs forgés ou rejoués à livrer en priorité, par file de réception.
     inject: HashMap<RecvId, VecDeque<Blob>>,
     /// Identifiants de blobs inventés par le relais (leur acquittement est absorbé).
-    fake_ids: HashSet<BlobId>,
     next_fake: u8,
     bogus: Option<Bogus>,
 }
@@ -80,7 +79,6 @@ impl Hostile {
             recorded: Vec::new(),
             queues: HashMap::new(),
             inject: HashMap::new(),
-            fake_ids: HashSet::new(),
             next_fake: 0,
             bogus: None,
         }
@@ -128,7 +126,7 @@ impl RelayLink for Hostile {
 
         match &command {
             Command::Send { send_id, blob } => self.recorded.push((*send_id, blob.clone())),
-            Command::Recv { recv_id } => {
+            Command::Recv { recv_id, .. } => {
                 if let Some(bogus) = self.bogus.take() {
                     return Ok(match bogus {
                         Bogus::Hello => Response::Hello { nonce, pow_bits: 0 },
@@ -142,12 +140,8 @@ impl RelayLink for Hostile {
                 if let Some(blob) = self.inject.get_mut(recv_id).and_then(VecDeque::pop_front) {
                     self.next_fake = self.next_fake.wrapping_add(1);
                     let blob_id = BlobId::from_bytes([self.next_fake; 16]);
-                    self.fake_ids.insert(blob_id);
                     return Ok(Response::Msg { blob_id, blob });
                 }
-            }
-            Command::Ack { blob_id, .. } if self.fake_ids.remove(blob_id) => {
-                return Ok(Response::Ok);
             }
             _ => {}
         }
@@ -263,7 +257,10 @@ fn no_secret_ever_reaches_the_relay() {
 
     assert!(s.net.wire.len() > 40);
     for block in &s.net.wire {
-        assert_eq!(block.len(), pm_proto::BLOCK_LEN);
+        assert!(matches!(
+            block.len(),
+            pm_proto::BLOCK_LEN | pm_proto::SMALL_BLOCK_LEN
+        ));
         for (what, secret) in &secrets {
             assert!(!contains(block, secret), "fuite vers le relais : {what}");
         }
@@ -305,7 +302,7 @@ fn forged_and_replayed_traffic_triggers_nothing() {
     assert!(events.is_empty(), "événement déclenché : {events:?}");
     for cmd in &s.net.log {
         assert!(
-            matches!(cmd, Command::Recv { .. } | Command::Ack { .. }),
+            matches!(cmd, Command::Recv { .. }),
             "action déclenchée : {cmd:?}"
         );
     }
@@ -315,12 +312,7 @@ fn forged_and_replayed_traffic_triggers_nothing() {
         s.net.bogus = Some(bogus);
         s.net.log.clear();
         let _ = s.alice.poll(&mut s.net, NOW);
-        assert!(
-            s.net
-                .log
-                .iter()
-                .all(|c| matches!(c, Command::Recv { .. } | Command::Ack { .. }))
-        );
+        assert!(s.net.log.iter().all(|c| matches!(c, Command::Recv { .. })));
     }
     // « Refusé » à la relève : le relais prétend que la file d'Alice a disparu. Seule action prévue
     // (RT-13, PROTOCOL §4.2) : un rétablissement, et un seul par lancement — nouvelle file sur le même
@@ -338,7 +330,7 @@ fn forged_and_replayed_traffic_triggers_nothing() {
         .net
         .log
         .iter()
-        .filter(|c| !matches!(c, Command::Recv { .. } | Command::Ack { .. }))
+        .filter(|c| !matches!(c, Command::Recv { .. }))
         .collect();
     assert!(
         matches!(
@@ -364,12 +356,7 @@ fn forged_and_replayed_traffic_triggers_nothing() {
             expected,
             "une seule fois"
         );
-        assert!(
-            s.net
-                .log
-                .iter()
-                .all(|c| matches!(c, Command::Recv { .. } | Command::Ack { .. }))
-        );
+        assert!(s.net.log.iter().all(|c| matches!(c, Command::Recv { .. })));
     }
     s.net.bogus = None;
 

@@ -8,7 +8,7 @@
 //! - **Une connexion par file** : la clé d'isolation est dérivée localement de l'identifiant de file de la
 //!   commande ; deux files ne partagent jamais une connexion (ni, avec Tor, un circuit). La création de file
 //!   (`NEW`) utilise une connexion jetable.
-//! - Blocs de taille fixe ([`pm_proto::BLOCK_LEN`]) dans les deux sens ; preuve de travail calculée à la
+//! - Blocs de taille fixe (petits ou grands selon la commande seule, voir `pm_proto`) dans les deux sens ; preuve de travail calculée à la
 //!   demande du relais.
 //! - Deux usages : [`Link::request`] signe lui-même (clé fournie par le facteur) ; [`Link::prepare`] puis
 //!   [`Link::submit`] transportent une commande signée ailleurs (processus principal) sur la session
@@ -97,8 +97,7 @@ impl IsolationKey {
             }
             Command::Send { send_id, .. } => *send_id.as_bytes(),
             Command::Key { recv_id, .. }
-            | Command::Recv { recv_id }
-            | Command::Ack { recv_id, .. }
+            | Command::Recv { recv_id, .. }
             | Command::Del { recv_id } => *recv_id.as_bytes(),
             Command::Wake { wake_id }
             | Command::WakeTouch { wake_id }

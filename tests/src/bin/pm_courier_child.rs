@@ -122,6 +122,9 @@ fn serve() -> io::Result<()> {
                     };
                     clock = clock.saturating_add(wait);
                     courier.tick(&mut net, clock);
+                    // Comme le service : l'état est rendu pour enregistrement après chaque échange (un
+                    // blob n'est acquitté auprès du relais qu'ensuite) ; ici la copie est aussitôt effacée.
+                    drop(courier.save());
                 }
                 counts(&courier)
             }

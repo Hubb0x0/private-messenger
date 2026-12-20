@@ -1411,3 +1411,66 @@ défaut. Choix de conception faits pour l'appliquer :
   données, voir l'application). (2) Une réserve créée puis abandonnée (rotation désactivée) expire d'elle-même
   au relais. (3) Les boîtes de groupe ne sont pas renouvelées (partie 4). (4) Le regroupement par appareil
   reste partiel sans les leurres (tableau de docs/REDTEAM.md, RT-17).
+
+## A2 — protocole relais v2 : accusé fusionné, petits blocs, deux échanges par relève (décision du propriétaire)
+
+Décisions du propriétaire (plan de travail, partie 1) : accusé de réception fusionné dans la relève
+suivante ; commandes de contrôle dans une cellule Tor ; **toujours deux échanges par relève**, vide ou
+non (RT-18 fermé, latence inchangée) ; mode Rapide en version légère avec avertissement étendu ; chiffres
+mesurés dans l'application et les docs. Étude : `docs/studies/A2_COUT_DONNEES.md`.
+
+Choix de mise en œuvre (les miens, dans le cadre de ces décisions) :
+- **Deux tailles de bloc, fixées par la commande seule** : 498 octets (charge utile d'une cellule Tor
+  `RELAY_DATA`) et 16 Kio. Grand : `SEND`, inscription de réveil (adresse jusqu'à 1 000 octets), toute
+  réponse à `RECV` — `ERR` compris, pour qu'une relève refusée ne se distingue pas. L'en-tête garde le
+  champ de longueur du corps (décodage strict inchangé) : l'étude disait « sans champ de longueur » au sens
+  où aucune longueur ne choisit la taille du bloc, ce qui reste vrai.
+- **Version 2 incompatible** (`VERSION = 2`, contexte de signature `pm-relay-v2`) : aucun utilisateur
+  déployé ; relais, relais de réveil et clients changent ensemble. IPC du facteur en version 3, état du
+  facteur en version 3 (acquittements dus).
+- **Identifiant de blob nul réservé** (« aucun acquittement ») : le relais ne l'attribue jamais, le client
+  refuse un `MSG` qui le porte. Un acquittement d'identifiant inconnu est **ignoré** (pas d'erreur) : un
+  acquittement répété après une coupure ne casse rien et ne change pas la forme de la relève.
+- **Acquittement seulement après enregistrement** : `Courier::tick` exécute un échange par appel et
+  `Courier::save` marque les blobs reçus comme enregistrés ; l'acquittement ne part qu'ensuite. Sans
+  enregistrement entre deux échanges, le relais rend le même blob (non rangé deux fois) : la forme du
+  créneau est conservée et rien ne peut être perdu. Sur Android, l'échange et l'écriture de l'état sont
+  sous le même verrou. Corrige le défaut secondaire relevé par l'étude (accusé envoyé avant
+  l'enregistrement).
+- **Rattrapage de taille fixe** : 8 échanges au premier créneau de chaque file après un redémarrage du
+  facteur ou un créneau en retard de plus d'une heure. J'ai écarté le bit « encore » de l'étude : le nombre
+  d'échanges aurait dépendu de l'arriéré, donc du contenu.
+- **Entrée pleine (plafond B)** : avant, la file n'était plus relevée du tout ; maintenant les deux
+  échanges ont lieu, le blob rendu est écarté sans être acquitté. Rien n'est pris, rien n'est effacé, rien
+  n'est perdu (propriété du plafond B conservée), et la forme du créneau ne trahit pas une entrée pleine.
+- **Retrait d'une ancienne file** : un échange par appel (64 au plus par essai), puis `DEL` une fois la
+  file vide. Sa longueur dépend de ce qui restait : limite documentée (REDTEAM, RT-18).
+- **Processus principal en direct** (invitations, boîtes de groupe, liens sans facteur) : l'acquittement
+  est chaîné dans la relève suivante ; une relève d'acquittement seule clôt la série quand elle est
+  interrompue par la borne.
+- **Rapide** : mêmes petites commandes de relève que les autres rythmes ; un vrai dépôt est donc visible
+  individuellement pour un observateur du réseau. Avertissement étendu dans l'application (testé).
+
+Chiffres mesurés (`courier/tests/cost.rs`, facteur réel, hors surcoût de Tor), par conversation et par
+jour : Discret 23,4 Mio (53 avant), Équilibré 116,7 Mio (230 avant), Rapide 93,9 Mio (97 avant) ; latence
+moyenne 472 s en Discret (rythme seul : 450 s), 92 s en Équilibré (90 s). À signaler au propriétaire :
+avec deux échanges par relève, Rapide ne baisse presque pas (un seul échange donnerait ≈ 47 Mio).
+
+Tests modifiés (règle 6 : ils décrivaient l'ancien protocole, pas une propriété abandonnée) :
+- tests de format, du relais, du transport, du cœur, du facteur et de bout en bout : `ACK` remplacé par
+  l'acquittement porté par `RECV` ; tailles de bloc vérifiées pour les deux tailles ; l'acquittement d'un
+  blob inexistant était « refusé », il est maintenant ignoré (raison ci-dessus), et le test vérifie en plus
+  qu'un acquittement signé par une autre clé est refusé sans rien supprimer.
+- `at_most_a_few_blobs_are_collected_per_slot` (4 blobs au plus par créneau) est remplacé par le test
+  d'attaque RT-18 (exactement deux échanges, quel que soit le contenu).
+- `a_full_inbox_stops_polling_that_queue_without_deleting_anything` devient
+  `a_full_inbox_takes_nothing_more_from_that_queue_and_deletes_nothing` (voir « Entrée pleine »).
+- `every_request_and_response_is_exactly_whole_blocks` et `only_fixed_size_blocks_cross_the_network` :
+  suites de blocs des deux tailles, une réponse par requête.
+- `proto/tests/pow.rs` : les deux preuves de travail précalculées dépendaient du corps de `RECV`
+  (16 octets de plus) ; recalculées hors ligne (solution à 30 bits, et identifiant dont la première
+  solution à 28 bits est petite).
+- Bancs de test qui pilotent le facteur : ils enregistrent l'état après chaque échange, comme le service.
+- Test Android du texte des rythmes : nouveau chiffre et nouvelle phrase d'avertissement du mode Rapide.
+
+Aucune dépendance ajoutée.

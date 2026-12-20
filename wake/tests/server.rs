@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use pm_proto::{
-    AuthKey, BLOCK_LEN, Command, CoverRate, PushTarget, Response, SessionNonce, SignedCommand,
-    WakeId,
+    AuthKey, Command, CoverRate, PushTarget, Response, SMALL_BLOCK_LEN, SessionNonce,
+    SignedCommand, WakeId,
 };
 use pm_wake::config::Config;
 use pm_wake::push::PushOutcome;
@@ -34,7 +34,7 @@ impl PushSink for Sink {
 
 async fn request(addr: &str, cmd: Command, key: Option<&AuthKey>) -> Response {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    let mut buf = vec![0u8; BLOCK_LEN];
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     s.read_exact(&mut buf).await.unwrap();
     let Response::Hello { nonce, pow_bits } = Response::decode(&buf).unwrap() else {
         panic!()
@@ -44,7 +44,7 @@ async fn request(addr: &str, cmd: Command, key: Option<&AuthKey>) -> Response {
         None => SignedCommand::unsigned(cmd),
     };
     let signed = signed.solve_pow(&nonce, pow_bits).unwrap();
-    s.write_all(&signed.encode()[..]).await.unwrap();
+    s.write_all(&signed.encode()).await.unwrap();
     s.read_exact(&mut buf).await.unwrap();
     let _: SessionNonce = nonce;
     Response::decode(&buf).unwrap()

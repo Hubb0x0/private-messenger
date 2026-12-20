@@ -303,6 +303,8 @@ mod courier_sim {
                         net.now = now;
                         let before = couriers[side].pending_len();
                         couriers[side].tick(&mut net, now);
+                        // Comme le service : état enregistré après chaque échange.
+                        couriers[side].save().unwrap();
                         if couriers[side].pending_len() < before {
                             let (burst, written) = queued[side].pop_front().unwrap();
                             latencies.push(secs(now - written));

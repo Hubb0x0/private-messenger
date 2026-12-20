@@ -1160,3 +1160,33 @@ avertissement, fmt, clippy `-D warnings`, `cargo test --all`, audit, deny, semgr
 fuzz 332 s sans plantage sur `courier_ipc` (4,1 M), `courier_state` (2,8 M) et `snapshot`.
 Reste ouvert : regroupement par appareil ≈ 0,5 sans leurres ; utilisateur à un seul relais (averti) ;
 boîtes de groupe non renouvelées (partie 4) ; essai sur téléphone de la relance au démarrage (propriétaire).
+
+## Plan de travail complet — Partie 1 : A2 (protocole relais v2)
+
+Plan :
+- [x] `pm-proto` v2 : `RECV` porte `ack_blob_id`, plus de commande `ACK` ; petits blocs de 498 octets
+      (contrôle) et grands blocs de 16 Kio (dépôt, inscription de réveil, toute réponse à une relève) ;
+      taille fixée par la commande seule ; tests de format ; graines et cible de fuzz `blocks`.
+- [x] Relais et relais de réveil : lecture en deux temps, réponse de la taille imposée par la commande,
+      acquittement dans la relève ; test des octets réellement échangés.
+- [x] Transport : taille de réponse d'après la commande envoyée.
+- [x] Facteur : exactement deux échanges par créneau de relève, un par appel à `tick`, acquittement
+      après enregistrement, rattrapage fixe (8) après un arrêt, entrée pleine sans changement de forme,
+      retrait pas à pas ; IPC 3, état 3.
+- [x] Test d'attaque RT-18 (`rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds`).
+- [x] Cœur : acquittement chaîné (contacts, anciennes files, boîtes de groupe), `ChannelLink`.
+- [x] Mesures : `courier/tests/cost.rs` (coût et latence).
+- [x] Android : enregistrement avant l'échange suivant, textes (chiffres mesurés, avertissement Rapide).
+- [x] Docs : PROTOCOL §3.2, §5, §12 ; REDTEAM (RT-18 corrigé) ; THREAT_MODEL ; FEATURES ; AUDIT ;
+      DECISIONS ; étude A2.
+- [x] Boucle complète, commit.
+
+Résultats : build sans avertissement ; `cargo test --all` vert ; tests FFI verts ; fmt et clippy
+`-D warnings` propres ; `cargo audit` et `cargo deny` propres ; semgrep sans résultat ; fuzz 331 s par cible
+sans défaut (`blocks`, `relay_state`, `relay_sessions`, `courier_ipc`, `courier_state`) ; Android :
+assemblage, 42 tests unitaires, lint, audit de l'APK conforme. Mesures : Discret 23,4 Mio par jour et par
+conversation, Équilibré 116,7, Rapide 93,9 ; latence moyenne 472 s et 92 s (rythme seul : 450 s et 90 s).
+
+Reste ouvert (signalé au propriétaire) : Rapide ne baisse presque pas tant que deux échanges par relève
+sont imposés ; la durée du retrait d'une ancienne file dépend de ce qui y restait ; les relèves directes
+du processus principal (invitations, boîtes de groupe) n'ont pas la forme d'un créneau.

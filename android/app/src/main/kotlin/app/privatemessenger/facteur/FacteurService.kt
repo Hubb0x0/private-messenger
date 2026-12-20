@@ -158,8 +158,11 @@ class FacteurService : Service() {
                 override fun wake(token: String) {
                     val expected = wakeToken ?: return
                     if (!sameToken(token, expected)) return
-                    val received = engine.collectNow()
+                    val received = synchronized(writeLock) { engine.collectNow() }
                     persist()
+                    // La suite de la relève (second échange de chaque file) est exécutée par la boucle,
+                    // après cet enregistrement.
+                    signalLock.withLock { signal.signalAll() }
                     if (shouldNotify(engine.fast(), received, bound > 0)) notifyPossibleMessage()
                 }
 
@@ -240,7 +243,9 @@ class FacteurService : Service() {
                 signalLock.withLock { signal.await(minOf(wait, IDLE_MS), TimeUnit.MILLISECONDS) }
                 continue
             }
-            val t = engine.tick(now())
+            // Un échange par tour, jamais pendant une écriture de l'état : un blob n'est acquitté auprès
+            // du relais (à l'échange suivant) qu'une fois l'état qui le contient écrit sur le stockage.
+            val t = synchronized(writeLock) { engine.tick(now()) }
             if (t.fired) stats.fired(now())
             persist()
             if (shouldNotify(engine.fast(), t.received, bound > 0)) notifyPossibleMessage()

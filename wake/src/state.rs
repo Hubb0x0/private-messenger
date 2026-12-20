@@ -221,7 +221,6 @@ impl WakeState {
             | Command::Key { .. }
             | Command::Send { .. }
             | Command::Recv { .. }
-            | Command::Ack { .. }
             | Command::Del { .. } => REFUSED,
         }
     }

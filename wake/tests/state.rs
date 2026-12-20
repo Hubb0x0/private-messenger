@@ -282,6 +282,7 @@ fn the_wake_relay_handles_no_message_queue() {
         },
         Command::Recv {
             recv_id: RecvId::from_bytes([1; 32]),
+            ack: None,
         },
         Command::Del {
             recv_id: RecvId::from_bytes([1; 32]),

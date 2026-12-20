@@ -17,7 +17,7 @@ use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::{ContactId, Trust};
 use pm_core::store::Store;
 use pm_e2e::TcpLink;
-use pm_proto::BLOCK_LEN;
+use pm_proto::{BLOCK_LEN, SMALL_BLOCK_LEN};
 use pm_relay::config::Config;
 
 /// Difficulté réduite (rapidité en mode debug) ; la valeur par défaut, 20 bits, est testée par la démo.
@@ -210,7 +210,15 @@ fn only_fixed_size_blocks_cross_the_network() {
     alice.poll();
     for c in [&alice, &bob] {
         assert!(!c.link.transfers.is_empty());
-        assert!(c.link.transfers.iter().all(|&n| n == BLOCK_LEN));
+        // Deux tailles seulement, fixées par la commande : petite (contrôle) ou grande (dépôt, relève).
+        assert!(
+            c.link
+                .transfers
+                .iter()
+                .all(|&n| n == BLOCK_LEN || n == SMALL_BLOCK_LEN)
+        );
+        assert!(c.link.transfers.contains(&BLOCK_LEN));
+        assert!(c.link.transfers.contains(&SMALL_BLOCK_LEN));
     }
 }
 

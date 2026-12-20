@@ -88,8 +88,11 @@ fn hello_announces_difficulty() {
         nonce: nonce(9),
         pow_bits: 20,
     };
-    assert_eq!(Response::decode(&h.encode()[..]).unwrap(), h);
-    let mut raw = h.encode().to_vec();
+    assert_eq!(
+        Response::decode(&h.encode(pm_proto::SMALL_BLOCK_LEN)[..]).unwrap(),
+        h
+    );
+    let mut raw = h.encode(pm_proto::SMALL_BLOCK_LEN);
     raw[4 + 32] = MAX_POW_BITS + 1; // difficulté hors bornes
     assert!(Response::decode(&raw).is_err());
 }
@@ -102,20 +105,31 @@ fn only_unauthenticated_commands_need_a_proof() {
     assert!(SignedCommand::unsigned(send_cmd(1)).needs_pow());
     assert!(!SignedCommand::sign(send_cmd(1), &k, &n).needs_pow());
     let r = pm_proto::RecvId::from_bytes([1; 32]);
-    assert!(!SignedCommand::sign(Command::Recv { recv_id: r }, &k, &n).needs_pow());
+    assert!(
+        !SignedCommand::sign(
+            Command::Recv {
+                recv_id: r,
+                ack: None,
+            },
+            &k,
+            &n
+        )
+        .needs_pow()
+    );
     assert!(!SignedCommand::sign(Command::Del { recv_id: r }, &k, &n).needs_pow());
 }
 
 // ---- Campagne red team : tests ajoutés pour les mutations survivantes (cargo-mutants, REDTEAM.md).
 
-/// Commande et solution précalculées : SHA-256(défi ‖ solution) commence par 31 bits nuls (recherche
-/// hors ligne, ~2^31 hachages) ; permet de tester la difficulté maximale sans calcul.
+/// Commande et solution précalculées : SHA-256(défi ‖ solution) commence par 30 bits nuls (recherche
+/// hors ligne, ~2^30 hachages ; recalculée pour le corps de `RECV` du protocole v2) ; permet de tester la difficulté maximale sans calcul.
 fn hard_cmd() -> Command {
     Command::Recv {
         recv_id: pm_proto::RecvId::from_bytes([7; 32]),
+        ack: None,
     }
 }
-const HARD_SOLUTION: u64 = 68_356_176;
+const HARD_SOLUTION: u64 = 1_313_216_837;
 
 #[test]
 fn the_maximum_difficulty_is_usable_and_nothing_above() {
@@ -173,13 +187,14 @@ fn a_session_admits_a_bounded_number_of_proofs() {
 }
 
 /// Le client sait résoudre à la difficulté maximale : identifiant choisi hors ligne pour que la première
-/// solution à 28 bits soit petite (1020), donc trouvée instantanément.
+/// solution à 28 bits soit petite (267), donc trouvée instantanément.
 #[test]
 fn the_client_solves_at_the_maximum_difficulty() {
     let mut id = [7u8; 32];
-    id[..8].copy_from_slice(&72_160u64.to_be_bytes());
+    id[..8].copy_from_slice(&76_903u64.to_be_bytes());
     let cmd = Command::Recv {
         recv_id: pm_proto::RecvId::from_bytes(id),
+        ack: None,
     };
-    assert_eq!(pow::solve(&nonce(9), &cmd, MAX_POW_BITS), Some(1020));
+    assert_eq!(pow::solve(&nonce(9), &cmd, MAX_POW_BITS), Some(267));
 }

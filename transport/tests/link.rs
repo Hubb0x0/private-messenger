@@ -77,7 +77,7 @@ fn reconnects_after_relay_closed_idle_connection() {
     else {
         panic!()
     };
-    let recv = || Command::Recv { recv_id };
+    let recv = || Command::Recv { recv_id, ack: None };
     assert_eq!(
         l.request(&relay, recv(), Some(&key)).unwrap(),
         Response::Empty
@@ -115,7 +115,7 @@ fn prepared_command_signed_elsewhere_is_accepted() {
         panic!()
     };
     // Session reprise ensuite par `request` pour la même file.
-    let recv = Command::Recv { recv_id };
+    let recv = Command::Recv { recv_id, ack: None };
     let p = l.prepare(&relay, &recv).unwrap();
     let signed = SignedCommand::sign(recv, &key, &p.nonce);
     assert_eq!(l.submit(p.ticket, &signed).unwrap(), Response::Empty);
@@ -153,7 +153,7 @@ fn prepared_session_is_reserved_until_submitted() {
     else {
         panic!()
     };
-    let recv = Command::Recv { recv_id };
+    let recv = Command::Recv { recv_id, ack: None };
     let p = l.prepare(&relay, &recv).unwrap();
     assert_eq!(
         l.request(&relay, recv.clone(), Some(&key)).unwrap(),

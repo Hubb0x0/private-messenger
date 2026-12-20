@@ -1,6 +1,9 @@
 //! Lecture et écriture strictes des formats du facteur : tailles bornées, aucun octet en trop toléré.
 
-use pm_proto::{BLOB_ID_LEN, BLOB_LEN, Blob, BlobId, QUEUE_ID_LEN, RecvId, RelayAddress, SendId};
+use pm_proto::{
+    BLOB_ID_LEN, BLOB_LEN, BLOCK_LEN, Blob, BlobId, QUEUE_ID_LEN, RecvId, RelayAddress,
+    SMALL_BLOCK_LEN, SendId,
+};
 
 /// Format invalide (volontairement sans détail).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,17 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
+    /// Bloc du protocole relais (petit ou grand), précédé d'un octet de taille.
+    pub(crate) fn block(&mut self, b: &[u8]) -> Decoded<()> {
+        self.u8(match b.len() {
+            SMALL_BLOCK_LEN => 0,
+            BLOCK_LEN => 1,
+            _ => return Err(Malformed),
+        });
+        self.raw(b);
+        Ok(())
+    }
+
     pub(crate) fn relay(&mut self, r: &RelayAddress) -> Decoded<()> {
         let s = r.as_str().as_bytes();
         self.u8(u8::try_from(s.len()).map_err(|_| Malformed)?);
@@ -67,6 +81,15 @@ impl<'a> Reader<'a> {
         let (head, tail) = self.rest.split_at(n);
         self.rest = tail;
         Ok(head)
+    }
+
+    /// Bloc du protocole relais écrit par [`Writer::block`].
+    pub(crate) fn block(&mut self) -> Decoded<&'a [u8]> {
+        match self.u8()? {
+            0 => self.take(SMALL_BLOCK_LEN),
+            1 => self.take(BLOCK_LEN),
+            _ => Err(Malformed),
+        }
     }
 
     pub(crate) fn array<const N: usize>(&mut self) -> Decoded<[u8; N]> {

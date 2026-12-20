@@ -233,28 +233,26 @@ impl RelayState {
                 None => REFUSED,
             },
             Command::Send { send_id, blob } => self.send(*send_id, blob, cmd, nonce, hour),
-            Command::Recv { recv_id } => match self.recipient_queue(recv_id, cmd, nonce, hour) {
-                Some(q) => match q.blobs.front() {
+            Command::Recv { recv_id, ack } => {
+                let Some(q) = self.recipient_queue(recv_id, cmd, nonce, hour) else {
+                    return REFUSED;
+                };
+                // Acquittement du blob reçu à la relève précédente. Un identifiant inconnu (déjà
+                // acquitté, expiré) est ignoré : la relève garde la même réponse et la même forme.
+                let mut acked = 0usize;
+                if let Some(pos) = ack.and_then(|a| q.blobs.iter().position(|b| b.id == a)) {
+                    q.blobs.remove(pos);
+                    acked = 1;
+                }
+                let response = match q.blobs.front() {
                     Some(b) => Response::Msg {
                         blob_id: b.id,
                         blob: b.blob.clone(),
                     },
                     None => Response::Empty,
-                },
-                None => REFUSED,
-            },
-            Command::Ack { recv_id, blob_id } => {
-                let Some(q) = self.recipient_queue(recv_id, cmd, nonce, hour) else {
-                    return REFUSED;
                 };
-                match q.blobs.iter().position(|b| b.id == *blob_id) {
-                    Some(pos) => {
-                        q.blobs.remove(pos);
-                        self.total_blobs = self.total_blobs.saturating_sub(1);
-                        Response::Ok
-                    }
-                    None => REFUSED,
-                }
+                self.total_blobs = self.total_blobs.saturating_sub(acked);
+                response
             }
             Command::Del { recv_id } => {
                 if self.recipient_queue(recv_id, cmd, nonce, hour).is_none() {
@@ -341,7 +339,13 @@ impl RelayState {
         if q.sender_pub.is_none() {
             q.unsigned_used = true;
         }
-        let id = BlobId::from_bytes(self.rng.random());
+        // L'identifiant nul est réservé (« aucun acquittement ») : jamais attribué.
+        let id = loop {
+            let id = BlobId::from_bytes(self.rng.random());
+            if !id.is_zero() {
+                break id;
+            }
+        };
         q.blobs.push_back(StoredBlob {
             id,
             blob: blob.clone(),

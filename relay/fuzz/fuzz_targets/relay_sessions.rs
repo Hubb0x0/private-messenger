@@ -93,12 +93,12 @@ fuzz_target!(|ops: Vec<Op>| {
             }
             Op::Recv { queue, signer } => {
                 let Some(q) = queues.get(usize::from(queue) % queues.len().max(1)) else { continue };
-                (Command::Recv { recv_id: q.recv }, Some(k(signer)))
+                (Command::Recv { recv_id: q.recv, ack: None }, Some(k(signer)))
             }
             Op::Ack { queue, signer, blob } => {
                 let Some(q) = queues.get(usize::from(queue) % queues.len().max(1)) else { continue };
                 let Some(&b) = blobs.get(usize::from(blob) % blobs.len().max(1)) else { continue };
-                (Command::Ack { recv_id: q.recv, blob_id: b }, Some(k(signer)))
+                (Command::Recv { recv_id: q.recv, ack: Some(b) }, Some(k(signer)))
             }
             Op::Del { queue, signer } => {
                 let Some(q) = queues.get(usize::from(queue) % queues.len().max(1)) else { continue };
@@ -106,7 +106,7 @@ fuzz_target!(|ops: Vec<Op>| {
             }
         };
         let owner_of = |c: &Command| match c {
-            Command::Key { recv_id, .. } | Command::Recv { recv_id } | Command::Ack { recv_id, .. } | Command::Del { recv_id } => {
+            Command::Key { recv_id, .. } | Command::Recv { recv_id, .. } | Command::Del { recv_id } => {
                 queues.iter().find(|q| q.recv == *recv_id).map(|q| q.owner)
             }
             _ => None,

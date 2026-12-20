@@ -144,22 +144,23 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
         key: Option<&AuthKey>,
     ) -> Result<Response> {
         match &command {
-            Command::Recv { recv_id } if self.recv.contains(recv_id) => {
+            Command::Recv { recv_id, ack } if self.recv.contains(recv_id) => {
+                // L'acquittement retire d'abord le blob de l'entrée du facteur (local) ; c'est le
+                // facteur qui acquitte auprès du relais, à sa relève suivante.
+                if let Some(blob_id) = ack {
+                    let ack = Request::Ack {
+                        recv_id: *recv_id,
+                        blob_id: *blob_id,
+                    };
+                    if self.call(&ack)? != Reply::Ok {
+                        return Err(Error::Network);
+                    }
+                }
                 match self.call(&Request::Recv { recv_id: *recv_id })? {
                     Reply::Msg { blob_id, blob } => Ok(Response::Msg { blob_id, blob }),
                     Reply::Empty => Ok(Response::Empty),
                     // Le relais a refusé la relève du facteur : la file n'existe plus (RT-13).
                     Reply::Lost => Ok(Response::Err(pm_proto::ErrorCode::Refused)),
-                    _ => Err(Error::Network),
-                }
-            }
-            Command::Ack { recv_id, blob_id } if self.recv.contains(recv_id) => {
-                let ack = Request::Ack {
-                    recv_id: *recv_id,
-                    blob_id: *blob_id,
-                };
-                match self.call(&ack)? {
-                    Reply::Ok => Ok(Response::Ok),
                     _ => Err(Error::Network),
                 }
             }

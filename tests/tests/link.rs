@@ -235,8 +235,21 @@ impl Connector for CountingTcp {
     }
 }
 
-/// Tâche 13 : sur chaque connexion, tout ce qui circule dans les deux sens est une suite de blocs de
-/// taille identique (`BLOCK_LEN`), quels que soient la commande, la longueur du texte ou le bruit.
+/// Nombre de blocs dans `bytes` octets, sachant que seuls existent le petit et le grand bloc (la
+/// décomposition est unique pour les volumes de ce test) ; panique si ce n'est pas une suite de blocs.
+fn whole_blocks(bytes: usize) -> usize {
+    let (small, large) = (pm_proto::SMALL_BLOCK_LEN, pm_proto::BLOCK_LEN);
+    let ways: Vec<usize> = (0..=bytes / large)
+        .filter(|l| (bytes - l * large).is_multiple_of(small))
+        .map(|l| l + (bytes - l * large) / small)
+        .collect();
+    assert_eq!(ways.len(), 1, "{bytes} octets : pas une suite de blocs");
+    ways[0]
+}
+
+/// Tâche 13, revue pour A2 : sur chaque connexion, tout ce qui circule dans les deux sens est une suite
+/// de blocs des deux tailles fixes du protocole (petit bloc de contrôle, grand bloc de données), quels
+/// que soient la longueur du texte ou le bruit ; une réponse par requête, plus l'ouverture de session.
 #[test]
 fn every_request_and_response_is_exactly_whole_blocks() {
     let relay = start_relay(60);
@@ -276,13 +289,8 @@ fn every_request_and_response_is_exactly_whole_blocks() {
         let (w, r) = (c.written.lock().unwrap(), c.read.lock().unwrap());
         for (written, read) in w.iter().zip(r.iter()) {
             assert!(*written > 0);
-            assert_eq!(written % pm_proto::BLOCK_LEN, 0, "écrit : {written}");
-            assert_eq!(read % pm_proto::BLOCK_LEN, 0, "lu : {read}");
             // HELLO du relais + une réponse par requête.
-            assert_eq!(
-                read / pm_proto::BLOCK_LEN,
-                written / pm_proto::BLOCK_LEN + 1
-            );
+            assert_eq!(whole_blocks(*read), whole_blocks(*written) + 1);
         }
     }
 }

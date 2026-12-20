@@ -7,13 +7,24 @@ use libfuzzer_sys::fuzz_target;
 use pm_courier::courier::{MAX_INBOX_TOTAL, MAX_PENDING_TOTAL, Network, Prepared, Unreachable};
 use pm_courier::{Courier, Reply, Request};
 use pm_proto::secrets::AuthKey;
-use pm_proto::{Command, RelayAddress, Response, SessionNonce, SignedCommand};
+use pm_proto::{BLOB_LEN, Blob, BlobId, Command, RelayAddress, Response, SessionNonce, SignedCommand};
 
-struct Accept;
+/// Réseau qui accepte tout ; une relève sur deux rend un blob neuf, pour exercer l'entrée et les
+/// acquittements différés.
+#[derive(Default)]
+struct Accept(u8);
 
 impl Network for Accept {
-    fn request(&mut self, _: &RelayAddress, _: Command, _: Option<&AuthKey>) -> Result<Response, Unreachable> {
-        Ok(Response::Empty)
+    fn request(&mut self, _: &RelayAddress, c: Command, _: Option<&AuthKey>) -> Result<Response, Unreachable> {
+        if !matches!(c, Command::Recv { .. }) {
+            return Ok(Response::Ok);
+        }
+        self.0 = self.0.wrapping_add(1);
+        if self.0 % 2 == 0 {
+            return Ok(Response::Empty);
+        }
+        let blob = Blob::from_bytes(&[self.0; BLOB_LEN]).map_err(|_| Unreachable)?;
+        Ok(Response::Msg { blob_id: BlobId::from_bytes([self.0; 16]), blob })
     }
     fn prepare(&mut self, _: &RelayAddress, _: &Command) -> Result<Prepared, Unreachable> {
         Ok(Prepared { ticket: 1, nonce: SessionNonce::from_bytes([0; 32]), pow_bits: 0 })
@@ -32,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
     }
     // Suite de messages séparés par une longueur sur 2 octets.
     let mut c = Courier::new();
+    let mut net = Accept::default();
     let mut rest = data;
     let mut now = 0u64;
     while rest.len() >= 2 {
@@ -39,10 +51,14 @@ fuzz_target!(|data: &[u8]| {
         rest = &rest[2..];
         let (msg, tail) = rest.split_at(n.min(rest.len()));
         rest = tail;
-        let reply = c.handle(&mut Accept, msg, now);
+        let reply = c.handle(&mut net, msg, now);
         assert!(Reply::decode(&reply).is_ok());
         now = now.saturating_add(1_000_000);
-        c.tick(&mut Accept, now);
+        c.tick(&mut net, now);
+        // Un enregistrement sur deux : les acquittements partent tantôt, tantôt non.
+        if n % 2 == 0 {
+            let _ = c.save();
+        }
         assert!(c.inbox_len() <= MAX_INBOX_TOTAL && c.pending_len() <= MAX_PENDING_TOTAL);
     }
     if let Ok(saved) = c.save() {

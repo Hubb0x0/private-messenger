@@ -3,7 +3,12 @@
 Demande du propriétaire : réduire le coût en données **sans réduire la fréquence de relève**, en étudiant
 (1) l'accusé de réception regroupé avec la relève suivante et (2) une taille fixe plus petite pour les
 commandes de contrôle, les dépôts restant à 16 Kio ; vérifier que ça n'apprend rien de plus au relais ni
-à un observateur réseau. Statut : **présentée, en attente de décision ; aucun code écrit.**
+à un observateur réseau. Statut : **décidée et mise en œuvre** (plan de travail, partie 1) : P1 + P2, **deux** échanges par
+relève, Rapide en version légère avec avertissement étendu. Chiffres mesurés après mise en œuvre
+(`courier/tests/cost.rs`) : Discret 23,4 Mio, Équilibré 116,7 Mio, Rapide 93,9 Mio par conversation et par
+jour ; latence moyenne 472 s (Discret), 92 s (Équilibré). Écarts avec le texte ci-dessous : l'en-tête
+garde un champ de longueur du corps (décodage strict) ; le rattrapage après un arrêt du facteur fait un
+nombre fixe de 8 échanges, sans bit « encore » ; une erreur en réponse à une relève fait 16 Kio aussi.
 
 ## 1. Ce que coûte vraiment un créneau aujourd'hui
 

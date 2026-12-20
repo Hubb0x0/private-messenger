@@ -483,7 +483,9 @@ class AppTest {
         onboard(finish = false)
         assertEquals(Screen.Rhythm(first = true), model.screen)
         rule.onNodeWithTag("rhythm-explanation").assertTextContains("estimés", substring = true)
-        rule.onNodeWithText("Données : environ 28 Mio par jour et par conversation", substring = true).assertExists()
+        rule.onNodeWithText("Données : environ 23 Mio par jour et par conversation", substring = true).assertExists()
+        // A2 : en Rapide, un observateur du réseau voit le moment de chaque envoi ; c'est dit.
+        rule.onNodeWithText("voit le moment de chaque envoi", substring = true).assertExists()
         rule.onNodeWithText("moins discrets que les conversations à deux", substring = true).assertExists()
         rule.onNodeWithText("Attention, moins discret : envoi immédiat", substring = true).assertExists()
         rule.onNodeWithText("relais d'opérateurs différents dans chaque sens", substring = true).assertExists()

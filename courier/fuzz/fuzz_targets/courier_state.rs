@@ -6,9 +6,9 @@ use libfuzzer_sys::fuzz_target;
 use pm_courier::Courier;
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(c) = Courier::load(data, 0) {
+    if let Ok(mut c) = Courier::load(data, 0) {
         let saved = c.save().unwrap();
-        let again = Courier::load(&saved, 0).unwrap();
+        let mut again = Courier::load(&saved, 0).unwrap();
         assert_eq!(*again.save().unwrap(), *saved);
     }
 });

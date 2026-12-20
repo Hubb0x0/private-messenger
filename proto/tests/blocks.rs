@@ -8,7 +8,8 @@
 
 use pm_proto::{
     AuthKey, BLOB_LEN, BLOCK_LEN, Blob, BlobId, Command, CoverRate, ErrorCode, ProtoError,
-    PushTarget, QueueLifetime, RecvId, Response, SendId, SessionNonce, SignedCommand, WakeId,
+    PushTarget, QueueLifetime, RecvId, Response, SMALL_BLOCK_LEN, SendId, SessionNonce,
+    SignedCommand, WakeId, command_block_len,
 };
 
 const P256DH: [u8; 65] = {
@@ -37,10 +38,11 @@ fn commands() -> Vec<Command> {
         },
         Command::Recv {
             recv_id: RecvId::from_bytes([6; 32]),
+            ack: None,
         },
-        Command::Ack {
+        Command::Recv {
             recv_id: RecvId::from_bytes([7; 32]),
-            blob_id: BlobId::from_bytes([8; 16]),
+            ack: Some(BlobId::from_bytes([8; 16])),
         },
         Command::Del {
             recv_id: RecvId::from_bytes([9; 32]),
@@ -69,7 +71,12 @@ fn every_command_roundtrips_in_a_fixed_size_block() {
     for cmd in commands() {
         let signed = SignedCommand::sign(cmd.clone(), &key(1), &nonce);
         let block = signed.encode();
-        assert_eq!(block.len(), BLOCK_LEN);
+        // Deux tailles seulement, fixées par le code de la commande : grande pour un dépôt et une
+        // inscription de réveil, petite (une cellule Tor) pour tout le reste.
+        let large = matches!(cmd, Command::Send { .. } | Command::WakeRegister { .. });
+        assert_eq!(block.len(), if large { BLOCK_LEN } else { SMALL_BLOCK_LEN });
+        assert_eq!(block.len(), cmd.block_len());
+        assert_eq!(command_block_len(&block[..2]), Ok(block.len()));
         let decoded = SignedCommand::decode(&block[..]).unwrap();
         assert_eq!(decoded, signed);
         assert_eq!(decoded.command(), &cmd);
@@ -101,10 +108,112 @@ fn every_response_roundtrips_in_a_fixed_size_block() {
         },
     ];
     for r in responses {
-        let block = r.encode();
-        assert_eq!(block.len(), BLOCK_LEN);
-        assert_eq!(Response::decode(&block[..]).unwrap(), r);
+        // Un blob et « vide » sont toujours grands ; l'ouverture de session et les réponses de contrôle
+        // toujours petites ; une erreur prend la taille de la réponse attendue par la commande.
+        let always_large = matches!(r, Response::Msg { .. } | Response::Empty);
+        let small = r.encode(SMALL_BLOCK_LEN);
+        assert_eq!(
+            small.len(),
+            if always_large {
+                BLOCK_LEN
+            } else {
+                SMALL_BLOCK_LEN
+            }
+        );
+        assert_eq!(Response::decode(&small).unwrap(), r);
+        let large = r.encode(BLOCK_LEN);
+        assert_eq!(large.len(), BLOCK_LEN);
+        if always_large || matches!(r, Response::Err(_)) {
+            assert_eq!(Response::decode(&large).unwrap(), r);
+        } else {
+            assert!(Response::decode(&large).is_err(), "{r:?} en grand bloc");
+        }
     }
+}
+
+/// RT-18 : toute réponse à une relève a la même taille, que la file contienne un blob, soit vide ou
+/// n'existe plus ; un observateur réseau ne distingue pas ces trois cas.
+#[test]
+fn every_answer_to_a_collection_has_the_same_size() {
+    let recv = Command::Recv {
+        recv_id: RecvId::from_bytes([6; 32]),
+        ack: Some(BlobId::from_bytes([8; 16])),
+    };
+    assert_eq!(recv.block_len(), SMALL_BLOCK_LEN);
+    assert_eq!(recv.response_len(), BLOCK_LEN);
+    let answers = [
+        Response::Msg {
+            blob_id: BlobId::from_bytes([4; 16]),
+            blob: Blob::from_bytes(&[5; BLOB_LEN]).unwrap(),
+        },
+        Response::Empty,
+        Response::Err(ErrorCode::Refused),
+        Response::Err(ErrorCode::Quota),
+    ];
+    for a in answers {
+        assert_eq!(a.encode(recv.response_len()).len(), BLOCK_LEN);
+    }
+    // Toute autre commande reçoit une petite réponse.
+    for cmd in commands() {
+        if !matches!(cmd, Command::Recv { .. }) {
+            assert_eq!(cmd.response_len(), SMALL_BLOCK_LEN);
+        }
+    }
+}
+
+/// L'acquittement voyage dans la relève suivante ; l'identifiant nul veut dire « aucun » et ne peut
+/// donc pas désigner un blob.
+#[test]
+fn the_acknowledgement_travels_in_the_next_collection() {
+    let n = SessionNonce::from_bytes([1; 32]);
+    let id = RecvId::from_bytes([6; 32]);
+    let with = SignedCommand::sign(
+        Command::Recv {
+            recv_id: id,
+            ack: Some(BlobId::from_bytes([8; 16])),
+        },
+        &key(1),
+        &n,
+    );
+    let without = SignedCommand::sign(
+        Command::Recv {
+            recv_id: id,
+            ack: None,
+        },
+        &key(1),
+        &n,
+    );
+    assert_eq!(with.encode().len(), without.encode().len());
+    // L'acquittement est couvert par la signature.
+    let forged = SignedCommand::from_parts(with.command().clone(), *without.signature());
+    assert!(!forged.verify(&key(1).public(), &n));
+    // Identifiant nul sur le fil : relu comme « aucun ».
+    let zero = SignedCommand::from_parts(
+        Command::Recv {
+            recv_id: id,
+            ack: Some(BlobId::from_bytes([0; 16])),
+        },
+        [7; 64],
+    );
+    assert_eq!(
+        SignedCommand::decode(&zero.encode()).unwrap().command(),
+        &Command::Recv {
+            recv_id: id,
+            ack: None,
+        }
+    );
+    let msg = Response::Msg {
+        blob_id: BlobId::from_bytes([0; 16]),
+        blob: Blob::from_bytes(&[5; BLOB_LEN]).unwrap(),
+    };
+    assert!(Response::decode(&msg.encode(BLOCK_LEN)).is_err());
+    // L'ancienne commande d'acquittement (0x05) n'existe plus.
+    let mut old = without.encode();
+    old[1] = 0x05;
+    assert!(SignedCommand::decode(&old).is_err());
+    assert!(command_block_len(&old[..2]).is_err());
+    assert!(command_block_len(&[1, 0x04]).is_err(), "ancienne version");
+    assert!(command_block_len(&[2]).is_err());
 }
 
 #[test]
@@ -113,6 +222,7 @@ fn signature_is_bound_to_key_and_session() {
     let n2 = SessionNonce::from_bytes([2; 32]);
     let cmd = Command::Recv {
         recv_id: RecvId::from_bytes([6; 32]),
+        ack: None,
     };
     let signed = SignedCommand::sign(cmd, &key(1), &n1);
     assert!(signed.verify(&key(1).public(), &n1));
@@ -136,6 +246,7 @@ fn signature_is_bound_to_key_and_session() {
     let forged = SignedCommand::from_parts(
         Command::Recv {
             recv_id: RecvId::from_bytes([6; 32]),
+            ack: None,
         },
         *other.signature(),
     );
@@ -159,6 +270,7 @@ fn invalid_public_key_does_not_verify_and_does_not_panic() {
     let signed = SignedCommand::sign(
         Command::Recv {
             recv_id: RecvId::from_bytes([6; 32]),
+            ack: None,
         },
         &key(1),
         &n,
@@ -170,6 +282,7 @@ fn valid_block() -> Vec<u8> {
     SignedCommand::sign(
         Command::Recv {
             recv_id: RecvId::from_bytes([6; 32]),
+            ack: None,
         },
         &key(1),
         &SessionNonce::from_bytes([1; 32]),
@@ -183,16 +296,27 @@ fn strict_block_decoding() {
     let v = valid_block();
     assert!(SignedCommand::decode(&v).is_ok());
     assert_eq!(
-        SignedCommand::decode(&v[..BLOCK_LEN - 1]),
+        SignedCommand::decode(&v[..SMALL_BLOCK_LEN - 1]),
         Err(ProtoError::Malformed)
     );
     let mut longer = v.clone();
     longer.push(0);
     assert_eq!(SignedCommand::decode(&longer), Err(ProtoError::Malformed));
     let mut m = v.clone();
-    m[0] = 2; // version
+    m[0] = 1; // ancienne version
     assert_eq!(SignedCommand::decode(&m), Err(ProtoError::Malformed));
-    for cmd in [0u8, 7, 0x80, 0xff] {
+    // Une petite commande dans un grand bloc (ou l'inverse) est refusée : la taille dépend du code seul.
+    let mut large = v.clone();
+    large.resize(BLOCK_LEN, 0);
+    assert_eq!(SignedCommand::decode(&large), Err(ProtoError::Malformed));
+    let send = SignedCommand::unsigned(Command::Send {
+        send_id: SendId::from_bytes([4; 32]),
+        blob: Blob::from_bytes(&[0; BLOB_LEN]).unwrap(),
+    })
+    .encode();
+    assert!(SignedCommand::decode(&send).is_ok());
+    assert!(SignedCommand::decode(&send[..SMALL_BLOCK_LEN]).is_err());
+    for cmd in [0u8, 5, 7, 0x80, 0xff] {
         let mut m = v.clone();
         m[1] = cmd;
         assert_eq!(
@@ -205,13 +329,13 @@ fn strict_block_decoding() {
     m[2..4].copy_from_slice(&u16::MAX.to_be_bytes()); // longueur hors bornes
     assert_eq!(SignedCommand::decode(&m), Err(ProtoError::Malformed));
     let mut m = v.clone();
-    m[2..4].copy_from_slice(&95u16.to_be_bytes()); // longueur incorrecte pour RECV (96)
+    m[2..4].copy_from_slice(&119u16.to_be_bytes()); // longueur incorrecte pour RECV (120)
     assert_eq!(SignedCommand::decode(&m), Err(ProtoError::Malformed));
     let mut m = v.clone();
-    m[BLOCK_LEN - 1] = 1; // padding non nul
+    m[SMALL_BLOCK_LEN - 1] = 1; // padding non nul
     assert_eq!(SignedCommand::decode(&m), Err(ProtoError::Malformed));
     // Un bloc de réponse n'est pas une commande, et inversement.
-    assert!(SignedCommand::decode(&Response::Ok.encode()[..]).is_err());
+    assert!(SignedCommand::decode(&Response::Ok.encode(SMALL_BLOCK_LEN)[..]).is_err());
     assert!(Response::decode(&v).is_err());
 }
 
@@ -310,7 +434,7 @@ fn register_block(kind: u8, target: &[u8], cover: u8, declared_len: Option<u16>)
     body.extend_from_slice(&len.to_be_bytes());
     body.extend_from_slice(target);
     body.extend_from_slice(&[0; 64 + 8]);
-    let mut block = vec![1u8, 0x10];
+    let mut block = vec![2u8, 0x10];
     block.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
     block.extend_from_slice(&body);
     block.resize(BLOCK_LEN, 0);
@@ -421,6 +545,9 @@ fn wake_fuzz_seeds_are_valid_blocks() {
 #[test]
 fn wire_sizes_are_those_of_the_protocol() {
     assert_eq!(BLOCK_LEN, 16_384);
+    // Charge utile d'une cellule Tor RELAY_DATA : en dessous, Tor complète de toute façon.
+    assert_eq!(SMALL_BLOCK_LEN, 498);
+    assert_eq!(pm_proto::VERSION, 2);
     assert_eq!(pm_proto::PADDED_LEN, 12 * 1024);
     assert_eq!(BLOB_LEN, 24 + 12 * 1024 + 16);
 }
@@ -433,6 +560,7 @@ fn trailing_bytes_in_a_body_are_refused() {
     let cmd = SignedCommand::sign(
         Command::Recv {
             recv_id: RecvId::from_bytes([2; 32]),
+            ack: None,
         },
         &key(3),
         &n,
@@ -443,7 +571,7 @@ fn trailing_bytes_in_a_body_are_refused() {
     };
     for (bytes, is_cmd) in [
         (cmd.encode().to_vec(), true),
-        (resp.encode().to_vec(), false),
+        (resp.encode(SMALL_BLOCK_LEN), false),
     ] {
         let len = u16::from_be_bytes([bytes[2], bytes[3]]);
         let mut longer = bytes.clone();
@@ -466,8 +594,7 @@ fn hello_accepts_the_maximum_difficulty_and_nothing_above() {
         nonce: n,
         pow_bits: max,
     }
-    .encode()
-    .to_vec();
+    .encode(SMALL_BLOCK_LEN);
     assert_eq!(
         Response::decode(&hello).unwrap(),
         Response::Hello {
@@ -492,6 +619,7 @@ fn accessors_return_the_real_bytes_and_debug_output_is_masked() {
     let a = SignedCommand::sign(
         Command::Recv {
             recv_id: RecvId::from_bytes([2; 32]),
+            ack: None,
         },
         &key(3),
         &n,
@@ -499,6 +627,7 @@ fn accessors_return_the_real_bytes_and_debug_output_is_masked() {
     let b = SignedCommand::sign(
         Command::Recv {
             recv_id: RecvId::from_bytes([3; 32]),
+            ack: None,
         },
         &key(3),
         &n,

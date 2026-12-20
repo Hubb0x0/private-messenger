@@ -62,7 +62,15 @@ fn full_queue_lifecycle() {
     let mut st = state();
     let (r, s) = new_queue(&mut st);
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H
+        ),
         Response::Empty
     );
 
@@ -99,35 +107,59 @@ fn full_queue_lifecycle() {
 
     // Lecture dans l'ordre d'arrivée, acquittement.
     for expected in [1u8, 2] {
-        let Response::Msg { blob_id, blob: b } =
-            run(&mut st, Command::Recv { recv_id: r }, &rk(), H)
-        else {
+        let Response::Msg { blob_id, blob: b } = run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None,
+            },
+            &rk(),
+            H,
+        ) else {
             panic!("message attendu")
         };
         assert_eq!(b, blob(expected));
         // Sans acquittement, le même blob est renvoyé.
         assert_eq!(
-            run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+            run(
+                &mut st,
+                Command::Recv {
+                    recv_id: r,
+                    ack: None
+                },
+                &rk(),
+                H
+            ),
             Response::Msg {
                 blob_id,
                 blob: blob(expected)
             }
         );
-        assert_eq!(
-            run(
-                &mut st,
-                Command::Ack {
-                    recv_id: r,
-                    blob_id
-                },
-                &rk(),
-                H
-            ),
-            Response::Ok
+        // L'acquittement voyage dans la relève suivante, qui rend le blob d'après (ou « vide »).
+        let next = run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: Some(blob_id),
+            },
+            &rk(),
+            H,
         );
+        match expected {
+            1 => assert!(matches!(next, Response::Msg { blob: b, .. } if b == blob(2))),
+            _ => assert_eq!(next, Response::Empty),
+        }
     }
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H
+        ),
         Response::Empty
     );
 
@@ -136,7 +168,15 @@ fn full_queue_lifecycle() {
         Response::Ok
     );
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H
+        ),
         REFUSED
     );
     assert_eq!(
@@ -239,11 +279,30 @@ fn wrong_key_wrong_session_and_unknown_queue_are_indistinguishable() {
     );
 
     let unknown = RecvId::from_bytes([0x42; 32]);
-    let by_sender_key = run(&mut st, Command::Recv { recv_id: r }, &sk(), H);
-    let unknown_queue = run(&mut st, Command::Recv { recv_id: unknown }, &rk(), H);
+    let by_sender_key = run(
+        &mut st,
+        Command::Recv {
+            recv_id: r,
+            ack: None,
+        },
+        &sk(),
+        H,
+    );
+    let unknown_queue = run(
+        &mut st,
+        Command::Recv {
+            recv_id: unknown,
+            ack: None,
+        },
+        &rk(),
+        H,
+    );
     let other_session = st.handle(
         &SignedCommand::sign(
-            Command::Recv { recv_id: r },
+            Command::Recv {
+                recv_id: r,
+                ack: None,
+            },
             &rk(),
             &SessionNonce::from_bytes([8; 32]),
         ),
@@ -267,19 +326,57 @@ fn wrong_key_wrong_session_and_unknown_queue_are_indistinguishable() {
     ] {
         assert_eq!(resp, REFUSED);
     }
-    // Acquittement d'un blob inexistant.
+    // Acquittement d'un blob inexistant : ignoré, la relève répond comme sans acquittement (un
+    // acquittement répété après une coupure ne doit rien casser ni changer la forme de la relève).
+    let plain = run(
+        &mut st,
+        Command::Recv {
+            recv_id: r,
+            ack: None,
+        },
+        &rk(),
+        H,
+    );
     assert_eq!(
         run(
             &mut st,
-            Command::Ack {
+            Command::Recv {
                 recv_id: r,
-                blob_id: BlobId::from_bytes([0; 16])
+                ack: Some(BlobId::from_bytes([7; 16]))
             },
             &rk(),
             H
         ),
-        REFUSED
+        plain
     );
+    // Un acquittement ne vaut que signé par le destinataire.
+    if let Response::Msg { blob_id, .. } = plain {
+        assert_eq!(
+            run(
+                &mut st,
+                Command::Recv {
+                    recv_id: r,
+                    ack: Some(blob_id)
+                },
+                &sk(),
+                H
+            ),
+            REFUSED
+        );
+        assert_eq!(
+            run(
+                &mut st,
+                Command::Recv {
+                    recv_id: r,
+                    ack: None
+                },
+                &rk(),
+                H
+            ),
+            plain,
+            "le blob est toujours là"
+        );
+    }
 }
 
 #[test]
@@ -374,18 +471,41 @@ fn blobs_expire_after_ttl() {
     );
     st.sweep(H + 23);
     assert!(matches!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 23),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H + 23
+        ),
         Response::Msg { .. }
     ));
     st.sweep(H + 24);
-    let Response::Msg { blob: b, .. } = run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 24)
-    else {
+    let Response::Msg { blob: b, .. } = run(
+        &mut st,
+        Command::Recv {
+            recv_id: r,
+            ack: None,
+        },
+        &rk(),
+        H + 24,
+    ) else {
         panic!()
     };
     assert_eq!(b, blob(2), "le blob le plus ancien a expiré");
     st.sweep(H + 34);
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 34),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H + 34
+        ),
         Response::Empty
     );
     assert_eq!(st.total_blobs(), 0);
@@ -423,7 +543,15 @@ fn inactive_queues_expire_but_sending_does_not_keep_them_alive() {
     assert_eq!(st.queue_count(), 0);
     assert_eq!(st.total_blobs(), 0);
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 48),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None
+            },
+            &rk(),
+            H + 48
+        ),
         REFUSED
     );
 }
@@ -436,7 +564,15 @@ fn recipient_activity_keeps_queue_alive() {
     };
     let mut st = RelayState::new(limits).unwrap();
     let (r, _s) = new_queue(&mut st);
-    run(&mut st, Command::Recv { recv_id: r }, &rk(), H + 40);
+    run(
+        &mut st,
+        Command::Recv {
+            recv_id: r,
+            ack: None,
+        },
+        &rk(),
+        H + 40,
+    );
     st.sweep(H + 80);
     assert_eq!(st.queue_count(), 1);
 }
@@ -609,13 +745,24 @@ fn queue_lifetime_chosen_by_the_recipient_never_exceeds_the_relay_limit() {
     st.sweep(H + 7 * 24);
     assert_eq!(st.queue_count(), 2);
     assert_eq!(
-        run(&mut st, Command::Recv { recv_id: week }, &rk(), H + 7 * 24),
+        run(
+            &mut st,
+            Command::Recv {
+                recv_id: week,
+                ack: None
+            },
+            &rk(),
+            H + 7 * 24
+        ),
         REFUSED
     );
     // Une relève par le destinataire repousse l'échéance de sa propre file uniquement.
     run(
         &mut st,
-        Command::Recv { recv_id: month },
+        Command::Recv {
+            recv_id: month,
+            ack: None,
+        },
         &rk(),
         H + 29 * 24,
     );
@@ -901,15 +1048,22 @@ fn rt06_hourly_quota_per_queue() {
     for i in 0..256 {
         assert_eq!(send(&mut st, s, H), Response::Ok, "dépôt {i}");
         // Acquitté au fur et à mesure : seul le quota horaire peut refuser.
-        let Response::Msg { blob_id, .. } = run(&mut st, Command::Recv { recv_id: r }, &rk(), H)
-        else {
+        let Response::Msg { blob_id, .. } = run(
+            &mut st,
+            Command::Recv {
+                recv_id: r,
+                ack: None,
+            },
+            &rk(),
+            H,
+        ) else {
             panic!()
         };
         run(
             &mut st,
-            Command::Ack {
+            Command::Recv {
                 recv_id: r,
-                blob_id,
+                ack: Some(blob_id),
             },
             &rk(),
             H,

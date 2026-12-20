@@ -1340,23 +1340,32 @@ impl Messenger {
         }
         let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
         for id in ids {
+            // Blob traité, à acquitter par la relève suivante de la même boîte.
+            let mut ack = None;
             for _ in 0..MAX_BLOBS_PER_POLL {
                 let Some(state) = self.groups.groups.get_mut(&id) else {
                     break;
                 };
-                let Some(bytes) = next_message(link, &state.inbox, &mut state.reassembly)? else {
+                let Some(bytes) =
+                    next_message(link, &state.inbox, &mut state.reassembly, &mut ack)?
+                else {
                     break;
                 };
                 if let Some(bytes) = bytes {
                     self.on_group_message(link, &id, bytes, events);
                 }
             }
+            if let (Some(blob_id), Some(state)) = (ack, self.groups.groups.get(&id)) {
+                crate::messenger::acknowledge(link, &state.inbox, blob_id)?;
+            }
         }
         let mut i = 0usize;
         while let Some(pending) = self.groups.pending.get_mut(i) {
             let mut joined = None;
+            let mut ack = None;
             for _ in 0..MAX_BLOBS_PER_POLL {
-                let Some(bytes) = next_message(link, &pending.inbox, &mut pending.reassembly)?
+                let Some(bytes) =
+                    next_message(link, &pending.inbox, &mut pending.reassembly, &mut ack)?
                 else {
                     break;
                 };
@@ -1372,6 +1381,9 @@ impl Messenger {
                         }
                     }
                 }
+            }
+            if let Some(blob_id) = ack {
+                crate::messenger::acknowledge(link, &pending.inbox, blob_id)?;
             }
             let Some(mls) = joined else {
                 i = i.saturating_add(1);
@@ -1531,17 +1543,20 @@ fn try_welcome(provider: &MlsProvider, bytes: &[u8]) -> Option<MlsGroup> {
         .ok()
 }
 
-/// Relève un blob d'une boîte et l'acquitte : `None` si la boîte est vide, `Some(None)` si le blob ne
-/// complète aucun message, `Some(Some(message))` sinon.
+/// Relève un blob d'une boîte, en acquittant au passage le blob précédent (`ack`) : `None` si la boîte
+/// est vide, `Some(None)` si le blob ne complète aucun message, `Some(Some(message))` sinon. Le blob
+/// rendu devient le prochain à acquitter.
 fn next_message(
     link: &mut dyn RelayLink,
     inbox: &RecvQueue,
     reassembly: &mut Reassembly,
+    ack: &mut Option<pm_proto::BlobId>,
 ) -> Result<Option<Option<Vec<u8>>>> {
     let response = link.request(
         &inbox.relay,
         Command::Recv {
             recv_id: inbox.recv_id,
+            ack: ack.take(),
         },
         Some(inbox.auth.key()),
     )?;
@@ -1551,14 +1566,7 @@ fn next_message(
     let complete = open_blob(&inbox.key, &inbox.send_id, &blob)
         .ok()
         .and_then(|frame| parse_frame(&frame).ok().and_then(|f| reassembly.push(f)));
-    expect_ok(link.request(
-        &inbox.relay,
-        Command::Ack {
-            recv_id: inbox.recv_id,
-            blob_id,
-        },
-        Some(inbox.auth.key()),
-    ))?;
+    *ack = Some(blob_id);
     Ok(Some(complete))
 }
 

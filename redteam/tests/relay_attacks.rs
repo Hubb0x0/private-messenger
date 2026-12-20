@@ -9,7 +9,8 @@
 )]
 
 use pm_proto::{
-    AuthKey, BLOCK_LEN, Command, ErrorCode, QueueLifetime, Response, SessionNonce, SignedCommand,
+    AuthKey, Command, ErrorCode, QueueLifetime, Response, SMALL_BLOCK_LEN, SessionNonce,
+    SignedCommand,
 };
 use pm_relay::config::Config;
 use pm_relay::server;
@@ -34,7 +35,7 @@ fn config() -> Config {
 }
 
 async fn read_response(s: &mut TcpStream) -> Option<Response> {
-    let mut buf = vec![0u8; BLOCK_LEN];
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     s.read_exact(&mut buf).await.ok()?;
     Some(Response::decode(&buf).unwrap())
 }
@@ -102,7 +103,7 @@ async fn rt01_a_fresh_session_with_fresh_work_still_works() {
         )
         .solve_pow(&nonce, BITS)
         .unwrap();
-        s.write_all(&new.encode()[..]).await.unwrap();
+        s.write_all(&new.encode()).await.unwrap();
         assert!(matches!(
             read_response(&mut s).await,
             Some(Response::Ids { .. })

@@ -1,9 +1,13 @@
 //! Protocole client ↔ relais (voir `docs/PROTOCOL.md` §3.2 et §5).
 //!
-//! Tout message échangé avec un relais est un bloc d'exactement [`BLOCK_LEN`] octets :
+//! Tout message échangé avec un relais est un bloc de taille fixe, parmi deux tailles seulement :
+//! [`SMALL_BLOCK_LEN`] octets (une cellule Tor) pour les commandes de contrôle et leurs réponses,
+//! [`BLOCK_LEN`] octets pour un dépôt, une inscription de réveil et **toute** réponse à une relève
+//! (blob, « vide » ou erreur). La taille d'une commande est fixée par son code, celle d'une réponse par
+//! la commande à laquelle elle répond : jamais par le contenu. Format :
 //! `version(u8) ‖ cmd(u8) ‖ body_len(u16, big-endian) ‖ corps ‖ zéros`. Le décodage est strict.
 //! Les commandes authentifiées sont signées en Ed25519 (`ed25519-dalek`, vérification stricte) sur
-//! `"pm-relay-v1" ‖ nonce_de_session ‖ cmd ‖ corps_sans_signature`. Le corps encodé d'une commande est
+//! `"pm-relay-v2" ‖ nonce_de_session ‖ cmd ‖ corps_sans_signature`. Le corps encodé d'une commande est
 //! `corps ‖ signature (64) ‖ preuve de travail (u64)` ; la preuve n'est exigée que pour les commandes non
 //! authentifiées (voir [`pow`]).
 
@@ -15,10 +19,12 @@ pub use wake::{CoverRate, PushTarget};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
-/// Taille fixe de tout bloc échangé avec un relais (octets).
+/// Taille d'un grand bloc (octets) : dépôt, inscription de réveil, réponse à une relève.
 pub const BLOCK_LEN: usize = 16 * 1024;
+/// Taille d'un petit bloc (octets) : exactement la charge utile d'une cellule Tor `RELAY_DATA`.
+pub const SMALL_BLOCK_LEN: usize = 498;
 /// Version du protocole de blocs.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Taille des identifiants de file.
 pub const QUEUE_ID_LEN: usize = 32;
 /// Taille d'un identifiant de réveil.
@@ -37,15 +43,13 @@ pub const PADDED_LEN: usize = 12 * 1024;
 pub const BLOB_LEN: usize = 24 + PADDED_LEN + 16;
 
 const HEADER_LEN: usize = 4;
-const MAX_BODY_LEN: usize = BLOCK_LEN - HEADER_LEN;
-const SIGN_CONTEXT: &[u8] = b"pm-relay-v1";
+const SIGN_CONTEXT: &[u8] = b"pm-relay-v2";
 const POW_LEN: usize = 8;
 
 const CMD_NEW: u8 = 0x01;
 const CMD_KEY: u8 = 0x02;
 const CMD_SEND: u8 = 0x03;
 const CMD_RECV: u8 = 0x04;
-const CMD_ACK: u8 = 0x05;
 const CMD_DEL: u8 = 0x06;
 const CMD_WAKE_REGISTER: u8 = 0x10;
 const CMD_WAKE: u8 = 0x11;
@@ -128,6 +132,11 @@ macro_rules! opaque_id {
             /// Octets de l'identifiant.
             pub fn as_bytes(&self) -> &[u8; $len] {
                 &self.0
+            }
+
+            /// Vrai si tous les octets sont nuls.
+            pub fn is_zero(&self) -> bool {
+                self.0 == [0; $len]
             }
         }
 
@@ -257,17 +266,14 @@ pub enum Command {
         /// Blob chiffré.
         blob: Blob,
     },
-    /// Demande le plus ancien blob non acquitté.
+    /// Acquitte (supprime) le blob `ack` s'il est en tête de la file, puis demande le plus ancien blob
+    /// restant. Il n'existe pas de commande d'acquittement séparée : un blob reçu est acquitté par la
+    /// relève suivante, ce qui donne à toute relève la même forme, file vide ou non.
     Recv {
         /// File lue.
         recv_id: RecvId,
-    },
-    /// Acquitte (supprime) un blob.
-    Ack {
-        /// File lue.
-        recv_id: RecvId,
-        /// Blob acquitté.
-        blob_id: BlobId,
+        /// Blob reçu à la relève précédente, à supprimer (`None` : aucun).
+        ack: Option<BlobId>,
     },
     /// Détruit la file.
     Del {
@@ -301,14 +307,47 @@ pub enum Command {
     },
 }
 
+/// Taille du bloc qui porte la commande de code `code` (`None` : code inconnu).
+fn command_len(code: u8) -> Option<usize> {
+    match code {
+        CMD_SEND | CMD_WAKE_REGISTER => Some(BLOCK_LEN),
+        CMD_NEW | CMD_KEY | CMD_RECV | CMD_DEL | CMD_WAKE | CMD_WAKE_TOUCH | CMD_WAKE_DEL => {
+            Some(SMALL_BLOCK_LEN)
+        }
+        _ => None,
+    }
+}
+
+/// Taille totale du bloc de commande dont `start` est le début (au moins deux octets : version et code).
+/// Sert au relais à savoir combien d'octets lire ; refuse une version ou un code inconnus.
+pub fn command_block_len(start: &[u8]) -> Result<usize> {
+    match start {
+        [VERSION, code, ..] => command_len(*code).ok_or(ProtoError::Malformed),
+        _ => Err(ProtoError::Malformed),
+    }
+}
+
 impl Command {
+    /// Taille du bloc qui porte cette commande ([`SMALL_BLOCK_LEN`] ou [`BLOCK_LEN`]).
+    pub fn block_len(&self) -> usize {
+        command_len(self.code()).unwrap_or(BLOCK_LEN)
+    }
+
+    /// Taille du bloc de la réponse à cette commande : toujours [`BLOCK_LEN`] pour une relève (blob,
+    /// « vide » ou erreur, indistinguables par la taille), [`SMALL_BLOCK_LEN`] sinon.
+    pub fn response_len(&self) -> usize {
+        match self {
+            Command::Recv { .. } => BLOCK_LEN,
+            _ => SMALL_BLOCK_LEN,
+        }
+    }
+
     pub(crate) fn code(&self) -> u8 {
         match self {
             Command::New { .. } => CMD_NEW,
             Command::Key { .. } => CMD_KEY,
             Command::Send { .. } => CMD_SEND,
             Command::Recv { .. } => CMD_RECV,
-            Command::Ack { .. } => CMD_ACK,
             Command::Del { .. } => CMD_DEL,
             Command::WakeRegister { .. } => CMD_WAKE_REGISTER,
             Command::Wake { .. } => CMD_WAKE,
@@ -338,11 +377,12 @@ impl Command {
                 b.extend_from_slice(&send_id.0);
                 b.extend_from_slice(&blob.0[..]);
             }
-            Command::Recv { recv_id } | Command::Del { recv_id } => b.extend_from_slice(&recv_id.0),
-            Command::Ack { recv_id, blob_id } => {
+            Command::Recv { recv_id, ack } => {
                 b.extend_from_slice(&recv_id.0);
-                b.extend_from_slice(&blob_id.0);
+                // Identifiant nul : aucun acquittement (le relais n'attribue jamais l'identifiant nul).
+                b.extend_from_slice(&ack.map_or([0; BLOB_ID_LEN], |a| a.0));
             }
+            Command::Del { recv_id } => b.extend_from_slice(&recv_id.0),
             Command::WakeRegister {
                 owner_pub,
                 target,
@@ -376,10 +416,7 @@ impl Command {
             },
             CMD_RECV => Command::Recv {
                 recv_id: RecvId(r.array()?),
-            },
-            CMD_ACK => Command::Ack {
-                recv_id: RecvId(r.array()?),
-                blob_id: BlobId(r.array()?),
+                ack: Some(BlobId(r.array()?)).filter(|a| !a.is_zero()),
             },
             CMD_DEL => Command::Del {
                 recv_id: RecvId(r.array()?),
@@ -475,7 +512,6 @@ impl SignedCommand {
             Command::Send { .. } => self.is_unsigned(),
             Command::Key { .. }
             | Command::Recv { .. }
-            | Command::Ack { .. }
             | Command::Del { .. }
             | Command::WakeTouch { .. }
             | Command::WakeDel { .. } => false,
@@ -515,17 +551,20 @@ impl SignedCommand {
             .is_ok()
     }
 
-    /// Encode en un bloc de [`BLOCK_LEN`] octets.
-    pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
+    /// Encode en un bloc de [`Command::block_len`] octets.
+    pub fn encode(&self) -> Vec<u8> {
         let mut body = self.command.body();
         body.extend_from_slice(&self.signature);
         body.extend_from_slice(&self.pow.to_be_bytes());
-        encode_block(self.command.code(), &body)
+        encode_block(self.command.code(), &body, self.command.block_len())
     }
 
     /// Décode strictement un bloc de commande.
     pub fn decode(block: &[u8]) -> Result<Self> {
         let (code, body) = decode_block(block)?;
+        if command_len(code) != Some(block.len()) {
+            return Err(ProtoError::Malformed);
+        }
         let split = body
             .len()
             .checked_sub(SIG_LEN.saturating_add(POW_LEN))
@@ -609,8 +648,15 @@ pub enum Response {
 }
 
 impl Response {
-    /// Encode en un bloc de [`BLOCK_LEN`] octets.
-    pub fn encode(&self) -> Box<[u8; BLOCK_LEN]> {
+    /// Encode en un bloc de `len` octets ([`Command::response_len`] de la commande à laquelle on
+    /// répond ; [`SMALL_BLOCK_LEN`] pour l'ouverture de session). Un blob et « vide » occupent toujours
+    /// [`BLOCK_LEN`] octets, quelle que soit la taille demandée.
+    pub fn encode(&self, len: usize) -> Vec<u8> {
+        let len = match self {
+            Response::Msg { .. } | Response::Empty => BLOCK_LEN,
+            _ if len == BLOCK_LEN => BLOCK_LEN,
+            _ => SMALL_BLOCK_LEN,
+        };
         let mut body = Vec::new();
         let code = match self {
             Response::Hello { nonce, pow_bits } => {
@@ -643,12 +689,20 @@ impl Response {
                 RESP_ERR
             }
         };
-        encode_block(code, &body)
+        encode_block(code, &body, len)
     }
 
-    /// Décode strictement un bloc de réponse.
+    /// Décode strictement un bloc de réponse (l'appelant a lu [`Command::response_len`] octets).
     pub fn decode(block: &[u8]) -> Result<Self> {
         let (code, body) = decode_block(block)?;
+        let large = block.len() == BLOCK_LEN;
+        match code {
+            RESP_MSG | RESP_EMPTY if !large => return Err(ProtoError::Malformed),
+            RESP_HELLO | RESP_OK | RESP_IDS | RESP_WAKE_ID if large => {
+                return Err(ProtoError::Malformed);
+            }
+            _ => {}
+        }
         let mut r = Reader(body);
         let resp = match code {
             RESP_HELLO => {
@@ -664,10 +718,17 @@ impl Response {
                 recv_id: RecvId(r.array()?),
                 send_id: SendId(r.array()?),
             },
-            RESP_MSG => Response::Msg {
-                blob_id: BlobId(r.array()?),
-                blob: Blob(Box::new(r.array()?)),
-            },
+            RESP_MSG => {
+                let blob_id = BlobId(r.array()?);
+                // L'identifiant nul signifie « aucun acquittement » : un blob ne peut pas le porter.
+                if blob_id.is_zero() {
+                    return Err(ProtoError::Malformed);
+                }
+                Response::Msg {
+                    blob_id,
+                    blob: Blob(Box::new(r.array()?)),
+                }
+            }
             RESP_EMPTY => Response::Empty,
             RESP_WAKE_ID => Response::WakeId {
                 wake_id: WakeId(r.array()?),
@@ -685,26 +746,32 @@ impl Response {
     }
 }
 
-fn encode_block(code: u8, body: &[u8]) -> Box<[u8; BLOCK_LEN]> {
-    // Les corps produits ici sont toujours ≤ MAX_BODY_LEN (tailles fixes connues à la compilation).
-    debug_assert!(body.len() <= MAX_BODY_LEN);
-    let mut block = Box::new([0u8; BLOCK_LEN]);
-    let len = u16::try_from(body.len()).unwrap_or(0);
-    let (header, rest) = block.split_at_mut(HEADER_LEN);
-    header.copy_from_slice(&[VERSION, code, len.to_be_bytes()[0], len.to_be_bytes()[1]]);
-    if let Some(dst) = rest.get_mut(..body.len()) {
-        dst.copy_from_slice(body);
+fn encode_block(code: u8, body: &[u8], len: usize) -> Vec<u8> {
+    // Les corps produits ici tiennent toujours dans le bloc (tailles fixes connues à la compilation,
+    // vérifiées par les tests de format).
+    debug_assert!(body.len().saturating_add(HEADER_LEN) <= len);
+    let mut block = vec![0u8; len];
+    let n = u16::try_from(body.len()).unwrap_or(0).to_be_bytes();
+    if let Some((header, rest)) = block.split_at_mut_checked(HEADER_LEN) {
+        header.copy_from_slice(&[VERSION, code, n[0], n[1]]);
+        if let Some(dst) = rest.get_mut(..body.len()) {
+            dst.copy_from_slice(body);
+        }
     }
     block
 }
 
 fn decode_block(block: &[u8]) -> Result<(u8, &[u8])> {
-    let block: &[u8; BLOCK_LEN] = block.try_into().map_err(|_| ProtoError::Malformed)?;
-    let (header, rest) = block.split_at(HEADER_LEN);
+    if block.len() != SMALL_BLOCK_LEN && block.len() != BLOCK_LEN {
+        return Err(ProtoError::Malformed);
+    }
+    let (header, rest) = block
+        .split_at_checked(HEADER_LEN)
+        .ok_or(ProtoError::Malformed)?;
     let [version, code, l0, l1] =
         <[u8; HEADER_LEN]>::try_from(header).map_err(|_| ProtoError::Malformed)?;
     let len = usize::from(u16::from_be_bytes([l0, l1]));
-    if version != VERSION || len > MAX_BODY_LEN {
+    if version != VERSION {
         return Err(ProtoError::Malformed);
     }
     let (body, padding) = rest.split_at_checked(len).ok_or(ProtoError::Malformed)?;

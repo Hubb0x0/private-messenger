@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pm_proto::pow::PowLedger;
-use pm_proto::{BLOCK_LEN, ErrorCode, Response, SignedCommand};
+use pm_proto::{BLOCK_LEN, ErrorCode, Response, SMALL_BLOCK_LEN, SignedCommand, command_block_len};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -95,33 +95,69 @@ async fn handle_connection(
         let mut st = state.lock().map_err(|_| ())?;
         (st.session_nonce(), st.pow_bits())
     };
-    write_block(&mut stream, &Response::Hello { nonce, pow_bits }, idle).await?;
+    write_block(
+        &mut stream,
+        &Response::Hello { nonce, pow_bits },
+        SMALL_BLOCK_LEN,
+        idle,
+    )
+    .await?;
     let mut buf = vec![0u8; BLOCK_LEN];
     // Preuves de travail déjà consommées dans cette session (rejeu refusé, red team RT-01).
     let mut ledger = PowLedger::new();
     loop {
-        tokio::time::timeout(idle, stream.read_exact(&mut buf))
-            .await
-            .map_err(|_| ())?
-            .map_err(|_| ())?;
-        let response = match SignedCommand::decode(&buf) {
-            Ok(cmd) if !ledger.admit(&nonce, &cmd) => Response::Err(ErrorCode::Refused),
-            Ok(cmd) => state
+        // Le début du bloc (version et code) fixe sa taille : petite pour une commande de contrôle,
+        // grande pour un dépôt. Rien d'autre n'est lu d'un bloc de version ou de code inconnus.
+        let (start, rest) = buf.split_at_mut(SMALL_BLOCK_LEN);
+        read_exact(&mut stream, start, idle).await?;
+        let Ok(len) = command_block_len(start) else {
+            return refuse_malformed(&mut stream, idle).await;
+        };
+        if let Some(more) = rest.get_mut(..len.saturating_sub(SMALL_BLOCK_LEN)) {
+            read_exact(&mut stream, more, idle).await?;
+        }
+        let Some(Ok(cmd)) = buf.get(..len).map(SignedCommand::decode) else {
+            return refuse_malformed(&mut stream, idle).await;
+        };
+        let response = if ledger.admit(&nonce, &cmd) {
+            state
                 .lock()
                 .map_err(|_| ())?
-                .handle(&cmd, &nonce, current_hour()),
-            Err(_) => {
-                // Bloc invalide : réponse générique puis fermeture.
-                write_block(&mut stream, &Response::Err(ErrorCode::Malformed), idle).await?;
-                return Ok(());
-            }
+                .handle(&cmd, &nonce, current_hour())
+        } else {
+            Response::Err(ErrorCode::Refused)
         };
-        write_block(&mut stream, &response, idle).await?;
+        // La taille de la réponse dépend de la commande seule (toute réponse à une relève est grande).
+        write_block(&mut stream, &response, cmd.command().response_len(), idle).await?;
     }
 }
 
-async fn write_block(stream: &mut TcpStream, r: &Response, idle: Duration) -> Result<(), ()> {
-    tokio::time::timeout(idle, stream.write_all(&r.encode()[..]))
+async fn read_exact(stream: &mut TcpStream, buf: &mut [u8], idle: Duration) -> Result<(), ()> {
+    tokio::time::timeout(idle, stream.read_exact(buf))
+        .await
+        .map_err(|_| ())?
+        .map(|_| ())
+        .map_err(|_| ())
+}
+
+/// Bloc invalide : réponse générique puis fermeture.
+async fn refuse_malformed(stream: &mut TcpStream, idle: Duration) -> Result<(), ()> {
+    write_block(
+        stream,
+        &Response::Err(ErrorCode::Malformed),
+        SMALL_BLOCK_LEN,
+        idle,
+    )
+    .await
+}
+
+async fn write_block(
+    stream: &mut TcpStream,
+    r: &Response,
+    len: usize,
+    idle: Duration,
+) -> Result<(), ()> {
+    tokio::time::timeout(idle, stream.write_all(&r.encode(len)))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())

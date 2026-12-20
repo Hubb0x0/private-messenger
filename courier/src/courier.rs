@@ -37,18 +37,26 @@ pub const MAX_INBOX_TOTAL: usize = 4096;
 pub const MAX_PENDING_PER_QUEUE: usize = 512;
 /// Blobs en attente de dépôt au plus en tout.
 pub const MAX_PENDING_TOTAL: usize = 2048;
-/// Blobs relevés au plus par créneau de relève.
-pub const DRAIN_PER_SLOT: usize = 4;
+/// Nombre d'échanges `RECV` d'un créneau de relève : toujours exactement celui-ci, que la file soit
+/// vide ou non (un blob au plus par échange). Un observateur réseau ne distingue donc pas une relève
+/// qui trouve quelque chose d'une relève vide (red team RT-18).
+pub const EXCHANGES_PER_SLOT: u8 = 2;
+/// Nombre d'échanges du premier créneau de relève d'une file après un arrêt du facteur lui-même
+/// (redémarrage, ou créneau exécuté avec plus de [`LATE_MS`] de retard) : rattrapage de l'arriéré. Ce
+/// nombre est fixe, il ne dépend pas du contenu de la file ; l'arrêt est déjà visible du réseau.
+pub const CATCH_UP_EXCHANGES: u8 = 8;
+/// Retard d'un créneau au-delà duquel le facteur considère qu'il a été arrêté.
+pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
 /// Version du format d'état enregistré (2 : réserves et retraits).
-const STATE_VERSION: u8 = 2;
+const STATE_VERSION: u8 = 3;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
 const RETRY_MEAN_MS: u64 = 1_800_000;
-/// Créneaux de relève enchaînés au plus pour vider une file retirée avant sa destruction.
-const RETIRE_DRAIN_ROUNDS: usize = 16;
+/// Échanges enchaînés au plus pour vider une file retirée avant sa destruction (au-delà : nouvel essai).
+const RETIRE_DRAIN_ROUNDS: usize = 64;
 /// Durée minimale et maximale d'une pause leurre, en millisecondes.
 const PAUSE_MIN_MS: u64 = 3_600_000;
 const PAUSE_MAX_MS: u64 = 8 * 3_600_000;
@@ -104,12 +112,27 @@ struct Created {
     keyed: bool,
 }
 
-/// Résultat d'une relève.
-#[derive(Clone, Copy, Default)]
-struct Collected {
-    received: usize,
+/// Résultat d'un échange de relève.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Un blob reçu (`true` : nouveau, rangé dans l'entrée).
+    Got(bool),
     /// Le relais a répondu « vide » : la file est entièrement relevée.
-    empty: bool,
+    Empty,
+    /// La file n'existe plus au relais.
+    Lost,
+    /// Relais injoignable, réponse inattendue ou file inconnue : rien n'a changé.
+    Failed,
+}
+
+/// Acquittement dû au relais pour le dernier blob reçu d'une file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PendingAck {
+    blob_id: BlobId,
+    /// L'état contenant ce blob a été rendu à l'appelant pour enregistrement ([`Courier::save`]) : ce
+    /// n'est qu'ensuite que l'acquittement part, pour qu'un arrêt brutal ne perde jamais un blob que le
+    /// relais a déjà supprimé.
+    saved: bool,
 }
 
 /// Résultat d'un créneau.
@@ -140,6 +163,14 @@ pub struct Courier {
     retired: HashMap<RecvId, bool>,
     /// Début de la prochaine pause leurre de chaque file (en mémoire seulement).
     pause_at: HashMap<Slot, u64>,
+    /// Acquittement à joindre à la prochaine relève de chaque file.
+    acks: HashMap<RecvId, PendingAck>,
+    /// Échanges encore dus tout de suite par file (suite d'un créneau ou d'un réveil ; en mémoire).
+    owed: HashMap<RecvId, u8>,
+    /// Files dont le prochain créneau est un rattrapage (en mémoire).
+    catch_up: HashSet<RecvId>,
+    /// Tours de vidage déjà faits pour une file en cours de retrait (en mémoire).
+    retire_rounds: HashMap<RecvId, usize>,
     dirty: bool,
 }
 
@@ -193,6 +224,10 @@ impl Courier {
             created: HashMap::new(),
             retired: HashMap::new(),
             pause_at: HashMap::new(),
+            acks: HashMap::new(),
+            owed: HashMap::new(),
+            catch_up: HashSet::new(),
+            retire_rounds: HashMap::new(),
             dirty: false,
         }
     }
@@ -359,6 +394,19 @@ impl Courier {
                 self.lost.remove(&id);
             }
         }
+        let known: HashSet<RecvId> = self
+            .acks
+            .keys()
+            .chain(self.owed.keys())
+            .chain(self.catch_up.iter())
+            .chain(self.retire_rounds.keys())
+            .copied()
+            .filter(|id| self.recv_target(id).is_some())
+            .collect();
+        self.acks.retain(|id, _| known.contains(id));
+        self.owed.retain(|id, _| known.contains(id));
+        self.catch_up.retain(|id| known.contains(id));
+        self.retire_rounds.retain(|id, _| known.contains(id));
         if rhythm_changed {
             self.reschedule_all(now);
         } else {
@@ -490,24 +538,53 @@ impl Courier {
         }
     }
 
-    /// Délai avant le prochain créneau (`None` : aucun).
+    /// Délai avant le prochain créneau ou la suite d'un créneau en cours (`None` : rien à faire).
     pub fn next_in_ms(&self, now: u64) -> Option<u64> {
+        if !self.owed.is_empty() {
+            return Some(0);
+        }
         self.due.values().min().map(|t| t.saturating_sub(now))
     }
 
-    /// Exécute **au plus un** créneau échu (une file), puis indique quand revenir.
+    /// Vrai si un créneau de relève est en cours : des échanges restent dus tout de suite.
+    pub fn mid_slot(&self) -> bool {
+        !self.owed.is_empty()
+    }
+
+    /// Exécute **au plus un échange** : la suite d'un créneau de relève en cours s'il y en a une, sinon
+    /// le début d'un créneau échu (une file), puis indique quand revenir. L'appelant enregistre l'état
+    /// ([`Courier::save`]) entre deux appels : un blob n'est acquitté auprès du relais qu'ensuite.
     pub fn tick(&mut self, net: &mut dyn Network, now: u64) -> Tick {
+        // Suite d'un créneau : ordre fixe (octets de l'identifiant), indépendant du contenu.
+        if let Some(id) = self.owed.keys().min_by_key(|id| *id.as_bytes()).copied() {
+            let received = self.owed_exchange(net, &id);
+            self.dirty = true;
+            return Tick {
+                next_in_ms: self.next_in_ms(now),
+                received,
+                fired: false,
+            };
+        }
         let next = self
             .due
             .iter()
             .filter(|(_, t)| **t <= now)
             .min_by_key(|(_, t)| **t)
-            .map(|(s, _)| *s);
+            .map(|(s, t)| (*s, *t));
         let mut received = 0;
-        if let Some(slot) = next {
+        if let Some((slot, due)) = next {
             match slot {
                 Slot::Recv(id) => {
-                    received = self.collect(net, &id).received;
+                    // Rattrapage : premier créneau après un redémarrage, ou créneau très en retard
+                    // (processus suspendu). Dans les deux cas le nombre d'échanges est fixé d'avance.
+                    let late = now.saturating_sub(due) >= LATE_MS;
+                    let exchanges = if self.catch_up.remove(&id) || late {
+                        CATCH_UP_EXCHANGES
+                    } else {
+                        EXCHANGES_PER_SLOT
+                    };
+                    self.owed.insert(id, exchanges);
+                    received = self.owed_exchange(net, &id);
                     self.schedule(slot, now);
                 }
                 Slot::Send(id) => {
@@ -523,14 +600,7 @@ impl Courier {
                 }
                 Slot::Retire(id) => {
                     self.due.remove(&slot);
-                    let (got, done) = self.retire_queue(net, &id);
-                    received = got;
-                    if done {
-                        self.due.remove(&Slot::Recv(id));
-                        self.pause_at.remove(&Slot::Recv(id));
-                    } else {
-                        self.retry(slot, now);
-                    }
+                    received = self.retire_step(net, &id, now);
                 }
             }
             // Chaque créneau, réel ou factice, demande un enregistrement : les dates d'écriture du fichier
@@ -542,6 +612,17 @@ impl Courier {
             received,
             fired: next.is_some(),
         }
+    }
+
+    /// Exécute un des échanges dus pour `id` ; renvoie le nombre de blobs nouveaux (0 ou 1). Un échec
+    /// (relais injoignable, file disparue) abandonne la suite du créneau.
+    fn owed_exchange(&mut self, net: &mut dyn Network, id: &RecvId) -> usize {
+        let left = self.owed.remove(id).unwrap_or(0).saturating_sub(1);
+        let step = self.exchange(net, id);
+        if left > 0 && matches!(step, Step::Got(_) | Step::Empty) {
+            self.owed.insert(*id, left);
+        }
+        usize::from(step == Step::Got(true))
     }
 
     /// Nombre moyen de créneaux attendus par heure pour la table et le rythme actuels (dépôts à la
@@ -561,9 +642,10 @@ impl Courier {
         recv.saturating_add(send)
     }
 
-    /// Réveil (UnifiedPush, option désactivée par défaut) : relève une fois chaque file de réception,
-    /// avec les mêmes bornes qu'un créneau, sans déplacer les créneaux ni rien déposer. Renvoie le nombre
-    /// de blobs nouveaux.
+    /// Réveil (UnifiedPush, option désactivée par défaut) : commence une relève de chaque file de
+    /// réception, de la même forme qu'un créneau ([`EXCHANGES_PER_SLOT`] échanges, les suivants étant
+    /// exécutés par [`Courier::tick`]), sans déplacer les créneaux ni rien déposer. Renvoie le nombre de
+    /// blobs nouveaux du premier échange.
     pub fn collect_now(&mut self, net: &mut dyn Network) -> usize {
         let ids: Vec<RecvId> = self
             .all_slots()
@@ -573,60 +655,75 @@ impl Courier {
                 _ => None,
             })
             .collect();
-        let received = ids.iter().fold(0usize, |n, id| {
-            n.saturating_add(self.collect(net, id).received)
-        });
+        let mut received = 0usize;
+        for id in ids {
+            let owed = self.owed.get(&id).copied().unwrap_or(0);
+            self.owed.insert(id, owed.max(EXCHANGES_PER_SLOT));
+            received = received.saturating_add(self.owed_exchange(net, &id));
+        }
         self.dirty = true;
         received
     }
 
-    fn collect(&mut self, net: &mut dyn Network, id: &RecvId) -> Collected {
-        let mut out = Collected::default();
+    /// Un échange de relève : `RECV` portant l'acquittement du blob précédent (s'il est enregistré),
+    /// réponse rangée dans l'entrée. Entrée pleine : l'échange a lieu quand même, pour garder la forme
+    /// du créneau, mais le blob reçu est écarté sans être acquitté (le relais le rendra plus tard).
+    fn exchange(&mut self, net: &mut dyn Network, id: &RecvId) -> Step {
         if self.is_deleted(id) {
-            return out;
+            return Step::Failed;
         }
         let Some((relay, key)) = self.recv_target(id) else {
-            return out;
+            return Step::Failed;
         };
-        let mut received: usize = 0;
-        for _ in 0..DRAIN_PER_SLOT {
-            let held = self.inbox.get(id).map_or(0, VecDeque::len);
-            // Plafond atteint : la file n'est plus relevée jusqu'au déverrouillage (rien n'est effacé).
-            if held >= MAX_INBOX_PER_QUEUE || self.inbox_len() >= MAX_INBOX_TOTAL {
-                break;
-            }
-            match net.request(&relay, Command::Recv { recv_id: *id }, Some(&key)) {
-                Ok(Response::Msg { blob_id, blob }) => {
-                    self.lost.remove(id);
-                    let q = self.inbox.entry(*id).or_default();
-                    // Acquittement perdu lors d'un créneau précédent : le relais rend le même blob.
-                    if !q.iter().any(|(b, _)| *b == blob_id) {
-                        q.push_back((blob_id, blob));
-                        received = received.saturating_add(1);
-                        self.dirty = true;
-                    }
-                    let ack = Command::Ack {
-                        recv_id: *id,
-                        blob_id,
-                    };
-                    if net.request(&relay, ack, Some(&key)) != Ok(Response::Ok) {
-                        break;
-                    }
-                }
-                Ok(Response::Err(pm_proto::ErrorCode::Refused)) => {
-                    self.lost.insert(*id);
-                    break;
-                }
-                Ok(Response::Empty) => {
-                    self.lost.remove(id);
-                    out.empty = true;
-                    break;
-                }
-                Ok(_) | Err(Unreachable) => break,
-            }
+        let held = self.inbox.get(id).map_or(0, VecDeque::len);
+        let full = held >= MAX_INBOX_PER_QUEUE || self.inbox_len() >= MAX_INBOX_TOTAL;
+        let pending = self.acks.get(id).copied();
+        let ack = pending.filter(|a| a.saved).map(|a| a.blob_id);
+        let command = Command::Recv { recv_id: *id, ack };
+        let response = net.request(&relay, command, Some(&key));
+        if ack.is_some() && matches!(response, Ok(Response::Msg { .. } | Response::Empty)) {
+            // Acquittement parvenu au relais.
+            self.acks.remove(id);
+            self.dirty = true;
         }
-        out.received = received;
-        out
+        match response {
+            Ok(Response::Msg { blob_id, blob }) => {
+                self.lost.remove(id);
+                // Blob déjà reçu (acquittement pas encore parti, ou perdu) : le relais le rend à
+                // l'identique, il n'est pas rangé une seconde fois.
+                let known = self.acks.get(id).is_some_and(|a| a.blob_id == blob_id)
+                    || self
+                        .inbox
+                        .get(id)
+                        .is_some_and(|q| q.iter().any(|(b, _)| *b == blob_id));
+                if known || full {
+                    return Step::Got(false);
+                }
+                self.inbox
+                    .entry(*id)
+                    .or_default()
+                    .push_back((blob_id, blob));
+                self.acks.insert(
+                    *id,
+                    PendingAck {
+                        blob_id,
+                        saved: false,
+                    },
+                );
+                self.dirty = true;
+                Step::Got(true)
+            }
+            Ok(Response::Empty) => {
+                self.lost.remove(id);
+                Step::Empty
+            }
+            Ok(Response::Err(pm_proto::ErrorCode::Refused)) => {
+                self.lost.insert(*id);
+                self.acks.remove(id);
+                Step::Lost
+            }
+            Ok(_) | Err(Unreachable) => Step::Failed,
+        }
     }
 
     /// Crée une réserve (NEW puis KEY, signés par sa graine) ; renvoie son identifiant de lecture une
@@ -675,42 +772,58 @@ impl Courier {
         Some(created.recv_id)
     }
 
-    /// Vide puis détruit une file retirée. Renvoie (blobs relevés, détruite). Rien n'est détruit tant
-    /// que le relais n'a pas répondu « vide » (entrée pleine, relais injoignable : nouvel essai).
-    fn retire_queue(&mut self, net: &mut dyn Network, id: &RecvId) -> (usize, bool) {
-        let mut received = 0usize;
-        let mut empty = false;
-        for _ in 0..RETIRE_DRAIN_ROUNDS {
-            let c = self.collect(net, id);
-            received = received.saturating_add(c.received);
-            if c.empty {
-                empty = true;
-                break;
-            }
-            // Refusée (déjà disparue), injoignable ou entrée pleine : arrêt.
-            if c.received == 0 {
-                break;
-            }
-        }
-        let Some((relay, key)) = self.recv_target(id) else {
-            return (received, false);
+    /// Un pas du retrait d'une file : un échange de relève par appel (l'état est enregistré entre
+    /// deux), puis destruction une fois que le relais a répondu « vide ». Rien n'est détruit avant
+    /// (entrée pleine, relais injoignable : nouvel essai plus tard). Renvoie le nombre de blobs nouveaux.
+    fn retire_step(&mut self, net: &mut dyn Network, id: &RecvId, now: u64) -> usize {
+        let slot = Slot::Retire(*id);
+        let step = if self.lost.contains(id) {
+            // Déjà disparue au relais : rien à vider ni à détruire.
+            Step::Lost
+        } else {
+            self.exchange(net, id)
         };
-        // Déjà disparue au relais : rien à détruire.
-        let gone = self.lost.contains(id);
-        if !empty && !gone {
-            return (received, false);
+        match step {
+            Step::Got(new) => {
+                let rounds = self.retire_rounds.get(id).copied().unwrap_or(0);
+                if new && rounds < RETIRE_DRAIN_ROUNDS {
+                    self.retire_rounds.insert(*id, rounds.saturating_add(1));
+                    self.due.insert(slot, now);
+                } else {
+                    // Entrée pleine, blob déjà connu (acquittement pas encore enregistré) ou trop de
+                    // tours : la suite plus tard.
+                    self.retire_rounds.remove(id);
+                    self.retry(slot, now);
+                }
+                usize::from(new)
+            }
+            Step::Empty | Step::Lost => {
+                self.retire_rounds.remove(id);
+                let deleted = step == Step::Lost
+                    || self.recv_target(id).is_some_and(|(relay, key)| {
+                        matches!(
+                            net.request(&relay, Command::Del { recv_id: *id }, Some(&key)),
+                            Ok(Response::Ok | Response::Err(pm_proto::ErrorCode::Refused))
+                        )
+                    });
+                if deleted {
+                    self.retired.insert(*id, true);
+                    self.lost.insert(*id);
+                    self.acks.remove(id);
+                    self.owed.remove(id);
+                    self.due.remove(&Slot::Recv(*id));
+                    self.pause_at.remove(&Slot::Recv(*id));
+                } else {
+                    self.retry(slot, now);
+                }
+                0
+            }
+            Step::Failed => {
+                self.retire_rounds.remove(id);
+                self.retry(slot, now);
+                0
+            }
         }
-        let deleted = gone
-            || matches!(
-                net.request(&relay, Command::Del { recv_id: *id }, Some(&key)),
-                Ok(Response::Ok | Response::Err(pm_proto::ErrorCode::Refused))
-            );
-        if deleted {
-            self.retired.insert(*id, true);
-            self.lost.insert(*id);
-            self.dirty = true;
-        }
-        (received, deleted)
     }
 
     fn deposit(&mut self, net: &mut dyn Network, id: &SendId) {
@@ -740,12 +853,19 @@ impl Courier {
 
     /// État à enregistrer (table, blobs en attente, blobs relevés), **sans aucun horodatage**. Contient
     /// les graines : l'appelant le chiffre (clé du keystore matériel) avant de l'écrire.
-    pub fn save(&self) -> Decoded<Zeroizing<Vec<u8>>> {
+    ///
+    /// L'appelant écrit cet état avant le prochain [`Courier::tick`] : les blobs qu'il contient seront
+    /// acquittés auprès du relais à la relève suivante, pas avant.
+    pub fn save(&mut self) -> Decoded<Zeroizing<Vec<u8>>> {
         let mut w = Writer::default();
         w.u8(STATE_VERSION);
         let written = self.write_state(&mut w);
         let out = Zeroizing::new(std::mem::take(&mut w.buf));
-        written.map(|()| out)
+        written?;
+        for a in self.acks.values_mut() {
+            a.saved = true;
+        }
+        Ok(out)
     }
 
     fn write_state(&self, w: &mut Writer) -> Decoded<()> {
@@ -787,6 +907,13 @@ impl Courier {
         for (id, deleted) in retired {
             w.raw(id.as_bytes());
             w.u8(u8::from(*deleted));
+        }
+        let mut acks: Vec<_> = self.acks.iter().collect();
+        acks.sort_by_key(|(id, _)| *id.as_bytes());
+        w.u16(acks.len())?;
+        for (id, a) in acks {
+            w.raw(id.as_bytes());
+            w.raw(a.blob_id.as_bytes());
         }
         Ok(())
     }
@@ -862,12 +989,37 @@ impl Courier {
                 c.lost.insert(id);
             }
         }
+        let n = r.count(MAX_QUEUES)?;
+        for _ in 0..n {
+            let id = r.recv_id()?;
+            // Lu dans un état enregistré : l'acquittement peut partir dès la prochaine relève.
+            let ack = PendingAck {
+                blob_id: r.blob_id()?,
+                saved: true,
+            };
+            if ack.blob_id.is_zero() || c.is_deleted(&id) || c.acks.insert(id, ack).is_some() {
+                return Err(Malformed);
+            }
+        }
         r.finish()?;
         // Blobs relevés d'une file inconnue (ni table, ni réserve créée) : état invalide.
-        if c.inbox.keys().any(|id| c.recv_target(id).is_none()) {
+        if c.inbox
+            .keys()
+            .chain(c.acks.keys())
+            .any(|id| c.recv_target(id).is_none())
+        {
             return Err(Malformed);
         }
         c.reschedule_all(now);
+        // Le facteur redémarre : le premier créneau de chaque file rattrape l'arriéré.
+        c.catch_up = c
+            .all_slots()
+            .into_iter()
+            .filter_map(|s| match s {
+                Slot::Recv(id) => Some(id),
+                _ => None,
+            })
+            .collect();
         Ok(c)
     }
 }

@@ -761,21 +761,26 @@ internal const val RHYTHM_EXPLANATION =
         "Le prix : des données et de la batterie, pour chaque conversation, même sans message. Les " +
         "chiffres de batterie sont estimés (pas encore mesurés sur téléphone)."
 
-/** Description d'un rythme : délai, données (calculées) et batterie (estimée). */
+/**
+ * Description d'un rythme : délai, données et batterie (estimée). Les chiffres de données sont ceux
+ * mesurés par `courier/tests/cost.rs` (facteur réel, tailles réelles des blocs, hors surcoût de Tor).
+ */
 internal fun modeCost(mode: CourierMode): String = when (mode) {
     CourierMode.DISCREET ->
         "Un dépôt toutes les 5 minutes en moyenne par conversation (délai d'envoi : 5 minutes en " +
-            "moyenne), relève toutes les 2 min 30. Données : environ 28 Mio par jour et par conversation. " +
+            "moyenne), relève toutes les 2 min 30. Données : environ 23 Mio par jour et par conversation. " +
             "Batterie : estimée faible à moyenne."
     CourierMode.BALANCED ->
         "Un dépôt toutes les minutes en moyenne par conversation (délai d'envoi : 1 minute en moyenne), " +
-            "relève toutes les 30 secondes. Données : environ 135 Mio par jour et par conversation. " +
+            "relève toutes les 30 secondes. Données : environ 117 Mio par jour et par conversation. " +
             "Batterie : estimée moyenne à élevée."
     CourierMode.FAST ->
         "Attention, moins discret : envoi immédiat, sans message factice. Le relais voit à quels moments " +
             "vous écrivez ; s'il héberge aussi les files de votre contact, il peut relier vos deux files, " +
-            "donc savoir que vous vous parlez (vérifié par simulation). Relève " +
-            "toutes les 30 secondes. Données : environ 90 Mio par jour et par conversation. Batterie : " +
+            "donc savoir que vous vous parlez (vérifié par simulation). De plus, quelqu'un qui observe " +
+            "votre connexion (opérateur, Wi-Fi, fournisseur d'accès) voit le moment de chaque envoi, " +
+            "sans savoir à qui ni ce qu'il contient. Relève " +
+            "toutes les 30 secondes. Données : environ 94 Mio par jour et par conversation. Batterie : " +
             "estimée moyenne. Notification « Nouveau message possible » quand l'application est verrouillée."
 }
 
@@ -986,7 +991,7 @@ internal const val ROTATION_EXPLANATION =
     "Chaque conversation reçoit une nouvelle file à un moment aléatoire qui lui est propre (le facteur " +
         "la crée, même téléphone verrouillé) ; elle est annoncée au contact à l'ouverture suivante. " +
         "Pendant la transition (en général quelques heures), l'ancienne file est encore relevée : en " +
-        "Discret, environ 18 Mio de plus par conversation et par jour de transition."
+        "Discret, environ 19 Mio de plus par conversation et par jour de transition."
 
 /** Durée lisible. */
 internal fun duration(secs: Long): String = when {

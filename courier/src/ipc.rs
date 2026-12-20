@@ -4,7 +4,7 @@
 //! vers le facteur.
 
 use pm_proto::{
-    BLOCK_LEN, Blob, BlobId, Command, PUB_LEN, RecvId, RelayAddress, Response, SendId,
+    Blob, BlobId, Command, PUB_LEN, RecvId, RelayAddress, Response, SMALL_BLOCK_LEN, SendId,
     SessionNonce, SignedCommand,
 };
 
@@ -12,7 +12,7 @@ use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::table::{MAX_QUEUES, Table};
 
 /// Version du format (2 : files de réserve, retrait différé, pauses leurres).
-pub const IPC_VERSION: u8 = 2;
+pub const IPC_VERSION: u8 = 3;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;
@@ -194,12 +194,12 @@ impl Request {
             Self::Prepare { relay, command } => {
                 w.u8(REQ_PREPARE);
                 w.relay(relay)?;
-                w.raw(&SignedCommand::unsigned(command.clone()).encode()[..]);
+                w.block(&SignedCommand::unsigned(command.clone()).encode())?;
             }
             Self::Submit { ticket, signed } => {
                 w.u8(REQ_SUBMIT);
                 w.u64(*ticket);
-                w.raw(&signed.encode()[..]);
+                w.block(&signed.encode())?;
             }
             Self::TakePending { send_id } => {
                 w.u8(REQ_TAKE_PENDING);
@@ -232,7 +232,7 @@ impl Request {
             },
             REQ_PREPARE => {
                 let relay = r.relay()?;
-                let signed = SignedCommand::decode(r.take(BLOCK_LEN)?).map_err(|_| Malformed)?;
+                let signed = SignedCommand::decode(r.block()?).map_err(|_| Malformed)?;
                 // Seule une commande nue est acceptée ici (aucune signature transmise pour rien).
                 if signed != SignedCommand::unsigned(signed.command().clone()) {
                     return Err(Malformed);
@@ -244,7 +244,7 @@ impl Request {
             }
             REQ_SUBMIT => Self::Submit {
                 ticket: r.u64()?,
-                signed: SignedCommand::decode(r.take(BLOCK_LEN)?).map_err(|_| Malformed)?,
+                signed: SignedCommand::decode(r.block()?).map_err(|_| Malformed)?,
             },
             REQ_TAKE_PENDING => Self::TakePending {
                 send_id: r.send_id()?,
@@ -287,7 +287,7 @@ impl Reply {
             }
             Self::Response(resp) => {
                 w.u8(REP_RESPONSE);
-                w.raw(&resp.encode()[..]);
+                w.block(&resp.encode(SMALL_BLOCK_LEN))?;
             }
             Self::Blobs(blobs) => {
                 if blobs.len() > MAX_TAKEN {
@@ -334,9 +334,7 @@ impl Reply {
                 nonce: SessionNonce::from_bytes(r.array()?),
                 pow_bits: r.u8()?,
             },
-            REP_RESPONSE => {
-                Self::Response(Response::decode(r.take(BLOCK_LEN)?).map_err(|_| Malformed)?)
-            }
+            REP_RESPONSE => Self::Response(Response::decode(r.block()?).map_err(|_| Malformed)?),
             REP_BLOBS => {
                 let n = r.count(MAX_TAKEN)?;
                 let mut blobs = Vec::with_capacity(n);

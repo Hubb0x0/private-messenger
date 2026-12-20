@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use pm_courier::courier::{
-    DRAIN_PER_SLOT, MAX_INBOX_PER_QUEUE, MAX_PENDING_PER_QUEUE, Network, Prepared, Unreachable,
+    CATCH_UP_EXCHANGES, EXCHANGES_PER_SLOT, LATE_MS, MAX_INBOX_PER_QUEUE, MAX_PENDING_PER_QUEUE,
+    Network, Prepared, Unreachable,
 };
 use pm_courier::ipc::MAX_TAKEN;
 use pm_courier::{
@@ -34,6 +35,8 @@ struct FakeNet {
     seen: Vec<&'static str>,
     /// Files relevées, dans l'ordre (pour mesurer le rythme de chaque file).
     recvs: Vec<RecvId>,
+    /// Acquittement porté par chaque relève, dans l'ordre.
+    acks: Vec<Option<BlobId>>,
 }
 
 impl FakeNet {
@@ -49,6 +52,7 @@ impl FakeNet {
             next_ticket: 1,
             seen: Vec::new(),
             recvs: Vec::new(),
+            acks: Vec::new(),
         }
     }
 
@@ -58,7 +62,6 @@ impl FakeNet {
             Command::Key { .. } => "KEY",
             Command::Send { .. } => "SEND",
             Command::Recv { .. } => "RECV",
-            Command::Ack { .. } => "ACK",
             Command::Del { .. } => "DEL",
             _ => "AUTRE",
         }
@@ -83,8 +86,9 @@ impl Network for FakeNet {
         key: Option<&AuthKey>,
     ) -> Result<Response, Unreachable> {
         // Relèves notées même réseau coupé : seul le rythme du facteur compte pour ces mesures.
-        if let Command::Recv { recv_id } = &command {
+        if let Command::Recv { recv_id, ack } = &command {
             self.recvs.push(*recv_id);
+            self.acks.push(*ack);
         }
         if self.down {
             return Err(Unreachable);
@@ -199,23 +203,38 @@ fn set(c: &mut Courier, net: &mut FakeNet, t: Table, now: u64) {
     assert_eq!(c.apply(net, Request::SetTable(t), now), Reply::Ok);
 }
 
-/// Avance l'horloge jusqu'au prochain créneau et l'exécute.
-fn step(c: &mut Courier, net: &mut FakeNet, now: &mut u64) -> usize {
+/// Avance l'horloge jusqu'au prochain créneau et l'exécute en entier, comme le service : un échange
+/// par appel à `tick`, l'état étant enregistré après chacun.
+fn step(c: &mut Courier, net: &mut dyn Network, now: &mut u64) -> usize {
     *now += c.next_in_ms(*now).unwrap();
-    c.tick(net, *now).received
+    let mut received = c.tick(net, *now).received;
+    c.save().unwrap();
+    while c.mid_slot() {
+        let t = c.tick(net, *now);
+        assert!(!t.fired, "la suite d'un créneau n'est pas un créneau");
+        received += t.received;
+        c.save().unwrap();
+    }
+    received
 }
 
 /// Relève côté destinataire (hors facteur) : tous les blobs présents sur le relais.
 fn drain(net: &mut FakeNet, q: &Queue) -> Vec<Blob> {
     let rk = AuthKey::from_seed(&mut q.recipient.clone());
     let mut out = Vec::new();
-    while let Response::Msg { blob_id, blob } = net.run(Command::Recv { recv_id: q.recv_id }, &rk) {
-        out.push(blob);
-        let ack = Command::Ack {
+    while let Response::Msg { blob_id, blob } = net.run(
+        Command::Recv {
             recv_id: q.recv_id,
-            blob_id,
+            ack: None,
+        },
+        &rk,
+    ) {
+        out.push(blob);
+        let ack = Command::Recv {
+            recv_id: q.recv_id,
+            ack: Some(blob_id),
         };
-        assert_eq!(net.run(ack, &rk), Response::Ok);
+        net.run(ack, &rk);
     }
     out
 }
@@ -355,9 +374,16 @@ fn collected_blobs_are_acknowledged_at_the_relay_and_kept_encrypted_until_unlock
     let mut c = Courier::new();
     let mut now = 0;
     set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
-    assert_eq!(step(&mut c, &mut net, &mut now), 3);
+    // Deux échanges par créneau, un blob au plus par échange ; chaque blob est acquitté par la relève
+    // suivante : le dernier reçu d'un créneau reste au relais jusqu'au créneau d'après.
+    assert_eq!(step(&mut c, &mut net, &mut now), 2);
+    assert_eq!(net.relay.total_blobs(), 2);
+    assert_eq!(step(&mut c, &mut net, &mut now), 1);
     assert_eq!(net.relay.total_blobs(), 0, "acquittés auprès du relais");
     assert_eq!(c.inbox_len(), 3);
+    assert_eq!(net.acks.len(), 4);
+    assert_eq!(net.acks[0], None);
+    assert!(net.acks[1..].iter().all(Option::is_some));
     for i in 0..3 {
         let Reply::Msg { blob_id, blob: got } =
             c.apply(&mut net, Request::Recv { recv_id: q.recv_id }, now)
@@ -377,12 +403,55 @@ fn collected_blobs_are_acknowledged_at_the_relay_and_kept_encrypted_until_unlock
     );
 }
 
+/// RT-18 (attaque) : un observateur réseau compte les échanges de chaque créneau de relève. Avant la
+/// correction, une relève qui trouvait un blob en faisait trois (RECV, ACK, RECV) et une relève vide un
+/// seul : chez le destinataire, les créneaux « longs » suivaient les dépôts de l'expéditeur et reliaient
+/// les deux appareils. Désormais tout créneau fait exactement [`EXCHANGES_PER_SLOT`] relèves, que la file
+/// soit vide, contienne un blob ou en déborde, et rien d'autre.
 #[test]
-fn at_most_a_few_blobs_are_collected_per_slot() {
+fn rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds() {
+    for waiting in [0u8, 1, 2, 3, 10] {
+        let mut net = FakeNet::new();
+        let q = queue(&mut net, 1);
+        let sk = AuthKey::from_seed(&mut q.sender.clone());
+        for i in 0..waiting {
+            let send = Command::Send {
+                send_id: q.send_id,
+                blob: blob(i),
+            };
+            net.run(send, &sk);
+        }
+        let mut c = Courier::new();
+        let mut now = 0;
+        set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
+        let mut collected = 0;
+        for slot in 0..8 {
+            net.seen.clear();
+            collected += step(&mut c, &mut net, &mut now);
+            assert_eq!(
+                net.seen,
+                vec!["RECV"; usize::from(EXCHANGES_PER_SLOT)],
+                "{waiting} blobs en attente, créneau {slot}"
+            );
+        }
+        assert_eq!(
+            collected,
+            usize::from(waiting),
+            "tout finit par être relevé"
+        );
+    }
+    assert_eq!(EXCHANGES_PER_SLOT, 2, "décision du propriétaire (A2)");
+}
+
+/// Un blob n'est acquitté auprès du relais qu'une fois l'état qui le contient rendu pour enregistrement :
+/// sans enregistrement entre deux échanges, le relais rend le même blob (non rangé deux fois) au lieu
+/// d'en perdre un sur un arrêt brutal. La forme du créneau ne change pas pour autant.
+#[test]
+fn a_blob_is_acknowledged_only_after_the_state_was_saved() {
     let mut net = FakeNet::new();
     let q = queue(&mut net, 1);
     let sk = AuthKey::from_seed(&mut q.sender.clone());
-    for i in 0..10 {
+    for i in 0..3 {
         let send = Command::Send {
             send_id: q.send_id,
             blob: blob(i),
@@ -392,12 +461,96 @@ fn at_most_a_few_blobs_are_collected_per_slot() {
     let mut c = Courier::new();
     let mut now = 0;
     set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
-    assert_eq!(step(&mut c, &mut net, &mut now), DRAIN_PER_SLOT);
+    // Créneau entier sans aucun enregistrement.
+    now += c.next_in_ms(now).unwrap();
+    assert_eq!(c.tick(&mut net, now).received, 1);
+    assert!(c.mid_slot());
+    assert_eq!(
+        c.next_in_ms(now),
+        Some(0),
+        "la suite du créneau est immédiate"
+    );
+    assert_eq!(c.tick(&mut net, now).received, 0, "même blob rendu");
+    assert!(!c.mid_slot());
+    assert_eq!(net.acks, vec![None, None]);
+    assert_eq!(net.relay.total_blobs(), 3, "rien d'acquitté");
+    assert_eq!(c.inbox_len(), 1);
+    // Arrêt brutal ici : l'état jamais enregistré est perdu, le blob est toujours au relais.
+    // Avec enregistrement : l'acquittement part à la relève suivante, et survit à un redémarrage.
+    let saved = c.save().unwrap();
+    let mut c = Courier::load(&saved, now).unwrap();
+    assert_eq!(*c.save().unwrap(), *saved);
+    now += c.next_in_ms(now).unwrap();
+    assert_eq!(c.tick(&mut net, now).received, 1);
+    assert!(net.acks[2].is_some(), "acquittement relu de l'état");
+    assert_eq!(net.relay.total_blobs(), 2);
+    // Le principal a déjà lu et retiré le blob : s'il est rendu à nouveau, il n'est pas rangé.
+    let Reply::Msg { blob_id, .. } = c.apply(&mut net, Request::Recv { recv_id: q.recv_id }, now)
+    else {
+        panic!()
+    };
+    let ack = Request::Ack {
+        recv_id: q.recv_id,
+        blob_id,
+    };
+    c.apply(&mut net, ack, now);
+    let held = c.inbox_len();
+    while c.mid_slot() {
+        assert_eq!(c.tick(&mut net, now).received, 0);
+    }
+    assert_eq!(c.inbox_len(), held);
+}
+
+/// Rattrapage : après un redémarrage du facteur, ou un créneau exécuté avec plus d'une heure de retard
+/// (processus suspendu), le premier créneau de chaque file fait un nombre d'échanges plus grand mais
+/// fixe, indépendant du contenu de la file ; l'arrêt du facteur est de toute façon visible du réseau.
+#[test]
+fn catch_up_after_an_interruption_has_a_fixed_shape_too() {
+    for waiting in [0u8, 3, 20] {
+        let mut net = FakeNet::new();
+        let q = queue(&mut net, 1);
+        let sk = AuthKey::from_seed(&mut q.sender.clone());
+        let mut c = Courier::new();
+        let mut now = 0;
+        set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
+        step(&mut c, &mut net, &mut now);
+        for i in 0..waiting {
+            let send = Command::Send {
+                send_id: q.send_id,
+                blob: blob(i),
+            };
+            net.run(send, &sk);
+        }
+        // Redémarrage.
+        let mut c = Courier::load(&c.save().unwrap(), now).unwrap();
+        net.seen.clear();
+        let got = step(&mut c, &mut net, &mut now);
+        assert_eq!(net.seen, vec!["RECV"; usize::from(CATCH_UP_EXCHANGES)]);
+        assert_eq!(got, usize::from(waiting.min(CATCH_UP_EXCHANGES)));
+        // Créneau suivant : forme normale.
+        net.seen.clear();
+        step(&mut c, &mut net, &mut now);
+        assert_eq!(net.seen, vec!["RECV"; usize::from(EXCHANGES_PER_SLOT)]);
+        // Créneau très en retard : rattrapage, une fois.
+        now += c.next_in_ms(now).unwrap() + LATE_MS;
+        net.seen.clear();
+        c.tick(&mut net, now);
+        c.save().unwrap();
+        while c.mid_slot() {
+            c.tick(&mut net, now);
+            c.save().unwrap();
+        }
+        assert_eq!(net.seen, vec!["RECV"; usize::from(CATCH_UP_EXCHANGES)]);
+        net.seen.clear();
+        step(&mut c, &mut net, &mut now);
+        assert_eq!(net.seen, vec!["RECV"; usize::from(EXCHANGES_PER_SLOT)]);
+    }
 }
 
 /// Réseau qui rend sans fin des blobs neufs (relais qui inonde une file).
 struct Flood {
     recvs: usize,
+    acks: usize,
     n: u64,
 }
 
@@ -409,8 +562,9 @@ impl Network for Flood {
         _: Option<&AuthKey>,
     ) -> Result<Response, Unreachable> {
         Ok(match c {
-            Command::Recv { .. } => {
+            Command::Recv { ack, .. } => {
                 self.recvs += 1;
+                self.acks += usize::from(ack.is_some());
                 self.n += 1;
                 let mut id = [0u8; 16];
                 id[..8].copy_from_slice(&self.n.to_be_bytes());
@@ -430,24 +584,48 @@ impl Network for Flood {
     }
 }
 
-/// Plafond B : au-delà de 512 blobs gardés pour une conversation, la file n'est plus relevée (et rien
-/// n'est effacé).
+/// Plafond B : au-delà de 512 blobs gardés pour une conversation, plus rien n'est pris de la file (et
+/// rien n'est effacé ni acquitté). Depuis A2 les échanges continuent, pour que le créneau garde sa forme
+/// (RT-18) : le blob rendu par le relais est écarté sans acquittement, le relais le rendra plus tard.
 #[test]
-fn a_full_inbox_stops_polling_that_queue_without_deleting_anything() {
+fn a_full_inbox_takes_nothing_more_from_that_queue_and_deletes_nothing() {
     let mut net = FakeNet::new();
     let q = queue(&mut net, 1);
     let mut c = Courier::new();
     let mut now = 0;
     set(&mut c, &mut net, table(Mode::Balanced, &[&q], &[]), now);
-    let mut flood = Flood { recvs: 0, n: 0 };
-    for _ in 0..(MAX_INBOX_PER_QUEUE / DRAIN_PER_SLOT + 10) {
-        now += c.next_in_ms(now).unwrap();
-        c.tick(&mut flood, now);
+    let mut flood = Flood {
+        recvs: 0,
+        acks: 0,
+        n: 0,
+    };
+    let slots = MAX_INBOX_PER_QUEUE / usize::from(EXCHANGES_PER_SLOT) + 10;
+    for _ in 0..slots {
+        step(&mut c, &mut flood, &mut now);
     }
     assert_eq!(c.inbox_len(), MAX_INBOX_PER_QUEUE);
     assert_eq!(
-        flood.recvs, MAX_INBOX_PER_QUEUE,
-        "plus aucune relève une fois plein"
+        flood.recvs,
+        slots * usize::from(EXCHANGES_PER_SLOT),
+        "la forme des créneaux ne change pas une fois plein"
+    );
+    assert_eq!(
+        flood.acks, MAX_INBOX_PER_QUEUE,
+        "seuls les blobs gardés sont acquittés"
+    );
+    // Le principal vide l'entrée : la relève reprend.
+    while let Reply::Msg { blob_id, .. } =
+        c.apply(&mut flood, Request::Recv { recv_id: q.recv_id }, now)
+    {
+        let ack = Request::Ack {
+            recv_id: q.recv_id,
+            blob_id,
+        };
+        c.apply(&mut flood, ack, now);
+    }
+    assert_eq!(
+        step(&mut c, &mut flood, &mut now),
+        usize::from(EXCHANGES_PER_SLOT)
     );
 }
 
@@ -686,7 +864,7 @@ fn saved_state_contains_no_time_and_round_trips() {
     }
     assert_eq!(*c.save().unwrap(), *first, "rien ne dépend du temps");
 
-    let loaded = Courier::load(&first, 77).unwrap();
+    let mut loaded = Courier::load(&first, 77).unwrap();
     assert_eq!(*loaded.save().unwrap(), *first);
     assert_eq!(loaded.mode(), Mode::Balanced);
     assert!(
@@ -741,7 +919,7 @@ fn every_slot_and_only_slots_or_requests_ask_for_a_save() {
 }
 
 /// Réveil UnifiedPush (option, désactivée par défaut) : le facteur relève une fois chaque file de
-/// réception, avec les mêmes bornes qu'un créneau, sans déplacer les créneaux prévus ni rien déposer.
+/// réception, avec la même forme qu'un créneau, sans déplacer les créneaux prévus ni rien déposer.
 #[test]
 fn a_wake_collects_every_queue_once_without_moving_slots() {
     let mut net = FakeNet::new();
@@ -769,8 +947,19 @@ fn a_wake_collects_every_queue_once_without_moving_slots() {
     c.take_dirty();
     let before = c.next_in_ms(now);
     let sends = net.seen.iter().filter(|c| **c == "SEND").count();
-    assert_eq!(c.collect_now(&mut net), 2 * DRAIN_PER_SLOT);
-    assert_eq!(c.inbox_len(), 2 * DRAIN_PER_SLOT);
+    net.seen.clear();
+    // Premier échange de chaque file tout de suite ; la suite après enregistrement, par `tick`.
+    assert_eq!(c.collect_now(&mut net), 2);
+    c.save().unwrap();
+    while c.mid_slot() {
+        assert_eq!(c.next_in_ms(now), Some(0));
+        let t = c.tick(&mut net, now);
+        assert!(!t.fired);
+        c.save().unwrap();
+    }
+    let per_queue = usize::from(EXCHANGES_PER_SLOT);
+    assert_eq!(net.seen, vec!["RECV"; 2 * per_queue]);
+    assert_eq!(c.inbox_len(), 2 * per_queue);
     assert_eq!(c.next_in_ms(now), before, "créneaux inchangés");
     let after = net.seen.iter().filter(|c| **c == "SEND").count();
     assert_eq!(after, sends, "aucun dépôt");
@@ -1006,7 +1195,13 @@ fn a_retired_queue_is_drained_then_deleted_at_a_random_time() {
     assert!(now > start, "destruction différée");
     let rk = AuthKey::from_seed(&mut a.recipient.clone());
     assert_eq!(
-        net.run(Command::Recv { recv_id: a.recv_id }, &rk),
+        net.run(
+            Command::Recv {
+                recv_id: a.recv_id,
+                ack: None
+            },
+            &rk
+        ),
         Response::Err(pm_proto::ErrorCode::Refused),
         "file détruite au relais"
     );
@@ -1058,7 +1253,13 @@ fn a_retired_queue_is_deleted_only_once_fully_drained() {
     assert!(!net.seen.contains(&"DEL"));
     let rk = AuthKey::from_seed(&mut a.recipient.clone());
     assert_eq!(
-        net.run(Command::Recv { recv_id: a.recv_id }, &rk),
+        net.run(
+            Command::Recv {
+                recv_id: a.recv_id,
+                ack: None
+            },
+            &rk
+        ),
         Response::Empty
     );
     while !net.seen.contains(&"DEL") {

@@ -37,15 +37,15 @@ fuzz_target!(|data: &[u8]| {
             0 => Command::New { recipient_pub: key.public(), lifetime: QueueLifetime::Relay, },
             1 => Command::Key { recv_id: r, sender_pub: keys[usize::from(b & 1)].public() },
             2 => Command::Send { send_id: s, blob: blob.clone() },
-            3 => Command::Recv { recv_id: r },
-            4 => Command::Ack { recv_id: r, blob_id: blobs[usize::from(b) % blobs.len()] },
+            3 => Command::Recv { recv_id: r, ack: None },
+            4 => Command::Recv { recv_id: r, ack: Some(blobs[usize::from(b) % blobs.len()]) },
             5 => Command::Del { recv_id: r },
             6 => {
                 hour = hour.saturating_add(u64::from(b % 4));
                 st.sweep(hour);
                 continue;
             }
-            _ => Command::Recv { recv_id: RecvId::from_bytes([b; 32]) },
+            _ => Command::Recv { recv_id: RecvId::from_bytes([b; 32]), ack: None },
         };
         let signed = if b & 0x80 != 0 {
             SignedCommand::unsigned(cmd)

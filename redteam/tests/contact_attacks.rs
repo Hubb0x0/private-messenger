@@ -47,7 +47,9 @@ fn hostile_wake_relay(hello: Option<u8>) -> RelayAddress {
                         nonce: SessionNonce::from_bytes([1; 32]),
                         pow_bits: bits,
                     };
-                    s.write_all(&h.encode()[..]).await.unwrap();
+                    s.write_all(&h.encode(pm_proto::SMALL_BLOCK_LEN))
+                        .await
+                        .unwrap();
                 }
                 held.push(s);
             }

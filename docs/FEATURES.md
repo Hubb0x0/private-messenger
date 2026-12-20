@@ -10,7 +10,9 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
   invalide ou illisible → message générique, code de sortie 1. Tout autre argument → usage, code 2.
 - Service de files (PROTOCOL §3.2) : création (`NEW`), enregistrement ou remplacement de la clé d'envoi
   par le destinataire (`KEY`), dépôt
-  (`SEND`), lecture (`RECV`), acquittement (`ACK`), destruction (`DEL`) ; blocs de 16 Kio dans les deux sens.
+  (`SEND`), lecture (`RECV`, qui acquitte au passage le blob reçu à la relève précédente ; pas de commande
+  d'acquittement séparée), destruction (`DEL`). Deux tailles de bloc fixées par la commande seule :
+  498 octets (contrôle) et 16 Kio (dépôt, toute réponse à une relève) — protocole v2.
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
   destinataire détruites après `queue_inactivity_days`, ou plus tôt si le destinataire a demandé la classe
   d'inactivité 7 ou 30 jours à la création (`NEW`, tâche 17) ; vérification toutes les 10 minutes.
@@ -163,7 +165,7 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   changement de clé d'un contact (`IdentityChanged` : alerte, envoi bloqué jusqu'à validation), ignore les
   messages factices et tout blob illisible ou inattendu (type inconnu, mauvaise version, champ en trop),
   détruit les invitations expirées et efface leurs pré-clés. Un message reçu ne déclenche jamais d'autre
-  commande que `RECV` / `ACK` (aucune commande à distance, règle A4).
+  commande que `RECV` (aucune commande à distance, règle A4).
 - `Messenger::send(lien, contact, message)` : envoie un message applicatif (`NotReady` avant la fin de la
   poignée de main) ; chaque dépôt est signé par la clé d'envoi de la file.
 - `Messenger::delete_contact` : détruit la file de réception sur le relais et oublie session et clés.
@@ -259,8 +261,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   `relay_warning()` (un seul relais, ou deux sens sur le même relais), `set_decoy_pauses(n)` /
   `decoy_pauses()` (pauses leurres du facteur, 0 par défaut, 3 au plus).
 - `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
-  `handle(requête, maintenant_ms)`, `tick`, `next_in_ms`, `collect_now` (réveil), `take_state`
-  (état à chiffrer, sans horodatage), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
+  `handle(requête, maintenant_ms)`, `tick` (un échange par appel), `next_in_ms`, `collect_now` (réveil),
+  `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
   debug). Seul détenteur du client Tor (`pm-transport`).
 - `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
   (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
@@ -520,8 +522,14 @@ par `tests/courier_deps.rs`, mémoire vérifiée par `tests/courier_process.rs`)
   (`courier/fuzz`, cibles `ipc` et `state`).
 - `courier` : créneaux (Discret 5 min, Équilibré 1 min, Rapide en relève), dépôt réel ou factice
   indistinguable à chaque créneau, relève de chaque file, boîte de réception de blobs **encore chiffrés**,
-  `collect_now` (réveil UnifiedPush : une relève, sans déplacer les créneaux), état à sauvegarder après
-  chaque créneau (le rythme des écritures ne révèle pas les vrais dépôts).
+  `collect_now` (réveil UnifiedPush : le premier échange de chaque file, le second par `tick`, sans
+  déplacer les créneaux), état à sauvegarder après chaque appel à `tick` (le rythme des écritures ne
+  révèle pas les vrais dépôts).
+- Relève de forme fixe (A2, RT-18) : exactement deux échanges `RECV` par créneau (`EXCHANGES_PER_SLOT`),
+  file vide ou non ; huit (`CATCH_UP_EXCHANGES`) au premier créneau de chaque file après un arrêt du
+  facteur ; `tick` exécute un échange par appel et `mid_slot` dit s'il en reste ; un blob n'est acquitté
+  auprès du relais (par l'échange suivant) qu'après `save`. Coût et latence mesurés par
+  `courier/tests/cost.rs`.
 - Aucun journal, aucun horodatage écrit (décision du propriétaire, ajout 4).
 
 ## Transport (`pm-transport`)

@@ -106,7 +106,7 @@ preuve de travail (§9) ; ensuite, seuls les dépôts signés par `sender_auth` 
 Connexion : à l'ouverture, le relais envoie un bloc `HELLO` contenant un **nonce de session** aléatoire de
 32 octets suivi de la **difficulté** de la preuve de travail (1 octet, 0 à 28, §9). Toute commande
 authentifiée est signée (Ed25519) sur :
-`"pm-relay-v1" || nonce_de_session || cmd || corps_sans_signature` — une signature n'est donc valable que
+`"pm-relay-v2" || nonce_de_session || cmd || corps_sans_signature` — une signature n'est donc valable que
 pour une connexion (pas de rejeu d'une connexion à l'autre). Toute commande se termine par
 `sig(64) ‖ preuve_de_travail(u64)` ; la preuve est nulle et ignorée quand elle n'est pas exigée.
 
@@ -115,16 +115,19 @@ pour une connexion (pas de rejeu d'une connexion à l'autre). Toute commande se 
 | `NEW` 0x01 | `recipient_pub`(32) ‖ classe d'inactivité(1) ‖ sig(64) ‖ pow(8) | clé du destinataire (preuve de possession) + preuve de travail | `IDS` | crée la file, renvoie `recv_id`(32) ‖ `send_id`(32) |
 | `KEY` 0x02 | `recv_id` ‖ `sender_pub`(32) ‖ sig | destinataire | `OK` | enregistre ou remplace la clé d'envoi (seul le destinataire le peut ; l'ancienne clé est aussitôt refusée) |
 | `SEND` 0x03 | `send_id` ‖ blob(`BLOB_LEN`) ‖ sig ‖ pow | expéditeur (sig nulle tolérée pour l'unique premier dépôt sans clé, avec preuve de travail) | `OK` | dépose un blob |
-| `RECV` 0x04 | `recv_id` ‖ sig | destinataire | `MSG` ou `EMPTY` | renvoie le plus ancien blob non acquitté : `blob_id`(16) ‖ blob |
-| `ACK` 0x05 | `recv_id` ‖ `blob_id`(16) ‖ sig | destinataire | `OK` | supprime ce blob |
+| `RECV` 0x04 | `recv_id` ‖ `ack_blob_id`(16) ‖ sig | destinataire | `MSG` ou `EMPTY` | supprime le blob `ack_blob_id` s'il est dans la file (identifiant nul : aucun ; identifiant inconnu : ignoré), puis renvoie le plus ancien blob restant : `blob_id`(16, jamais nul) ‖ blob |
 | `DEL` 0x06 | `recv_id` ‖ sig | destinataire | `OK` | détruit la file et ses blobs |
+
+Il n'y a **pas de commande d'acquittement** (protocole v2, A2) : un blob reçu est acquitté par la relève
+suivante de la même file. Une relève a ainsi toujours la même forme, que la file soit vide ou non (red team
+RT-18). Sans acquittement, le relais rend le même blob à chaque relève.
 
 Réponses : `HELLO` 0x80, `OK` 0x81, `IDS` 0x82, `MSG` 0x83, `EMPTY` 0x84, `ERR` 0x85 (corps : 1 octet,
 `1` = refusé, `2` = mal formé, `3` = quota). « Refusé » couvre indistinctement file inexistante, signature
 invalide, preuve de travail absente ou insuffisante et opération non permise (pas d'oracle sur l'existence d'une file).
 
 - **TTL** : tout blob non récupéré est effacé après 14 jours *(configurable, plafond dur 14 jours)* ; une
-  file que son destinataire ne relève plus (`RECV`/`ACK`/`KEY`/`DEL` signés ; un dépôt ne compte pas) est
+  file que son destinataire ne relève plus (`RECV`/`KEY`/`DEL` signés ; un dépôt ne compte pas) est
   détruite après la plus courte de deux durées : la limite du relais (`queue_inactivity_days`, défaut
   90 jours) et la **classe d'inactivité** demandée dans `NEW` (0 = limite du relais, 1 = 7 jours,
   2 = 30 jours ; toute autre valeur est mal formée). C'est l'**expiration de l'identité** : un utilisateur
@@ -287,7 +290,7 @@ demande de renouvellement (une file déplacée en réponse, au plus une fois par
 message reçu ne produit qu'un événement local (message, modification, suppression, accusé,
 réglage éphémère). Il ne déclenche ni envoi, ni export, ni effacement, ni changement de réglage de
 sécurité (le réglage éphémère est une préférence partagée de la conversation, §6, affichée dans
-l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : les seules commandes émises lors d'une relève sont `RECV` et `ACK`. Un message dont la clé
+l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : la seule commande émise lors d'une relève est `RECV`. Un message dont la clé
 d'identité diffère de celle du contact produit l'événement local `IdentityChanged` (alerte) et bloque
 l'envoi vers ce contact (§2).
 
@@ -298,18 +301,33 @@ magasins libsignal en mémoire n'effacent pas les anciens octets (voir `docs/AUD
 
 ## 5. Format des blocs sur le réseau (implémenté, tâches 7 et 13)
 
-Toute requête et toute réponse client ↔ relais a **exactement** la même taille : `BLOCK_LEN = 16 384`
-octets.
+Toute requête et toute réponse client ↔ relais est un bloc de taille fixe, parmi **deux tailles
+seulement** (protocole v2, A2) :
+
+- **petit bloc**, `SMALL_BLOCK_LEN = 498` octets — exactement la charge utile d'une cellule Tor
+  `RELAY_DATA` (en dessous, Tor complète de toute façon) : `HELLO`, `NEW`, `KEY`, `RECV`, `DEL`, les
+  commandes de réveil sauf l'inscription, et les réponses `OK`, `IDS`, `WAKE_ID`, `ERR` ;
+- **grand bloc**, `BLOCK_LEN = 16 384` octets : `SEND`, l'inscription de réveil (adresse jusqu'à 1 000
+  octets), et **toute réponse à `RECV`** — `MSG`, `EMPTY` **et `ERR`**, complétés à 16 Kio.
+
+La taille n'est jamais choisie d'après le contenu : celle d'une commande est fixée par son code (le relais
+lit un petit bloc, y lit version et code, puis le reste si le code est celui d'un grand bloc), celle d'une
+réponse par la commande à laquelle elle répond (le client sait donc quoi lire avant de lire). Une réponse
+`EMPTY` de petite taille ferait de toute grosse réponse la preuve qu'il y avait un blob : c'est exclu.
 
 ```
-Bloc = version(u8 = 1) ‖ cmd(u8) ‖ body_len(u16) ‖ corps ‖ zéros jusqu'à BLOCK_LEN
+Bloc = version(u8 = 2) ‖ cmd(u8) ‖ body_len(u16) ‖ corps ‖ zéros jusqu'à la taille du bloc
 ```
 
-Décodage strict : taille exacte, version connue, commande connue, `body_len ≤ BLOCK_LEN − 4`, padding nul,
-longueur du corps exacte pour la commande. Toute violation ⇒ `ERR` « mal formé ».
+Décodage strict : taille exacte pour ce code, version connue, commande connue, padding nul, longueur du
+corps exacte pour la commande. Toute violation ⇒ `ERR` « mal formé » (petit bloc), puis fermeture.
 
-Uniformité vérifiée de bout en bout (tâche 13) : sur chaque connexion, le client n'écrit et ne lit que des
-blocs entiers (le relais envoie `HELLO`, puis exactement une réponse par requête), quels que soient la
+Ce qu'un observateur du réseau distingue : un dépôt (gros vers le relais) d'une relève (gros vers le
+client). Les instants des deux sont tirés au hasard par le facteur, indépendamment de l'activité (§12),
+sauf en mode Rapide où chaque vrai envoi est visible individuellement (dit dans l'application).
+
+Uniformité vérifiée de bout en bout (tâche 13, `tests/tests/link.rs`) : sur chaque connexion, le client
+n'écrit et ne lit que des blocs entiers de ces deux tailles (le relais envoie `HELLO`, puis exactement une réponse par requête), quels que soient la
 commande, la longueur du message ou le bruit ; chaque bloc est vidé (`flush`) aussitôt écrit. Les messages
 applicatifs ont tous la même taille avant chiffrement (§6), donc tous les blobs aussi (`BLOB_LEN`).
 
@@ -576,10 +594,21 @@ processus facteur).
   toutes les 150 s en moyenne ; Équilibré : 60 s et 30 s ; Rapide : dépôt immédiat sans factice, relève
   30 s. À chaque créneau de dépôt : le plus ancien vrai blob de la file, sinon (Discret, Équilibré) un
   blob aléatoire de même taille (`BLOB_LEN`), indiscernable pour le relais et jeté sans bruit par le
-  destinataire (déchiffrement de file impossible). À chaque créneau de relève : jusqu'à 4 blobs, gardés
-  tels quels (chiffrés) jusqu'au déverrouillage. Mettre un blob en attente ne déplace jamais un créneau.
-- **Bornes** : 512 blobs en attente et 512 relevés par file, 2 048 et 4 096 au total ; au-delà, la file
-  n'est plus relevée (rien n'est perdu côté relais) et la sortie répond `plein`.
+  destinataire (déchiffrement de file impossible). Mettre un blob en attente ne déplace jamais un créneau.
+- **Forme d'une relève** (A2, RT-18) : chaque créneau de relève fait **exactement deux échanges**
+  `RECV` → réponse de 16 Kio, que la file soit vide, contienne un blob ou en déborde (un blob au plus par
+  échange, gardé tel quel, chiffré, jusqu'au déverrouillage). Le blob reçu à un échange est acquitté par
+  l'échange suivant, **après** enregistrement de l'état qui le contient (`tick` exécute un échange par
+  appel, l'appelant enregistre entre deux) : un arrêt brutal ne perd jamais un blob que le relais a déjà
+  supprimé ; l'acquittement dû est dans l'état enregistré. Rattrapage : le premier créneau de chaque file
+  après un redémarrage du facteur, ou un créneau exécuté avec plus d'une heure de retard, fait 8 échanges,
+  nombre fixe lui aussi (l'arrêt du facteur est déjà visible du réseau). Coût mesuré
+  (`courier/tests/cost.rs`, hors surcoût de Tor), par conversation et par jour : Discret ≈ 23 Mio,
+  Équilibré ≈ 117 Mio, Rapide ≈ 94 Mio ; latence moyenne 472 s en Discret, 92 s en Équilibré (celle du
+  rythme seul).
+- **Bornes** : 512 blobs en attente et 512 relevés par file, 2 048 et 4 096 au total ; au-delà, plus rien
+  n'est pris de la file — les échanges du créneau ont lieu quand même, pour garder sa forme, mais le blob
+  rendu est écarté sans être acquitté (rien n'est perdu côté relais) — et la sortie répond `plein`.
 - **Commandes signées hors du facteur** (création de file, `KEY`, `DEL`, réveil) : `Prepare` (le facteur
   ouvre la session, rend ticket, nonce et difficulté) puis `Submit` (commande signée et preuve de travail
   faites dans le principal, ticket à usage unique lié à la commande).
@@ -587,11 +616,14 @@ processus facteur).
   retirés au chargement ; enregistrement demandé à **chaque créneau** (réel ou factice) et à chaque requête,
   pour que les dates d'écriture du fichier ne trahissent pas les vrais dépôts. Chiffré par l'application
   (clé du keystore) ; aucun journal.
-- **Réveil UnifiedPush** (option) : le facteur relève une fois chaque file (`collect_now`), sans déplacer
-  les créneaux ni rien déposer ; le jeton est vérifié par le facteur.
+- **Réveil UnifiedPush** (option) : le facteur relève une fois chaque file (`collect_now` puis `tick`),
+  avec la forme d'un créneau (deux échanges), sans déplacer les créneaux ni rien déposer ; le jeton est
+  vérifié par le facteur.
 - **Files de réserve et retraits** (RT-17) : créneau de création par réserve (moyenne `renew_mean_ms`,
   nouvel essai de moyenne 30 min après un échec ; un `KEY` perdu est refait) ; créneau de retrait par file
-  retirée (moyenne 3 h) : relèves enchaînées jusqu'à la réponse « vide », puis `DEL` ; ensuite la relève de
+  retirée (moyenne 3 h) : relèves enchaînées (un échange par appel, 64 au plus, sinon nouvel essai) jusqu'à
+  la réponse « vide », puis `DEL` — le nombre d'échanges de ce retrait dépend de ce qui restait dans
+  l'ancienne file, limite connue (une fois par file et par renouvellement, à un instant aléatoire) ; ensuite la relève de
   cette file répond `Perdue` une fois son entrée vidée. Réserves créées et retraits sont dans l'état
   enregistré (toujours sans horodatage).
 - **Pauses leurres** (option, 0 par défaut, 3 au plus par file et par jour) : début exponentiel propre à
@@ -600,9 +632,10 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 2)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 3)
 
-Trame ≤ 512 Kio : `version u8 (= 2) | type u8 | corps`. Type inconnu, mauvaise version, champ hors bornes
+Trame ≤ 512 Kio : `version u8 (= 3) | type u8 | corps`. Un bloc du protocole relais y est écrit
+`taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
 ```
@@ -616,14 +649,14 @@ Demandes                              corps
 2 Enqueue      send_id 32 | blob (BLOB_LEN)
 3 Recv         recv_id 32
 4 Ack          recv_id 32 | blob_id 32
-5 Prepare      relay_len u8 | relay | commande non signée (bloc de 16 Kio ; signée = refusée)
-6 Submit       ticket u64 | commande signée (bloc de 16 Kio)
+5 Prepare      relay_len u8 | relay | commande non signée (bloc ; signée = refusée)
+6 Submit       ticket u64 | commande signée (bloc)
 7 TakePending  send_id 32
 8 Spares       (vide)
 9 Retire       recv_id 32 (file de la table)
 Réponses
 0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
-0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc de 16 Kio) |
+0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc) |
 0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé |
 0x8b Réserves (n u16 ≤ 512 | n × (clé publique du destinataire 32 | recv_id 32 | send_id 32))
 ```

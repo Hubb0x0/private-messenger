@@ -307,9 +307,14 @@ la mémoire du facteur avec témoins positifs, aucune socket dans le principal),
 | Application tierce sur le téléphone (sans privilège) | Rien : le service du facteur n'est pas exporté et vérifie l'UID appelant ; ses fichiers sont privés à l'application. | — |
 
 ### Limites
-- **Données et batterie** : environ 53 Mio par jour et par conversation en Discret, 230 Mio en
-  Équilibré, 97 Mio en Rapide (dépôts, relèves, accusés, `HELLO` ; étude A2, réduction proposée) ;
-  chaque commande et chaque réponse est un bloc de 16 Kio, plus le surcoût de Tor. Batterie : verrou de réveil partiel permanent, coût **estimé** jusqu'aux mesures sur
+- **Données et batterie** : environ 23 Mio par jour et par conversation en Discret, 117 Mio en
+  Équilibré, 94 Mio en Rapide (mesuré : `courier/tests/cost.rs`, protocole v2 depuis A2 — commandes de
+  contrôle de 498 octets, dépôts et réponses de relève de 16 Kio, deux échanges par relève), plus le
+  surcoût de Tor, à mesurer sur téléphone.
+- **Observateur du réseau** (opérateur, Wi-Fi, FAI) : il voit du trafic Tor et peut y distinguer un dépôt
+  d'une relève par le sens des gros blocs. Toute relève a la même forme, pleine ou vide (RT-18, corrigé).
+  En Discret et Équilibré les instants sont aléatoires et indépendants de l'activité ; **en Rapide il voit
+  le moment de chaque envoi** (pas le destinataire, pas le contenu) : l'application le dit. Batterie : verrou de réveil partiel permanent, coût **estimé** jusqu'aux mesures sur
   téléphone (docs/DEVICE_TESTING.md).
 - **Groupes** : envoi immédiat (décision provisoire du propriétaire) : le relais voit à quels moments un
   membre écrit dans le groupe ; l'application et la documentation l'indiquent.

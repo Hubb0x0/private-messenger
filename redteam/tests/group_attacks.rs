@@ -33,7 +33,6 @@ struct Net {
     full: HashSet<String>,
     recorded: Vec<Response>,
     replay: Vec<Response>,
-    acks_to_fake: usize,
 }
 
 impl RelayLink for Net {
@@ -48,14 +47,10 @@ impl RelayLink for Net {
         }
         let on_r2_recv = relay.as_str() == R2 && matches!(command, Command::Recv { .. });
         if on_r2_recv && let Some(old) = self.replay.pop() {
-            self.acks_to_fake += 1;
             return Ok(old);
         }
-        // Le relais malveillant accepte l'acquittement des blobs rejoués, pour ne rien laisser voir.
-        if relay.as_str() == R2 && matches!(command, Command::Ack { .. }) && self.acks_to_fake > 0 {
-            self.acks_to_fake -= 1;
-            return Ok(Response::Ok);
-        }
+        // L'acquittement d'un blob rejoué voyage dans la relève suivante ; le relais l'ignore
+        // (identifiant déjà acquitté), rien ne laisse voir le rejeu.
         let state = self.relays.get_mut(relay.as_str()).ok_or(Error::Network)?;
         let nonce = state.session_nonce();
         let mut signed = match key {
@@ -86,7 +81,6 @@ fn net() -> Net {
         full: HashSet::new(),
         recorded: Vec::new(),
         replay: Vec::new(),
-        acks_to_fake: 0,
     }
 }
 

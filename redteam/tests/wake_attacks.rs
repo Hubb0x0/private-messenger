@@ -7,7 +7,7 @@
     clippy::panic
 )]
 
-use pm_proto::{AuthKey, BLOCK_LEN, Command, CoverRate, PushTarget, Response, SignedCommand};
+use pm_proto::{AuthKey, Command, CoverRate, PushTarget, Response, SMALL_BLOCK_LEN, SignedCommand};
 use pm_wake::config::Config;
 use pm_wake::push::PushOutcome;
 use pm_wake::server::{PushSink, bind};
@@ -49,7 +49,7 @@ async fn rt01_wake_registration_proof_cannot_be_replayed() {
     let (addr, server) = bind(config, Sink).await.unwrap();
     tokio::spawn(server);
     let mut s = TcpStream::connect(addr).await.unwrap();
-    let mut buf = vec![0u8; BLOCK_LEN];
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     s.read_exact(&mut buf).await.unwrap();
     let Response::Hello { nonce, pow_bits } = Response::decode(&buf).unwrap() else {
         panic!()

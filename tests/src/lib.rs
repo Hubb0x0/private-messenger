@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use pm_core::Error;
 use pm_core::messenger::{RelayAddress, RelayLink};
-use pm_proto::{AuthKey, BLOCK_LEN, Command, Response, SessionNonce, SignedCommand};
+use pm_proto::{AuthKey, Command, Response, SessionNonce, SignedCommand};
 
 /// Le cœur sur un [`pm_transport::Link`], dans le même processus (tests uniquement : en production, le
 /// réseau n'est que dans le facteur).
@@ -65,7 +65,7 @@ impl TcpLink {
             stream
                 .set_write_timeout(Some(TIMEOUT))
                 .map_err(|_| Error::Network)?;
-            let hello = read_block(&mut stream, &mut self.transfers)?;
+            let hello = read_block(&mut stream, pm_proto::SMALL_BLOCK_LEN, &mut self.transfers)?;
             let Response::Hello { nonce, pow_bits } = hello else {
                 return Err(Error::Network);
             };
@@ -122,12 +122,18 @@ impl TcpLink {
             .map_err(|_| Error::Network)?;
         let mut stream = session.stream.try_clone().map_err(|_| Error::Network)?;
         self.transfers.push(block.len());
-        read_block(&mut stream, &mut self.transfers)
+        // La taille de la réponse est fixée par la commande envoyée.
+        let len = signed.command().response_len();
+        read_block(&mut stream, len, &mut self.transfers)
     }
 }
 
-fn read_block(stream: &mut TcpStream, transfers: &mut Vec<usize>) -> pm_core::Result<Response> {
-    let mut buf = vec![0u8; BLOCK_LEN];
+fn read_block(
+    stream: &mut TcpStream,
+    len: usize,
+    transfers: &mut Vec<usize>,
+) -> pm_core::Result<Response> {
+    let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf).map_err(|_| Error::Network)?;
     transfers.push(buf.len());
     Response::decode(&buf).map_err(|_| Error::Network)

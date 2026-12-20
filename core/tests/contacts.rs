@@ -473,7 +473,7 @@ fn incoming_messages_never_trigger_relay_actions() {
     assert!(!net.log.is_empty());
     for (_, cmd) in &net.log {
         assert!(
-            matches!(cmd, Command::Recv { .. } | Command::Ack { .. }),
+            matches!(cmd, Command::Recv { .. }),
             "action déclenchée : {cmd:?}"
         );
     }
@@ -540,7 +540,6 @@ fn relay_never_receives_a_device_identifier() {
             Command::WakeRegister { owner_pub, .. } => pubs.push(*owner_pub),
             Command::Send { .. }
             | Command::Recv { .. }
-            | Command::Ack { .. }
             | Command::Del { .. }
             | Command::Wake { .. }
             | Command::WakeTouch { .. }

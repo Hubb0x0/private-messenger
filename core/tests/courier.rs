@@ -157,7 +157,13 @@ impl Phone {
                 return;
             };
             *clock += wait;
+            // Comme le service : un échange par appel, l'état enregistré après chacun.
             c.tick(&mut *self.pipe.net.borrow_mut(), *clock);
+            c.save().unwrap();
+            while c.mid_slot() {
+                c.tick(&mut *self.pipe.net.borrow_mut(), *clock);
+                c.save().unwrap();
+            }
         }
     }
 
@@ -172,6 +178,7 @@ impl Phone {
                 break;
             }
             c.tick(&mut *self.pipe.net.borrow_mut(), now);
+            c.save().unwrap();
         }
     }
 
@@ -407,7 +414,10 @@ fn after_renewal_a_seized_courier_table_is_useless() {
     for e in &seized.recv {
         let r = net.request(
             &e.relay,
-            Command::Recv { recv_id: e.recv_id },
+            Command::Recv {
+                recv_id: e.recv_id,
+                ack: None,
+            },
             Some(&e.seed.key()),
         );
         assert_eq!(
@@ -547,7 +557,10 @@ fn queues_rotate_periodically_and_the_conversation_survives() {
         next: 0,
         down: false,
     };
-    let old = Command::Recv { recv_id: first };
+    let old = Command::Recv {
+        recv_id: first,
+        ack: None,
+    };
     let r = net.request(&relay(), old, Some(&first_entry.seed.key()));
     assert_eq!(
         r,

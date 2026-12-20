@@ -1,6 +1,6 @@
 //! Session de blocs avec un relais sur un flux quelconque (PROTOCOL.md §3.2, §5).
 
-use pm_proto::{AuthKey, BLOCK_LEN, Command, Response, SessionNonce, SignedCommand};
+use pm_proto::{AuthKey, Command, Response, SMALL_BLOCK_LEN, SessionNonce, SignedCommand};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{MAX_WAKE_POW_BITS, OPERATION_TIMEOUT};
@@ -30,7 +30,9 @@ impl<S> std::fmt::Debug for BlockSession<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
     /// Lit le `HELLO` du relais.
     pub async fn open(mut stream: S) -> Result<Self, Failure> {
-        let Response::Hello { nonce, pow_bits } = read_response(&mut stream).await? else {
+        let Response::Hello { nonce, pow_bits } =
+            read_response(&mut stream, SMALL_BLOCK_LEN).await?
+        else {
             return Err(Failure::Broken);
         };
         Ok(Self {
@@ -89,15 +91,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> BlockSession<S> {
             Ok(Err(_)) => return Err(Failure::Closed),
             Err(_) => return Err(Failure::Broken),
         }
-        read_response(&mut self.stream).await
+        // La taille de la réponse est fixée par la commande envoyée, jamais par ce que le relais répond.
+        read_response(&mut self.stream, signed.command().response_len()).await
     }
 }
 
-async fn read_response<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Response, Failure> {
-    let mut buf = vec![0u8; BLOCK_LEN];
+async fn read_response<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    len: usize,
+) -> Result<Response, Failure> {
+    let mut buf = vec![0u8; len];
     let mut filled = 0usize;
     let read_all = async {
-        while filled < BLOCK_LEN {
+        while filled < len {
             let dst = buf.get_mut(filled..).ok_or(Failure::Broken)?;
             let n = stream.read(dst).await.map_err(|_| {
                 if filled == 0 {

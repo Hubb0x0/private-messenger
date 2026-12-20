@@ -1571,6 +1571,8 @@ impl Messenger {
             // Un blob (même factice) dans la nouvelle file prouve que le contact a changé de file : file
             // d'où vient le dernier blob lu.
             let mut read_from: Option<RecvId> = None;
+            // Blob traité, à acquitter par la relève suivante de la même file.
+            let mut ack: Option<pm_proto::BlobId> = None;
             for _ in 0..MAX_BLOBS_PER_POLL {
                 let Some(c) = self.contacts.get(&id) else {
                     break;
@@ -1579,6 +1581,7 @@ impl Messenger {
                     &c.recv.relay,
                     Command::Recv {
                         recv_id: c.recv.recv_id,
+                        ack: ack.take(),
                     },
                     Some(c.recv.auth.key()),
                 )?;
@@ -1607,11 +1610,6 @@ impl Messenger {
                 self.lost.remove(&id);
                 read_from = Some(c.recv.recv_id);
                 let wire = open_blob(&c.recv.key, &c.recv.send_id, &blob);
-                let ack = Command::Ack {
-                    recv_id: c.recv.recv_id,
-                    blob_id,
-                };
-                let relay = c.recv.relay.clone();
                 if let Ok(wire) = wire {
                     match self.process(link, &id, &wire, now) {
                         Ok(Some(ev)) => events.push(ev),
@@ -1621,10 +1619,11 @@ impl Messenger {
                         Ok(None) | Err(_) => {}
                     }
                 }
-                let Some(c) = self.contacts.get(&id) else {
-                    break;
-                };
-                expect_ok(link.request(&relay, ack, Some(c.recv.auth.key())))?;
+                ack = Some(blob_id);
+            }
+            // Relève interrompue par la borne : le dernier blob traité est acquitté à part.
+            if let (Some(blob_id), Some(c)) = (ack, self.contacts.get(&id)) {
+                acknowledge(link, &c.recv, blob_id)?;
             }
             let drained = self.poll_retiring(link, &id, now, &mut events)?;
             // Seul un blob lu dans la file **actuelle** compte (pas celui qui annonçait le changement).
@@ -1657,6 +1656,7 @@ impl Messenger {
         now: u64,
         events: &mut Vec<Event>,
     ) -> Result<bool> {
+        let mut ack: Option<pm_proto::BlobId> = None;
         for _ in 0..MAX_BLOBS_PER_POLL {
             let Some((q, _)) = self
                 .contacts
@@ -1665,8 +1665,11 @@ impl Messenger {
             else {
                 return Ok(true);
             };
-            let (relay, recv_id) = (q.relay.clone(), q.recv_id);
-            let response = link.request(&relay, Command::Recv { recv_id }, Some(q.auth.key()))?;
+            let command = Command::Recv {
+                recv_id: q.recv_id,
+                ack: ack.take(),
+            };
+            let response = link.request(&q.relay, command, Some(q.auth.key()))?;
             let Response::Msg { blob_id, blob } = response else {
                 if response == Response::Err(pm_proto::ErrorCode::Refused) {
                     // Déjà disparue (ou détruite par le facteur) : rien de plus à attendre.
@@ -1685,18 +1688,15 @@ impl Messenger {
                     Ok(None) | Err(_) => {}
                 }
             }
-            let Some((q, _)) = self
-                .contacts
+            ack = Some(blob_id);
+        }
+        if let (Some(blob_id), Some((q, _))) = (
+            ack,
+            self.contacts
                 .get(id)
-                .and_then(|c| c.upkeep.retiring.as_ref())
-            else {
-                return Ok(true);
-            };
-            expect_ok(link.request(
-                &relay,
-                Command::Ack { recv_id, blob_id },
-                Some(q.auth.key()),
-            ))?;
+                .and_then(|c| c.upkeep.retiring.as_ref()),
+        ) {
+            acknowledge(link, q, blob_id)?;
         }
         Ok(false)
     }
@@ -2397,6 +2397,23 @@ fn delete_wake(link: &mut dyn RelayLink, reg: &WakeRegistration) -> Result<()> {
         },
         Some(reg.owner.key()),
     ))
+}
+
+/// Acquitte un blob traité quand aucune relève de la même file ne suit : une relève qui ne sert qu'à
+/// porter l'acquittement. Sa réponse est ignorée (un blob suivant sera rendu à nouveau plus tard).
+pub(crate) fn acknowledge(
+    link: &mut dyn RelayLink,
+    queue: &RecvQueue,
+    blob_id: pm_proto::BlobId,
+) -> Result<()> {
+    let command = Command::Recv {
+        recv_id: queue.recv_id,
+        ack: Some(blob_id),
+    };
+    match link.request(&queue.relay, command, Some(queue.auth.key()))? {
+        Response::Msg { .. } | Response::Empty => Ok(()),
+        _ => Err(Error::Relay),
+    }
 }
 
 pub(crate) fn expect_ok(r: Result<Response>) -> Result<()> {

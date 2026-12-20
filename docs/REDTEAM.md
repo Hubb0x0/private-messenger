@@ -34,7 +34,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
 | RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **atténué** (sens séparés, renouvellement quotidien décalé, relance au démarrage ; leurres en option) | `outage_correlation::rt17_*`, `courier::spares_*`, `courier::a_retired_queue_*`, `courier::decoy_pauses_*`, `core/tests/courier.rs` |
-| RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **ouvert** (correction proposée avec l'étude A2, `docs/studies/A2_COUT_DONNEES.md`) | test écrit avec la correction |
+| RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **corrigé** (A2, protocole v2 : deux échanges par relève, toujours ; accusé porté par la relève suivante ; réponse de relève toujours de 16 Kio) | `rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds`, `a_collection_has_the_same_shape_whatever_the_queue_holds`, `every_answer_to_a_collection_has_the_same_size` |
 | RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -301,10 +301,11 @@ discrets (à réexaminer avec l'étude d'un mixnet).
 réception du message réellement déposé, même attaque) : Discret, 7 jours : 0,01 (hasard : 0,01), latence médiane 3 min 45 ; Équilibré, 1 jour : 0,01,
 latence médiane 43 s ; Rapide, 7 jours : 1,00 (reliées). Le relais ne voit plus que des
 processus de Poisson indépendants de l'activité.
-**Coût, recalculé** (blocs de 16 Kio dans les deux sens, `ACK`, relève finale vide et `HELLO` des
-nouvelles sessions compris ; étude A2), par conversation et par jour : Discret ≈ 53 Mio, Équilibré
-≈ 230 Mio, Rapide ≈ 97 Mio. Une première version de ce paragraphe (28, 135 et 90 Mio) oubliait les
-`ACK`, la relève finale et les `HELLO`. Batterie : estimée, à mesurer sur téléphone (docs/DEVICE_TESTING.md). Les chiffres de la
+**Coût, mesuré depuis A2** (`courier/tests/cost.rs` : facteur réel, protocole v2, tailles réelles des
+blocs, `HELLO` des nouvelles sessions compris, hors surcoût de Tor), par conversation et par jour :
+Discret ≈ 23 Mio, Équilibré ≈ 117 Mio, Rapide ≈ 94 Mio. Avant A2 (blocs de 16 Kio partout, `ACK`
+séparé, relève finale vide) : 53, 230 et 97 Mio ; une première version de ce paragraphe (28, 135 et
+90 Mio) oubliait les `ACK`, la relève finale et les `HELLO`. Batterie : estimée, à mesurer sur téléphone (docs/DEVICE_TESTING.md). Les chiffres de la
 première proposition (≈ 10 et 50 Mo) ne comptaient pas les relèves ni la réponse du relais.
 **Recommandation aux opérateurs et aux utilisateurs** : des relais d'opérateurs différents dans chaque
 sens d'une conversation (l'application le conseille) ; un relais n'a pas à conserver d'heure plus fine
@@ -399,17 +400,39 @@ relais ». (2) Regroupement par appareil à 0,5 sans leurres. (3) Chaînage des 
 lui-même (étude mixnet, phase 7). (5) Groupes : boîtes non renouvelées (partie 4).
 **Statut.** Atténué ; reste classé « haute » tant que l'utilisateur n'a qu'un relais.
 
-### RT-18 — Forme des relèves visible par un observateur réseau (haute, ouvert)
+### RT-18 — Forme des relèves visible par un observateur réseau (haute, corrigé)
 
-**Scénario (trouvé pendant l'étude A2).** Le facteur relève jusqu'à 4 blobs par créneau : `RECV` → `MSG`,
+**Scénario (trouvé pendant l'étude A2).** Le facteur relevait jusqu'à 4 blobs par créneau : `RECV` → `MSG`,
 `ACK` → `OK`, puis `RECV` → `EMPTY`. Une relève non vide fait donc trois échanges (96 Kio), une relève vide
 un seul (32 Kio). Un observateur qui voit le trafic Tor de deux appareils (pas besoin du relais) repère
 chez B les créneaux longs ; pour un vrai contact A, chacun suit un dépôt de A (factices compris, 288 par
 jour en Discret) ; pour un appareil quelconque, environ 4 fois sur 10. A et B sont reliés en quelques
 heures.
-**Correction proposée** (étude A2, en attente de décision) : un seul échange par créneau de relève,
-accusé porté par la relève suivante, réponse de relève toujours de 16 Kio. Le test d'attaque sera écrit
-avec la correction (il doit échouer sur le facteur actuel).
+**Correction (A2, décision du propriétaire : deux échanges par relève).** Protocole relais v2 : la
+commande `ACK` n'existe plus, `RECV` porte l'identifiant du blob précédent à supprimer ; toute réponse à
+`RECV` (`MSG`, `EMPTY`, `ERR`) fait 16 Kio ; les commandes de contrôle tiennent dans une cellule Tor
+(498 octets). Le facteur fait **exactement deux échanges par créneau de relève**, que la file soit vide,
+contienne un blob ou en déborde ; entrée pleine comprise (le blob rendu est alors écarté sans être
+acquitté). Après un arrêt du facteur lui-même (redémarrage, créneau en retard de plus d'une heure), le
+premier créneau de chaque file fait 8 échanges, nombre fixe aussi.
+**Tests.** `rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds` (facteur réel contre la
+machine à états du relais : 0, 1, 2, 3 ou 10 blobs en attente, chaque créneau = `RECV`, `RECV`, rien
+d'autre ; sur le facteur d'avant, la suite était `RECV`, `ACK`, `RECV`… ou un seul `RECV`),
+`catch_up_after_an_interruption_has_a_fixed_shape_too`,
+`a_full_inbox_takes_nothing_more_from_that_queue_and_deletes_nothing`,
+`a_collection_has_the_same_shape_whatever_the_queue_holds` (octets réellement échangés avec le serveur
+relais : petite commande, grande réponse, file vide, pleine ou refusée), 
+`every_answer_to_a_collection_has_the_same_size` (format).
+**Latence** (`a2_latency_is_that_of_the_rhythm_alone`) : moyenne 472 s en Discret (rythme seul : 450 s),
+92 s en Équilibré (90 s).
+**Ce qu'un observateur réseau voit encore.** Il distingue un dépôt (gros bloc montant) d'une relève (gros
+bloc descendant) ; leurs instants sont tirés au hasard par le facteur, indépendamment de l'activité, sauf
+en mode Rapide où **chaque vrai envoi est visible individuellement** (quand, pas à qui ; dit dans
+l'application). Le rapport dépôts/relèves révèle le nombre de conversations, déjà visible par le débit.
+**Limite restante.** Le retrait d'une ancienne file (une fois par file et par renouvellement, à un
+instant aléatoire) enchaîne autant d'échanges qu'il reste de blobs, puis `DEL` : sa longueur dépend du
+contenu. Les relèves directes du processus principal (invitations, boîtes de groupe) ne passent pas par
+des créneaux : elles ont lieu au déverrouillage, comme avant.
 
 ### RT-19 — Messages repris perdus après un changement de file (moyenne, corrigé)
 
@@ -448,7 +471,7 @@ le plafond **et** que tous les pushs finissent par partir.
 | Blocs malformés, tronqués, géants, version inconnue | fuzzing des décodeurs (octets bruts et structuré), blocs de 0 à 64 Kio, version ≠ 1, longueur annoncée +1 | rejetés sans réponse, pas de plantage ; octet en trop dans le corps refusé | cibles `blocks`, `relay_state`, `relay_sessions` ; `blocks::trailing_bytes_in_a_body_are_refused` |
 | Contournement de la preuve de travail | solution fausse, difficulté au-delà du plafond, rejeu (→ RT-01) | refusé | `pow.rs`, `relay_attacks::rt01_*` |
 | Deviner / énumérer des identifiants de file | identifiants aléatoires de 32 octets ; réponses identiques file inconnue / mauvaise clé / mauvaise session | aucune différence de contenu ; différence de temps → RT-02 corrigée | `state::wrong_key_wrong_session_and_unknown_queue_are_indistinguishable`, `relay_attacks::timing::*` |
-| Lire ou effacer la file d'un autre | `RECV`/`ACK`/`DEL`/`KEY` signés par une autre clé, rejeu d'une signature d'une autre session | refusé | `state.rs`, fuzz `relay_sessions` (invariant « une file n'obéit qu'à son propriétaire ») |
+| Lire ou effacer la file d'un autre | `RECV` (avec ou sans acquittement)/`DEL`/`KEY` signés par une autre clé, rejeu d'une signature d'une autre session | refusé | `state.rs`, fuzz `relay_sessions` (invariant « une file n'obéit qu'à son propriétaire ») |
 | Épuisement mémoire / CPU / connexions | blocs bornés à 16 Kio, quotas par file, 1 024 preuves par connexion, délai d'inactivité | borné ; quotas globaux : RT-06 corrigé (coût ×14) ; connexions : risque résiduel, atténué par les défenses DoS des services onion (PoW Tor) | `relay_attacks::*` |
 | Rejeu, double usage en parallèle, expiration d'invitation | même invitation acceptée deux fois (séquentiel et concurrent sur le réseau), invitation échue | une seule session ; échue refusée sans aucune requête | `core/tests/contacts.rs::invitation_is_single_use`, e2e `invitation_cannot_be_used_twice_over_the_network`, propriété `expired_invitation_is_refused_without_any_request` |
 | Invitation modifiée | chaque octet de l'empreinte, de l'identité et des clés signées modifié, troncatures | refusée (décodage ou ouverture de session) ; les champs non signés (identifiants, pré-clé à usage unique) peuvent être changés sans détection, comme dans Signal : au pire la session échoue, jamais une autre identité | propriété `tampered_or_truncated_invitations_are_refused` |

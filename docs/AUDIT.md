@@ -83,7 +83,7 @@ du trafic (octets bruts des blocs et blobs), puis :
 | Attaque | Résultat vérifié |
 |---|---|
 | Lecture de tout ce que les clients envoient | aucun des secrets suivants dans aucun bloc : clé privée d'identité, phrase de passe, secret d'appareil, clé de file de l'invitation, textes clairs |
-| Blobs forgés (aléatoires, nuls, altérés) — seule forme possible d'une « demande de clé » | aucun événement, seules commandes émises : `RECV` / `ACK` |
+| Blobs forgés (aléatoires, nuls, altérés) — seule forme possible d'une « demande de clé » | aucun événement, seule commande émise : `RECV` (qui porte l'acquittement du blob précédent) |
 | Rejeu intégral du trafic enregistré (poignée de main comprise) | aucun événement, aucune action ; la conversation continue normalement |
 | Réponses incohérentes (`HELLO`, `IDS`, `ERR` à un `RECV`) | relève interrompue, aucune commande |
 | Substitution de la clé d'un contact (lien d'invitation intercepté, usage unique contourné par le relais) | message écarté sans fausse alerte ni blocage (il vise des pré-clés effacées, il ne peut ouvrir aucune session ; red team RT-09) ; la conversation continue dans les deux sens. Un vrai changement d'identité (bundle encore valide) lève toujours l'alerte et bloque l'envoi (C9) |
@@ -404,7 +404,7 @@ Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 19 constats.
 | Gravité | Corrigés | Ouverts |
 |---|---|---|
 | critique | — | — |
-| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : atténué par les sens séparés, le renouvellement quotidien décalé et les leurres en option ; reste entier avec un seul relais ou des relais de connivence) ; RT-18 (forme des relèves visible par un observateur réseau ; correction proposée, étude A2) |
+| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14), RT-18 (forme des relèves : deux échanges par relève, toujours ; protocole v2) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : atténué par les sens séparés, le renouvellement quotidien décalé et les leurres en option ; reste entier avec un seul relais ou des relais de connivence) |
 | moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-16, RT-19 | — (RT-13 : pas de rétablissement si les deux sens sont sur le même relais) |
 | basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
 
