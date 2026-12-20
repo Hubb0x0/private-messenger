@@ -25,6 +25,23 @@ out=android/app/build/rust
 rm -rf "$out"
 mkdir -p "$out/jniLibs/arm64-v8a" "$out/bindings"
 cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/libpm_ffi.so" "$out/jniLibs/arm64-v8a/"
+
+# Émulateurs (docs/LOCAL_EMULATOR.md) : PM_EMULATOR_ABI=x86_64 ajoute la même bibliothèque pour x86_64,
+# dans un dossier lu par la seule variante de debug. Sans cette variable, rien ne change.
+if [ "${PM_EMULATOR_ABI:-}" = "x86_64" ]; then
+  ET=x86_64-linux-android
+  export CC_x86_64_linux_android="$TC/${ET}${API}-clang"
+  export CXX_x86_64_linux_android="$TC/${ET}${API}-clang++"
+  export AR_x86_64_linux_android="$TC/llvm-ar"
+  export RANLIB_x86_64_linux_android="$TC/llvm-ranlib"
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TC/${ET}${API}-clang"
+  cargo build -p pm-ffi --release --locked --target "$ET"
+  mkdir -p "$out/jniLibs-emulator/x86_64"
+  cp "${CARGO_TARGET_DIR:-target}/$ET/release/libpm_ffi.so" "$out/jniLibs-emulator/x86_64/"
+elif [ -n "${PM_EMULATOR_ABI:-}" ]; then
+  echo "PM_EMULATOR_ABI : seule la valeur x86_64 est prise en charge" >&2
+  exit 1
+fi
 # La bibliothèque de release est dépouillée de ses symboles (profil release) : les métadonnées UniFFI
 # sont lues dans la même bibliothèque compilée pour l'hôte, sans fonctionnalité de test (même interface).
 cargo build -p pm-ffi --locked

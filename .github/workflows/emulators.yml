@@ -1,0 +1,100 @@
+name: Émulateurs
+
+# Scénarios de bout en bout sur deux émulateurs Android (API 34 et API 37, images AOSP sans services
+# Google) et deux relais pm-relay en service onion (docs/LOCAL_EMULATOR.md). Longs (Tor réel, rythme
+# Discret réel) : chaque nuit, à chaque arrivée sur main, à la demande, et sur les branches `emu/…`
+# (pour essayer un changement avant de le fusionner dans main).
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  push:
+    branches: [main, "emu/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulateurs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  e2e:
+    name: Deux émulateurs, deux relais onion, tous les scénarios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      PM_E2E_OUT: ${{ github.workspace }}/e2e-out
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Libérer de l'espace disque (le SDK Android préinstallé est conservé)
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h / && nproc && free -g
+      - name: Accélération matérielle (KVM) pour les émulateurs
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -w /dev/kvm
+      - name: Toolchain (version figée par rust-toolchain.toml) et cibles Android
+        run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
+      - name: protoc (requis par le build de libsignal) et tor (attente des services onion)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler tor
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Gradle 9.6.0 (empreinte SHA-256 figée)
+        run: |
+          curl -fsSL --retry 3 --retry-delay 10 --retry-connrefused -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
+      - name: SDK Android, émulateur et images système AOSP (sans services Google)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools" "emulator" \
+              "system-images;android-34;default;x86_64" "system-images;android-37.0;default;x86_64" > /dev/null
+      - name: Application (debug, avec x86_64) et étapes de test
+        run: PM_EMULATOR_ABI=x86_64 ANDROID_CHECKS="" scripts/ci-retry.sh 3 gradle-reseau -- scripts/android-build.sh assembleDebug assembleDebugAndroidTest
+      - name: Deux relais pm-relay en service onion (Docker)
+        run: scripts/emulator-relays.sh up >> "$GITHUB_ENV"
+      - name: Deux émulateurs (API 34 et API 37)
+        run: scripts/emulator-start.sh
+      - name: Attendre que les deux services onion soient joignables
+        run: |
+          mkdir -p "$RUNNER_TEMP/tor-client" && chmod 700 "$RUNNER_TEMP/tor-client"
+          nohup tor --SocksPort 127.0.0.1:9150 --DataDirectory "$RUNNER_TEMP/tor-client" > /dev/null 2>&1 &
+          python3 scripts/wait-onion.py "$PM_RELAY_1" 900 127.0.0.1:9150
+          python3 scripts/wait-onion.py "$PM_RELAY_2" 900 127.0.0.1:9150
+      - name: Scénarios
+        run: scripts/emulator-e2e.sh
+      # Journaux des étapes et diagnostic, sans contenu de message ni clé ; liens d'invitation et
+      # adresses onion retirés par les scripts.
+      - name: Retirer liens d'invitation et adresses onion des journaux restants
+        if: always()
+        run: |
+          for f in e2e-out/etapes/*.brut; do
+            [ -e "$f" ] || continue
+            sed -E 's#pm://[^[:space:]"]+#pm://[retiré]#g; s#[a-z2-7]{56}\.onion#[adresse-onion-retirée]#g' "$f" > "${f%.brut}.txt"
+            rm -f "$f"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: emulateurs
+          path: e2e-out
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Arrêt
+        if: always()
+        run: |
+          scripts/emulator-start.sh stop || true
+          scripts/emulator-relays.sh down || true

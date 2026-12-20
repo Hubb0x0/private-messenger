@@ -1,0 +1,39 @@
+# Second relais pour les scénarios sur émulateur (scripts/emulator-relays.sh) : mêmes images et même
+# durcissement que relay/compose.yml, sur un autre réseau interne. Essais seulement : en production,
+# chaque relais est sur son propre serveur (docs/RELAY_DEPLOY.md).
+# Les images sont celles que `docker compose -f relay/compose.yml build` vient de produire.
+name: pm-relay-2
+
+services:
+  pm-relay:
+    image: pm-relay-pm-relay
+    networks:
+      onion:
+        ipv4_address: 172.30.54.10
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  tor:
+    image: pm-relay-tor
+    depends_on: [pm-relay]
+    # Même torrc ; seule l'adresse interne du relais change (une option en ligne de commande remplace
+    # celle du fichier).
+    entrypoint: ["/usr/bin/tor", "-f", "/etc/tor/torrc", "HiddenServicePort", "5223 172.30.54.10:5223"]
+    networks: [onion, internet]
+    volumes:
+      - tor-data:/var/lib/tor
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  onion:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.54.0/24
+  internet: {}
+
+volumes:
+  tor-data: {}

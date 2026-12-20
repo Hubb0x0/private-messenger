@@ -13,3 +13,4 @@ DerivedData/
 *.jks
 .local-ca.crt
 __pycache__/
+e2e-out/

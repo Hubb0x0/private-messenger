@@ -19,6 +19,8 @@ android {
         versionCode = 1
         versionName = "0.0.1"
         ndk { abiFilters += listOf("arm64-v8a") }
+        // Scénarios sur émulateur (src/androidTest, docs/LOCAL_EMULATOR.md).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -29,6 +31,9 @@ android {
         // sans la remplacer ni partager ses données.
         debug {
             applicationIdSuffix = ".debug"
+            // Émulateurs (x86_64) : la bibliothèque n'est présente que si scripts/android-build.sh l'a
+            // construite (PM_EMULATOR_ABI=x86_64). L'APK de release reste arm64-v8a seulement.
+            ndk { abiFilters += listOf("x86_64") }
         }
     }
     compileOptions {
@@ -43,6 +48,7 @@ android {
     // Dossiers produits avant Gradle par scripts/android-build.sh (chemins fixes, pas de tâche Gradle).
     sourceSets["main"].kotlin.directories.add(layout.buildDirectory.dir("rust/bindings").get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs").get().asFile.path)
+    sourceSets["debug"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs-emulator").get().asFile.path)
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // Robolectric simule `SharedMemory` (bac à sable des médias) en touchant aux descripteurs de
@@ -97,4 +103,10 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test:core:1.7.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    // Scénarios de bout en bout sur émulateur : jamais dans l'APK de l'application.
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
