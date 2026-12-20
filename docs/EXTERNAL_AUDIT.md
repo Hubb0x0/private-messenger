@@ -167,11 +167,37 @@ Détail et tests dans `docs/REDTEAM.md` (21 constats numérotés, plus la relect
 
 ## 4 bis B. Résultats des essais sur émulateurs
 
-Workflow `Émulateurs` (`.github/workflows/emulators.yml`) : deux émulateurs Android (API 34 et 37,
+Workflow `Émulateurs` (`.github/workflows/emulators.yml`) : deux émulateurs Android (API 34 et 36 ; l'image API 37
+plante au démarrage, voir `docs/LOCAL_EMULATOR.md` §6,
 images AOSP sans services Google), deux relais en service onion, scénarios de bout en bout par étapes
 instrumentées (`docs/LOCAL_EMULATOR.md`).
 
-@@EMU@@
+**État au 2026-12-20 : pas encore vert.** Dernière exécution complète lue : commit `4b11f1b`.
+
+| Scénario | Résultat |
+|---|---|
+| Coffres (création, phrase de passe, verrouillage, déverrouillage, FLAG_SECURE) | **Passe** sur les deux émulateurs. |
+| Refus de créer un coffre sans verrouillage d'écran (API 34) | **Passe** sur le keystore réel de l'émulateur. |
+| Contact par lien d'invitation, via Tor | **Instable** : a réussi une fois (invitation créée en 14 s), échoue sinon par « réseau Tor indisponible » après 60 s. |
+| Messages Rapide et Discret, app verrouillée, éphémères, vue unique, photo, vocal, renouvellement des files, groupe, redémarrage, réinstallation | **Jamais atteints.** |
+
+Ce que les émulateurs ont révélé :
+
+1. **Défaut corrigé** — sans verrouillage d'écran, Android 14 refuse la clé du keystore
+   (`setUnlockedDeviceRequired`) et l'app affichait « erreur interne ». Elle demande maintenant de
+   définir un verrouillage d'écran, sans jamais se rabattre sur une clé plus faible (tests
+   `a_keystore_refusal_without_screen_lock_…`, étape `screenLockRequired`).
+2. **Observation ouverte, gravité basse (ergonomie)** — la première action réseau lancée juste après
+   l'ouverture de l'app peut échouer par « réseau Tor indisponible » : le délai de 60 s inclut le
+   démarrage de Tor. Les tests relancent trois fois au plus sur cette erreur précise ; l'app n'est pas
+   modifiée. Non reproduit hors émulateur de CI (machines lentes, Tor redémarré à chaque étape).
+3. **Écart** — l'image d'émulateur Android 17 (API 37) plante dans `system_server` ; remplacée par
+   Android 16 (API 36). Android 17 reste à essayer sur le Pixel.
+
+Blocage en cours : depuis le 2026-12-20 à 21:17 UTC, GitHub Actions ne démarre plus aucune exécution
+sur le dépôt (deux exécutions annulées de l'extérieur, la suivante en file d'attente sans tâche, une
+poussée sans déclenchement). Le correctif de l'instabilité ci-dessus (`4763d5f`) n'a donc pas pu être
+vérifié.
 
 Ce que les émulateurs ne couvrent pas, même verts : lecture d'un vrai QR par la caméra, microphone
 réel, keystore matériel, économiseurs de batterie des constructeurs, sélecteur de photos. Voir §4 bis.

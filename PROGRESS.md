@@ -1562,15 +1562,21 @@ boucle locale complète et de la construction Android du point 5.6. Rien n'a tou
 téléphone ; rien n'est publié.
 
 ## Suite du plan — partie A : faire tourner l'app
-Statut : en cours
+Statut : bloquée
 Plan :
 - [x] A3 CI fiable : `scripts/ci-retry.sh` (tentatives bornées, pannes de réseau seulement, testé par
       `ci-retry-test.sh`), `wait-onion.py`, `--refresh-dependencies` à la nouvelle tentative, test de
       latence du facteur stabilisé (échantillon agrandi, expliqué dans DECISIONS).
 - [x] A2 `docs/LOCAL_EMULATOR.md`, `scripts/emulator-run.sh` (commande unique), `emulator-diagnose.sh`.
-- [ ] A1 Workflow « Émulateurs » : construction ✅, relais ✅ (premier), émulateurs ✅ ; second relais
-      corrigé (torrc) ; scénarios pas encore exécutés en CI.
-- [ ] A4 Corrections révélées par les émulateurs (à venir).
+- [ ] A1 Workflow « Émulateurs » : construction ✅, deux relais onion ✅, émulateurs ✅ (API 34 et 36).
+      Scénario « coffres » ✅ ; « contact » instable (Tor indisponible après 60 s) ; suite jamais
+      atteinte. Détail : `docs/EXTERNAL_AUDIT.md`, §4 bis B.
+- [ ] A4 Corrections révélées : coffre sans verrouillage d'écran (corrigé, tests ajoutés) ; harnais
+      (`field()`, relance bornée `network()`) ; image API 37 défectueuse remplacée par API 36.
+Statut réel : **bloquée** depuis le 2026-12-20 21:17 UTC — GitHub Actions ne démarre plus aucune
+exécution sur le dépôt (annulations extérieures, file d'attente sans tâche, poussée sans
+déclenchement). Rien à corriger côté code ; attente du propriétaire. `4763d5f` et `ff2e1fe` non
+vérifiés en CI ; `main` reste à `8e53ac3`.
 Risques sécurité : artefacts de CI (liens d'invitation et adresses onion retirés) ; dépendances de test
 uniquement dans `androidTest`.
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (CI émulateurs)

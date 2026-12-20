@@ -491,7 +491,7 @@ Aucune version n'est gelée. Ce qui a changé depuis l'audit de fin du plan de t
 | Décodeur Opus (RT-20) | Étude : garder confiné, essayer deux autres décodeurs Rust. Rapport de bug prêt, non envoyé. |
 | Dépendances | Rien de retirable sans risque (`docs/DEPENDENCY_REDUCTION.md`). |
 | CI | Nouvelles tentatives bornées pour les pannes de réseau seulement ; attente du descripteur onion ; test de latence du facteur stabilisé. |
-| Émulateurs | Voir `docs/EXTERNAL_AUDIT.md`, §4 bis B. |
+| Émulateurs | **Pas encore verts** : seul le scénario « coffres » passe ; un défaut corrigé (coffre sans verrouillage d'écran). Exécutions bloquées côté GitHub Actions depuis le 2026-12-20. Voir `docs/EXTERNAL_AUDIT.md`, §4 bis B. |
 | Études nouvelles | Rythme par conversation (mesuré), mode hors réseau, hébergeurs et coût des relais. |
 
 Ordre des risques restants, mis à jour : (1) aucun essai sur un vrai téléphone ; (2) aucun audit
