@@ -41,8 +41,13 @@ Dépôt → *Settings* :
       `docs/SECURITY.md` ; tant qu'il n'est pas activé, cette page promet un canal qui n'existe pas),
       les alertes Dependabot et la détection de secrets.
 - [ ] Vérifier la liste des collaborateurs et des applications installées sur le dépôt.
-- [ ] Le dépôt reste **privé** jusqu'à votre décision. Le rendre public est nécessaire pour F-Droid et
-      pour la vérification par des tiers ; à faire après l'audit.
+- [ ] Le dépôt est aujourd'hui **public** (c'est ce qui rend gratuits les essais sur émulateurs en
+      CI). Conséquence : tout ce qui y est poussé est lisible par tous, y compris les constats de
+      sécurité encore ouverts (`docs/REDTEAM.md`). Vérifier que c'est bien votre choix ; sinon le
+      repasser en privé (les essais sur émulateurs consommeront alors des minutes payantes).
+- [ ] *Actions* → *General* → « Fork pull request workflows » : exiger une approbation pour **tous** les
+      contributeurs extérieurs (dépôt public : sans cela, une demande de fusion d'un inconnu peut lancer
+      les workflows).
 
 ## 3. Créer les clés hors ligne
 
@@ -67,9 +72,17 @@ sur un téléphone ni sur une machine de tous les jours.
 Rien n'a tourné sur un vrai appareil : tout a été vérifié par simulation. C'est le plus gros risque
 restant avant un audit. Protocoles détaillés dans `docs/DEVICE_TESTING.md`.
 
-- [ ] Se procurer au moins deux téléphones, dont un **Pixel sous GrapheneOS** (système recommandé) et,
-      si possible, un téléphone d'un autre constructeur sous Android d'origine (c'est là que les
-      économiseurs de batterie tuent les services).
+- [ ] **D'abord sur ordinateur, sans téléphone** : suivre `docs/LOCAL_EMULATOR.md` (deux émulateurs,
+      deux relais locaux, une commande). Si un scénario échoue, m'envoyer le dossier produit par le
+      script de diagnostic (il ne contient ni message ni clé).
+- [ ] **Ensuite sur la tablette** : premier appareil réel. Installer l'APK de debug, refaire le parcours
+      complet ci-dessous avec un émulateur ou un second appareil en face, et noter marque, modèle et
+      version d'Android. C'est là qu'on verra pour la première fois la caméra (scan de QR), le
+      microphone, le bac à sable des médias et le facteur sur un vrai système.
+- [ ] **Enfin sur le Pixel sous GrapheneOS** (système recommandé) : mêmes essais, plus ceux qui
+      dépendent du matériel (StrongBox, 24 h écran éteint). Si possible, un troisième téléphone d'un
+      autre constructeur sous Android d'origine (c'est là que les économiseurs de batterie tuent les
+      services).
 - [ ] Installer l'APK de debug et l'APK de release (construits par `scripts/android-build.sh`).
 - [ ] §1 Facteur : 24 h écran éteint, les messages arrivent au rythme prévu.
 - [ ] §2 Preuve de travail : temps de calcul réel.
@@ -89,11 +102,14 @@ restant avant un audit. Protocoles détaillés dans `docs/DEVICE_TESTING.md`.
 
 Guide pas à pas : `docs/RELAY_DEPLOY.md`.
 
-- [ ] Louer **deux petits serveurs chez deux hébergeurs différents** (un relais par sens de
-      conversation : aucun des deux ne peut relier les deux côtés). Payer d'une façon qui ne vous gêne
-      pas d'associer à ce projet.
-- [ ] Le dépôt étant privé, le script d'installation ne peut pas le télécharger tel quel : créer un
-      **jeton en lecture seule** limité à ce dépôt, ou attendre que le dépôt soit public.
+- [ ] Louer **deux petits serveurs chez deux hébergeurs différents, dans deux pays différents** (un
+      relais par sens de conversation : aucun des deux ne peut relier les deux côtés). **Aucun relais
+      chez vous** ni sur une connexion à votre nom. Comparatif d'hébergeurs, moyens de paiement,
+      exemples de répartition et vérifications avant de payer : `docs/RELAY_DEPLOY.md`, §9. Budget
+      estimé : `docs/RELAY_DEPLOY.md`, §7 (environ 24 € par mois pour deux relais).
+- [ ] Payer d'une façon qui ne relie pas le serveur à votre identité si c'est votre besoin (Monero ou
+      espèces par courrier selon l'hébergeur) ; sinon, d'une façon qui ne vous gêne pas d'associer à ce
+      projet.
 - [ ] Premier démarrage d'un relais chez un hébergeur : jamais essayé. Suivre le guide et noter tout
       écart.
 - [ ] Ajouter les deux adresses `.onion` dans l'application (Réglages → « Vos relais »).
@@ -105,19 +121,28 @@ Guide pas à pas : `docs/RELAY_DEPLOY.md`.
 Aucun code n'est écrit sur ces points tant que vous n'avez pas répondu. Chaque étude se termine par ses
 questions.
 
+**Toutes les études sont résumées dans un seul document : `docs/studies/DECISIONS_A_PRENDRE.md`**
+(recommandation, coût, effet sur un attaquant, question précise). Le tableau ci-dessous renvoie aux
+études complètes.
+
 | Sujet | Document |
 |---|---|
 | Voix anonymisée | `docs/studies/P3_3_VOIX_ANONYMISEE.md` |
 | Phrase de passe sous contrainte, coffre leurre | `docs/studies/P3_4_COFFRE_LEURRE.md` |
 | Mixnet | `docs/studies/P3_5_MIXNET.md` |
 | Cœur isolé | `docs/studies/P3_7_COEUR_ISOLE.md` |
-| Décodeur Opus : garder le décodeur Rust confiné, ou passer à libopus | `DECISIONS.md`, partie 3, messages vocaux |
+| Décodeur Opus : garder, remplacer, ou passer à libopus | `docs/studies/RT20_DECODEUR_OPUS.md` |
+| Connexions muettes sur le relais (RT-21) | `docs/studies/RT21_CONNEXIONS_MUETTES.md` |
+| Rythme par conversation | `docs/studies/C3_RYTHME_PAR_CONVERSATION.md` |
+| Mode hors réseau (Bluetooth, Wi-Fi Direct) | `docs/studies/C4_MODE_HORS_RESEAU.md` |
+| Réduction des dépendances | `docs/DEPENDENCY_REDUCTION.md` |
+| Hébergeurs des relais (budget, paiement, pays exclus) | `docs/RELAY_DEPLOY.md`, §9 |
 | Export de sauvegarde chiffrée | `docs/studies/P4_4_SAUVEGARDE.md` |
 | Plusieurs relais par invitation | `docs/studies/P4_5_INVITATION_MULTI_RELAIS.md` |
 | Ponts Tor (obfs4, Snowflake) et règle D12 | `docs/studies/P4_6_PONTS_TOR.md` |
 | Retour en arrière du coffre (RT-14) | `docs/studies/P4_7_RETOUR_ARRIERE_COFFRE.md` |
 | Vérification formelle | `docs/studies/P5_2_VERIFICATION_FORMELLE.md` |
-| Signaler à l'auteur du décodeur Opus le défaut trouvé par le fuzzing (envoi extérieur : votre accord) | `docs/REDTEAM.md`, RT-20 |
+| Signaler à l'auteur du décodeur Opus le défaut trouvé par le fuzzing (envoi extérieur : votre accord ; rapport prêt, non envoyé) | `docs/studies/RT20_RAPPORT_BUG_OPUS.md` |
 
 ## 7. Avant toute diffusion
 

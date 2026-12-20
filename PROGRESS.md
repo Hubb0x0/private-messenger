@@ -1582,10 +1582,11 @@ Plan :
 - [x] B2 Relecture indépendante : G1, G2, G4, G7, M2, M3, M4, M5 corrigés ; M1, G3, G5 atténués ; reste
       consigné dans REDTEAM (M6, M7, G6, L1–L8). G4 et G7 : tests écrits avec leur correction, non vus
       en échec avant.
-- [ ] B3 Découpage de `messenger.rs` et `group.rs`.
+- [x] B3 Découpage de `messenger.rs` (11 fichiers) et `group.rs` (7 fichiers) : déplacements seuls,
+      visibilité élargie à `pub(super)` au plus, liste des 210 tests du cœur identique avant et après.
 - [x] B4 Étude Opus et rapport de bug préparé (non envoyé).
 - [x] B5 Décodage des QR codes dans le processus isolé (91 tests Android, APK conforme, semgrep ✅).
-- [ ] B6 Réduction des dépendances.
+- [x] B6 Inventaire des dépendances (`docs/DEPENDENCY_REDUCTION.md`) : rien de retirable sans risque.
 Résultat boucle (B1, B2, B5) : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ (tests)
 Notes : revue §7 du lot : aucune primitive nouvelle ; entrées réseau bornées (tampon d'époques futures,
 dimensions d'image) ; aucun secret journalisé ; aucune métadonnée nouvelle vers le relais.

@@ -30,7 +30,7 @@ ci-dessous et de la section « Abandon d'iOS ».
 |---|---|---|
 | A1 types secrets | modules `pm_core::secrets`, `pm_proto::secrets` ; ni `Debug`/`Display`/`Serialize`, `ZeroizeOnDrop`, aucun accesseur public d'octets | `core/tests/secrets.rs`, `proto/tests/secrets.rs` (assertions **à la compilation**) |
 | A2 seules des clés publiques sortent | `PublicKeyBundle` ; `Client::prekey_bundle` ne rend que lui | `public_key_bundle_never_contains_the_identity_private_key` ; `no_secret_ever_reaches_the_relay` |
-| A3 liste fermée, version stricte | décodeurs stricts `AppMessage`, `Handshake` ; rejet silencieux | `unknown_or_malformed_messages_are_dropped_without_response` (unitaire, `messenger.rs`) ; fuzzing |
+| A3 liste fermée, version stricte | décodeurs stricts `AppMessage`, `Handshake` ; rejet silencieux | `unknown_or_malformed_messages_are_dropped_without_response` (unitaire, `messenger/tests.rs`) ; fuzzing |
 | A4 aucune commande à distance | `Messenger::process` : seuls événements locaux et 3 étapes de poignée de main | `incoming_messages_never_trigger_relay_actions` ; `forged_and_replayed_traffic_triggers_nothing` |
 | B5 ratchet, jamais de clé statique | libsignal Double Ratchet (1-à-1) ; MLS en Phase 4 | tests de session (tâche 4) ; groupes : tâche 18 |
 | B6 clés usagées effacées | `prekeys.rs` (enregistrements `Zeroizing`, suppression à la consommation) ; clés de message : libsignal | `consumed_prekeys_are_erased`, `message_keys_are_erased_after_decryption`, `invitation_prekeys_are_erased_when_used_or_expired` |

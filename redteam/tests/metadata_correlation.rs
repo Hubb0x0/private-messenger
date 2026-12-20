@@ -373,3 +373,62 @@ fn rt15_the_courier_rhythm_defeats_deposit_timing_correlation() {
     // Latence médiane de l'ordre de l'intervalle moyen (la file d'attente d'une rafale l'allonge).
     assert!(lat_d < 900.0 && lat_b < 180.0 && lat_f < 1.0);
 }
+
+/// Étude « rythme par conversation » (docs/studies/C3_RYTHME_PAR_CONVERSATION.md) : la moitié des
+/// conversations en Rapide, l'autre en Discret, toutes sur le même relais pendant une semaine. Mesure
+/// ce que le relais apprend : (1) il relie toujours les deux files d'une conversation Rapide ; (2) il
+/// ne relie pas celles d'une conversation Discret, même entourée de conversations Rapides ; (3) il
+/// reconnaît le rythme de chaque file au seul nombre de dépôts. Aucun mélange n'est codé dans
+/// l'application : chaque paire simulée a ses deux facteurs, comme si le rythme se réglait par contact.
+#[test]
+fn c3_study_mixed_rhythms_fast_pairs_stay_linked_discreet_pairs_stay_hidden() {
+    use pm_courier::Mode;
+    let days = 7.0;
+    let span = DAY * days;
+    let (mut fast_right, mut fast_total, mut disc_right, mut disc_total) =
+        (0usize, 0usize, 0usize, 0usize);
+    let (mut classified, mut queues_seen) = (0usize, 0usize);
+    for seed in 0..2 {
+        let (fast, _) = courier_sim::simulate(Mode::Fast, days, seed);
+        let (discreet, _) = courier_sim::simulate(Mode::Discreet, days, seed + 100);
+        // Paires 0..25 en Rapide, 25..50 en Discret.
+        let half = PAIRS;
+        let q: Vec<&Vec<f64>> = (0..2 * PAIRS)
+            .map(|i| if i < half { &fast[i] } else { &discreet[i] })
+            .collect();
+        // Seuil de classement : à mi-chemin (en moyenne géométrique) entre le nombre de dépôts attendu
+        // en Discret (un toutes les 5 min) et l'activité réelle simulée.
+        let per_day_discreet = 288.0;
+        for (i, deposits) in q.iter().enumerate() {
+            let per_day = f64_of(deposits.len()) / days;
+            let guess_discreet = per_day > per_day_discreet / 2.0;
+            classified += usize::from(guess_discreet == (i >= half));
+            queues_seen += 1;
+        }
+        for x in 0..q.len() {
+            let best = (0..q.len())
+                .filter(|&y| y != x)
+                .map(|y| (y, score(q[x], q[y], span)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0;
+            if x < half {
+                fast_right += usize::from(best == x ^ 1);
+                fast_total += 1;
+            } else {
+                disc_right += usize::from(best == x ^ 1);
+                disc_total += 1;
+            }
+        }
+    }
+    let fast_rate = f64_of(fast_right) / f64_of(fast_total);
+    let disc_rate = f64_of(disc_right) / f64_of(disc_total);
+    let class_rate = f64_of(classified) / f64_of(queues_seen);
+    println!(
+        "C3 rythmes mélangés, 7 j : files Rapide reliées {fast_rate:.3}, files Discret reliées \
+         {disc_rate:.3}, rythme de la file reconnu {class_rate:.3}"
+    );
+    assert!(fast_rate > 0.95, "Rapide : {fast_rate}");
+    assert!(disc_rate < 0.05, "Discret : {disc_rate}");
+    assert!(class_rate > 0.99, "classement : {class_rate}");
+}
