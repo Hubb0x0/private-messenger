@@ -72,6 +72,9 @@ class Steps {
     private fun field(tag: String): EditText {
         var found: EditText? = null
         waitFor("champ $tag", 30_000) {
+            // L'horloge de test de Compose n'avance que sur demande : sans cela, un écran tout juste
+            // affiché n'est jamais composé et ses champs natifs n'existent pas encore.
+            runCatching { rule.waitForIdle() }
             ui {
                 found = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { it.findTagged(tag) }
             }
