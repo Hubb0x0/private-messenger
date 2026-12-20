@@ -26,6 +26,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::group::GroupId;
 use crate::keys::{KdfParams, SALT_LEN, derive_storage_key};
 use crate::message::{AppMessage, Body, MessageId};
 use crate::session::{CONTACT_ID_LEN, ContactId};
@@ -42,7 +43,7 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// Longueur maximale d'un nom de préférence.
 pub const MAX_PREF_NAME_LEN: usize = 64;
 /// Longueur maximale d'une valeur de préférence.
@@ -115,6 +116,25 @@ pub struct StoredMessage {
     /// Contenu d'une pièce jointe reçue ou envoyée.
     pub attachment: Option<Vec<u8>>,
 }
+
+/// Message de l'historique d'un groupe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredGroupMessage {
+    /// Groupe.
+    pub group: GroupId,
+    /// Vrai si le message a été envoyé par l'utilisateur.
+    pub outgoing: bool,
+    /// Nom affiché par l'expéditeur au moment de la réception (choisi par lui, non vérifié) ; vide pour
+    /// un message envoyé par l'utilisateur.
+    pub sender: String,
+    /// Instant local (secondes Unix) de l'envoi ou de la réception.
+    pub at: u64,
+    /// Message.
+    pub message: AppMessage,
+}
+
+/// Longueur maximale conservée du nom d'un expéditeur de groupe (octets).
+const MAX_SENDER_NAME: usize = 256;
 
 /// Ligne d'un message avec sa pièce jointe : rang, message encodé, contenu.
 type AttachmentRow = (i64, Zeroizing<Vec<u8>>, Option<Vec<u8>>);
@@ -191,6 +211,10 @@ impl Store {
         if version == 3 {
             store.migrate_to_v4()?;
             version = 4;
+        }
+        if version == 4 {
+            store.migrate_to_v5()?;
+            version = 5;
         }
         if version != SCHEMA_VERSION {
             return Err(Error::Corrupted);
@@ -415,7 +439,86 @@ impl Store {
              COMMIT;",
         )?;
         self.migrate_to_v3()?;
-        self.migrate_to_v4()
+        self.migrate_to_v4()?;
+        self.migrate_to_v5()
+    }
+
+    /// Version 5 (partie 4) : historique des groupes. Le nom de l'expéditeur est celui qu'il affichait
+    /// au moment de la réception (un indice de membre peut être réattribué après un retrait).
+    fn migrate_to_v5(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE group_messages (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 grp BLOB NOT NULL CHECK (length(grp) = 16),
+                 id BLOB NOT NULL CHECK (length(id) = 16),
+                 outgoing INTEGER NOT NULL,
+                 sender TEXT NOT NULL CHECK (length(sender) <= 256),
+                 at INTEGER NOT NULL,
+                 body BLOB NOT NULL
+             );
+             CREATE INDEX group_messages_grp ON group_messages (grp, seq);
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )?;
+        Ok(())
+    }
+
+    /// Ajoute un message à l'historique d'un groupe (ordre d'insertion conservé).
+    pub fn save_group_message(&self, m: &StoredGroupMessage) -> Result<()> {
+        if m.sender.len() > MAX_SENDER_NAME {
+            return Err(Error::InvalidParams);
+        }
+        let body = m.message.encode()?;
+        self.conn.execute(
+            "INSERT INTO group_messages (grp, id, outgoing, sender, at, body)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                &m.group.as_bytes()[..],
+                &m.message.id().as_bytes()[..],
+                m.outgoing,
+                &m.sender,
+                to_sql_time(m.at),
+                &body[..],
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Historique d'un groupe, dans l'ordre d'insertion.
+    pub fn group_messages(&self, group: &GroupId) -> Result<Vec<StoredGroupMessage>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT outgoing, sender, at, body FROM group_messages WHERE grp = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([&group.as_bytes()[..]], |r| {
+            Ok((
+                r.get::<_, bool>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                Zeroizing::new(r.get::<_, Vec<u8>>(3)?),
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (outgoing, sender, at, body) = row?;
+            out.push(StoredGroupMessage {
+                group: group.clone(),
+                outgoing,
+                sender,
+                at: from_sql_time(at)?,
+                message: AppMessage::decode(&body).map_err(|_| Error::Corrupted)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Efface définitivement (`secure_delete`) tout l'historique d'un groupe. Renvoie le nombre de
+    /// messages effacés.
+    pub fn delete_group_history(&self, group: &GroupId) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM group_messages WHERE grp = ?1",
+            [&group.as_bytes()[..]],
+        )?)
     }
 
     /// Version 4 (tâche 20) : préférences de l'application (relais choisi, verrouillage…), chiffrées
@@ -626,7 +729,10 @@ mod tests {
         store.save_state(b"ancien").unwrap();
         store
             .conn
-            .execute_batch("DROP TABLE state; DROP TABLE prefs; PRAGMA user_version = 2;")
+            .execute_batch(
+                "DROP TABLE state; DROP TABLE prefs; DROP TABLE group_messages;
+                 PRAGMA user_version = 2;",
+            )
             .unwrap();
         drop(store);
         let store = Store::open(dir.path(), &pass, &device).unwrap();
@@ -640,6 +746,91 @@ mod tests {
             store.pref("relais").unwrap().is_none(),
             "v4 aussi appliquée"
         );
+    }
+
+    fn group_text(id: u8, text: &str) -> AppMessage {
+        AppMessage::new(
+            MessageId::from_bytes([id; 16]),
+            None,
+            0,
+            Body::Text(text.into()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_version_4_vault_gains_the_group_history_and_keeps_everything_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = Passphrase::new(b"p").unwrap();
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), &pass, &device, kdf).unwrap();
+        let id = store.identity().unwrap().public_key().unwrap();
+        store.save_state(b"etat").unwrap();
+        store.set_pref("relais", Some("a.onion:5223")).unwrap();
+        store
+            .conn
+            .execute_batch("DROP TABLE group_messages; PRAGMA user_version = 4;")
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path(), &pass, &device).unwrap();
+        assert_eq!(store.identity().unwrap().public_key().unwrap(), id);
+        assert_eq!(&store.load_state().unwrap().unwrap()[..], b"etat");
+        assert_eq!(
+            store.pref("relais").unwrap().as_deref(),
+            Some("a.onion:5223")
+        );
+        let group = GroupId::from_bytes([7; 16]);
+        assert!(store.group_messages(&group).unwrap().is_empty());
+        // Une version inconnue (plus récente) reste refusée.
+        store
+            .conn
+            .execute_batch("PRAGMA user_version = 6;")
+            .unwrap();
+        drop(store);
+        assert!(matches!(
+            Store::open(dir.path(), &pass, &device),
+            Err(Error::Corrupted)
+        ));
+    }
+
+    #[test]
+    fn group_history_is_kept_per_group_in_order_and_erased_with_the_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(
+            dir.path(),
+            &Passphrase::new(b"p").unwrap(),
+            &DeviceSecret::from_bytes(&mut [1; 32]),
+            KdfParams::new(256, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let (g1, g2) = (GroupId::from_bytes([1; 16]), GroupId::from_bytes([2; 16]));
+        let entry = |group: &GroupId, id: u8, outgoing: bool, sender: &str, text: &str| {
+            StoredGroupMessage {
+                group: group.clone(),
+                outgoing,
+                sender: sender.into(),
+                at: 1_800_000_000 + u64::from(id),
+                message: group_text(id, text),
+            }
+        };
+        let first = entry(&g1, 1, false, "Bob", "un");
+        let second = entry(&g1, 2, true, "", "deux");
+        let other = entry(&g2, 3, false, "Carol", "ailleurs");
+        for m in [&first, &second, &other] {
+            store.save_group_message(m).unwrap();
+        }
+        assert_eq!(store.group_messages(&g1).unwrap(), vec![first, second]);
+        assert_eq!(store.group_messages(&g2).unwrap(), vec![other.clone()]);
+        // Nom trop long : refusé, rien n'est écrit.
+        let long = entry(&g1, 4, false, &"n".repeat(MAX_SENDER_NAME + 1), "x");
+        assert!(matches!(
+            store.save_group_message(&long),
+            Err(Error::InvalidParams)
+        ));
+        assert_eq!(store.delete_group_history(&g1).unwrap(), 2);
+        assert!(store.group_messages(&g1).unwrap().is_empty());
+        assert_eq!(store.group_messages(&g2).unwrap(), vec![other]);
     }
 
     #[test]

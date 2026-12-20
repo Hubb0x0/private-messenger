@@ -97,6 +97,8 @@ fun App(model: AppModel) {
                     Screen.Accept -> AcceptScreen(model)
                     is Screen.ConfirmInvitation -> ConfirmInvitationScreen(model, s)
                     is Screen.Conversation -> ConversationScreen(model, s.contact)
+                    Screen.Groups -> GroupsScreen(model)
+                    is Screen.Group -> GroupScreen(model, s.group)
                     is Screen.Safety -> SafetyScreen(model, s.contact)
                     Screen.Settings -> SettingsScreen(model)
                     Screen.Wake -> WakeScreen(model)
@@ -192,6 +194,7 @@ private fun ContactsScreen(model: AppModel) {
     Column(Modifier.fillMaxSize()) {
         Header("Contacts") {
             TextButton(onClick = { model.pollNow() }, Modifier.testTag("poll")) { Text("Relever") }
+            TextButton(onClick = { model.show(Screen.Groups) }, Modifier.testTag("groups")) { Text("Groupes") }
             TextButton(onClick = { model.show(Screen.Settings) }, Modifier.testTag("settings")) { Text("Réglages") }
             TextButton(onClick = { model.lock() }, Modifier.testTag("lock")) { Text("Verrouiller") }
         }
@@ -362,6 +365,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -409,6 +413,11 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         pick.launch(arrayOf("*/*"))
                     })
                     DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; renaming = true })
+                    DropdownMenuItem(
+                        text = { Text("Autoriser à m'ajouter à un groupe") },
+                        onClick = { menu = false; sharing = true },
+                        modifier = Modifier.testTag("share-group-key"),
+                    )
                     DropdownMenuItem(text = { Text("Repousser l'expiration") }, onClick = {
                         menu = false
                         model.postponeExpiry(contactId)
@@ -530,6 +539,29 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 TextButton(onClick = { model.rename(contactId, name.takeText()); renaming = false }) { Text("Enregistrer") }
             },
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("Annuler") } },
+        )
+    }
+    if (sharing) {
+        val alias = remember { FieldHandle() }
+        AlertDialog(
+            onDismissRequest = { sharing = false },
+            title = { Text("Autoriser ce contact à vous ajouter à un groupe ?") },
+            text = {
+                Column {
+                    Text(
+                        "Il pourra vous ajouter à un groupe qu'il administre. Les membres du groupe verront " +
+                            "le nom ci-dessous et sauront que vous en faites partie.",
+                    )
+                    IncognitoField(alias, "Votre nom dans le groupe", "group-alias", initial = model.settings.groupAlias)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { model.shareGroupKey(contactId, alias.takeText()); sharing = false },
+                    modifier = Modifier.testTag("share-group-key-confirm"),
+                ) { Text("Autoriser") }
+            },
+            dismissButton = { TextButton(onClick = { sharing = false }) { Text("Annuler") } },
         )
     }
     if (deleting) {
@@ -684,6 +716,219 @@ private fun OnceView(
 
 /** Ce qu'il faut pour afficher un message vocal. */
 private class VoiceView(val seconds: Int?, val playing: Boolean, val onPlay: () -> Unit)
+
+// --- Groupes ---
+
+/** Rappel affiché partout où l'on écrit dans un groupe, tant que les groupes envoient immédiatement. */
+@Composable
+private fun GroupsLessDiscreet() {
+    Text(
+        "Les groupes sont moins discrets que les conversations à deux : un message de groupe part tout " +
+            "de suite, sans attendre le rythme du facteur. Le relais ne voit ni le contenu ni la liste " +
+            "des membres, mais il voit à quels moments un membre écrit.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("groups-less-discreet"),
+    )
+}
+
+@Composable
+private fun GroupsScreen(model: AppModel) {
+    var creating by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Header("Groupes", onBack = { model.back() })
+        GroupsLessDiscreet()
+        Row(Modifier.padding(16.dp)) {
+            Button(onClick = { creating = true }, enabled = !model.busy, modifier = Modifier.testTag("group-create")) {
+                Text("Créer un groupe")
+            }
+        }
+        if (model.groups.isEmpty()) {
+            Text(
+                "Aucun groupe. Pour être ajouté à celui d'un contact, autorisez-le depuis votre " +
+                    "conversation avec lui (menu ⋮).",
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(model.groups, key = { it.id }) { group ->
+                Text(
+                    group.name,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { model.show(Screen.Group(group.id)) }
+                        .padding(16.dp)
+                        .testTag("group-row"),
+                )
+                HorizontalDivider()
+            }
+        }
+    }
+    if (creating) {
+        val name = remember { FieldHandle() }
+        val alias = remember { FieldHandle() }
+        AlertDialog(
+            onDismissRequest = { creating = false },
+            title = { Text("Créer un groupe") },
+            text = {
+                Column {
+                    IncognitoField(name, "Nom du groupe (visible de vous seul)", "group-name")
+                    IncognitoField(
+                        alias,
+                        "Votre nom dans le groupe (visible des membres)",
+                        "group-alias",
+                        initial = model.settings.groupAlias,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { model.createGroup(name.takeText(), alias.takeText()); creating = false },
+                    modifier = Modifier.testTag("group-create-confirm"),
+                ) { Text("Créer") }
+            },
+            dismissButton = { TextButton(onClick = { creating = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+@Composable
+private fun GroupScreen(model: AppModel, groupId: String) {
+    val group = model.groups.firstOrNull { it.id == groupId }
+    val admin = model.groupMembers.any { it.me && it.admin }
+    val input = remember { FieldHandle() }
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Header(group?.name ?: "Groupe", onBack = { model.back() }) {
+            Box {
+                TextButton(onClick = { menu = true }, Modifier.testTag("group-menu")) { Text("⋮") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Renommer (sur cet appareil)") },
+                        onClick = { menu = false; renaming = true },
+                        modifier = Modifier.testTag("group-rename"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Quitter le groupe") },
+                        onClick = { menu = false; leaving = true },
+                        modifier = Modifier.testTag("group-leave"),
+                    )
+                }
+            }
+        }
+        GroupsLessDiscreet()
+        val listState = rememberLazyListState()
+        LaunchedEffect(model.groupHistory.size) {
+            val last = model.groupMembers.size + model.groupCandidates.size + model.groupHistory.size + 1
+            if (model.groupHistory.isNotEmpty()) listState.scrollToItem(last)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
+            item {
+                Text(
+                    "Membres (noms choisis par eux, non vérifiés)",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            items(model.groupMembers, key = { "m" + it.index }) { member ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        member.name + (if (member.admin) " · administrateur" else "") + (if (member.me) " · vous" else ""),
+                        modifier = Modifier.weight(1f).testTag("member"),
+                    )
+                    if (admin && !member.me) {
+                        TextButton(
+                            onClick = { model.removeGroupMember(groupId, member.index) },
+                            enabled = !model.busy,
+                            modifier = Modifier.testTag("member-remove-${member.index}"),
+                        ) { Text("Retirer") }
+                    }
+                }
+            }
+            if (admin) {
+                items(model.groupCandidates, key = { "c$it" }) { contactId ->
+                    val name = model.contacts.firstOrNull { it.id == contactId }?.name ?: "Contact"
+                    TextButton(
+                        onClick = { model.addGroupMember(groupId, contactId) },
+                        enabled = !model.busy,
+                        modifier = Modifier.padding(horizontal = 8.dp).testTag("member-add-$contactId"),
+                    ) { Text("Ajouter $name") }
+                }
+                item {
+                    Text(
+                        "Pour ajouter quelqu'un, il doit d'abord vous y autoriser depuis sa conversation " +
+                            "avec vous (menu ⋮, « Autoriser à m'ajouter à un groupe »).",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else {
+                item {
+                    Text(
+                        "Seul l'administrateur ajoute ou retire des membres.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+            item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+            items(model.groupHistory, key = { it.message.id }) { entry ->
+                val text = (entry.message.content as? Content.Text)?.text ?: return@items
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("group-message")) {
+                    Text(
+                        (if (entry.message.outgoing) "Vous" else entry.sender.ifEmpty { "Membre" }) +
+                            " · " + time(entry.message.at.toLong()),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(text)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { IncognitoField(input, "Message au groupe", "group-input", multiLine = true) }
+            Button(
+                onClick = { model.sendGroup(groupId, input.takeText()) },
+                enabled = !model.busy,
+                modifier = Modifier.testTag("group-send"),
+            ) { Text("Envoyer") }
+        }
+    }
+    if (renaming) {
+        val name = remember { FieldHandle() }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Renommer le groupe") },
+            text = { IncognitoField(name, "Nom (visible de vous seul)", "group-rename-input", initial = group?.name.orEmpty()) },
+            confirmButton = {
+                TextButton(
+                    onClick = { model.renameGroup(groupId, name.takeText()); renaming = false },
+                    modifier = Modifier.testTag("group-rename-confirm"),
+                ) { Text("Enregistrer") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Annuler") } },
+        )
+    }
+    if (leaving) {
+        AlertDialog(
+            onDismissRequest = { leaving = false },
+            title = { Text("Quitter le groupe ?") },
+            text = {
+                Text(
+                    "Les messages et les clés de ce groupe seront effacés de cet appareil. Les autres " +
+                        "membres ne sont pas prévenus : demandez à l'administrateur de vous retirer.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { leaving = false; model.leaveGroup(groupId) }, Modifier.testTag("group-leave-confirm")) {
+                    Text("Quitter")
+                }
+            },
+            dismissButton = { TextButton(onClick = { leaving = false }) { Text("Annuler") } },
+        )
+    }
+}
 
 // --- Vérification ---
 

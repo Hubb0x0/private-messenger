@@ -236,8 +236,13 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Magasin MLS** : depuis la tâche 25, `SafeStorage` renvoie une erreur sur toute valeur illisible au
   lieu de paniquer (testé sur chaque valeur d'un état réel altérée ou tronquée, cible de fuzzing
   `mls_storage`) ; un instantané abîmé est refusé sans arrêter l'application.
-- **Historique de groupe** non encore enregistré dans le coffre (événements seulement) : à faire avec
-  l'interface des groupes, reportée (voir « Application Android (tâche 20) — limites »).
+- **Historique de groupe** : enregistré dans le coffre (schéma v5) avec le nom que l'expéditeur
+  affichait à la réception ; effacé quand on quitte le groupe ou qu'on en est retiré. Ce nom est choisi
+  par le membre et **n'est pas vérifié** : dans un groupe, seul l'administrateur sait à quel contact
+  correspond un membre qu'il a ajouté ; l'application le dit sur l'écran du groupe. Pas de messages
+  éphémères dans les groupes : l'historique reste jusqu'au départ du groupe.
+- **Quitter un groupe** n'envoie rien : les autres membres continuent à chiffrer pour le membre parti
+  jusqu'à ce que l'administrateur le retire (dit à l'écran).
 - **Enregistrement complet à chaque opération** : coûteux pour un très grand nombre de contacts ou de
   pièces jointes en cours (au plus 2 par contact, 1 Mio chacune) ; à découper en tables si nécessaire.
 
@@ -281,7 +286,8 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
-- **Fonctions absentes** : groupes, export de sauvegarde.
+- **Fonctions absentes** : export de sauvegarde ; dans les groupes, pièces jointes, messages vocaux et
+  messages éphémères.
 - **Composants ajoutés par les bibliothèques** : `ProfileInstallReceiver` (androidx, protégé par la
   permission système `DUMP`) et fournisseur d'initialisation androidx ; aucun ne reçoit de données du
   réseau.

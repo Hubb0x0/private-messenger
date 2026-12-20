@@ -10,6 +10,7 @@ import uniffi.pm_ffi.CourierChannel
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.Content
+import uniffi.pm_ffi.GroupMessageView
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.MessengerEvent
@@ -50,6 +51,15 @@ class FakeState {
     /** Inscription de réveil (relais, service, réveils factices), comme le cœur la garde. */
     var wake: Triple<String, PushService, CoverWakes>? = null
 
+    /** Groupes : membres et historique, comme le cœur et le coffre les gardent. */
+    val groups = linkedMapOf<String, FakeGroup>()
+
+    /** Contacts qui ont consenti à être ajoutés (contact → nom qu'ils affichent dans un groupe). */
+    val groupKeys = linkedMapOf<String, String>()
+
+    /** Clés de groupe envoyées par l'utilisateur : (contact, relais, nom affiché). */
+    val sharedKeys = mutableListOf<Triple<String, String, String>>()
+
     /** Appels au cœur qui touchent au réseau, dans l'ordre. */
     val calls = mutableListOf<String>()
 
@@ -67,6 +77,13 @@ class FakeState {
         histories.getOrPut(contact) { mutableListOf() } += m
         events += MessengerEvent.Message(contact, m)
     }
+}
+
+/** Groupe du faux cœur. */
+class FakeGroup {
+    val members = mutableListOf<MemberView>()
+    val history = mutableListOf<GroupMessageView>()
+    var nextIndex = 0u
 }
 
 /** Faux cœur : mêmes signatures et mêmes erreurs que la liaison Rust, en mémoire. */
@@ -280,17 +297,61 @@ class FakeBackend(private val s: FakeState) : Backend {
         if (value == null) open().prefs.remove(name) else open().prefs[name] = value
     }
 
-    // Groupes : pas encore dans l'interface Android.
-    override fun addMember(group: String, contact: String) = unused()
-    override fun createGroup(relayAddress: String, displayName: String): String = unused()
-    override fun groupMembers(group: String): List<MemberView> = unused()
-    override fun groups(): List<String> = unused()
-    override fun leaveGroup(group: String) = unused()
-    override fun removeMember(group: String, index: UInt) = unused()
-    override fun sendGroupText(group: String, text: String): String = unused()
-    override fun shareGroupKey(contact: String, relayAddress: String, displayName: String) = unused()
+    // Groupes.
+    private fun group(id: String): FakeGroup = open().groups[id] ?: throw MessengerException.NotFound()
 
-    private fun unused(): Nothing = throw AssertionError("non utilisé par l'application")
+    override fun createGroup(relayAddress: String, displayName: String): String {
+        if (!relayAddress.endsWith(":5223") || displayName.isBlank()) throw MessengerException.InvalidInput()
+        open().calls += "createGroup"
+        val id = "%032x".format(++s.counter)
+        val g = FakeGroup()
+        g.members += MemberView(g.nextIndex++, displayName, true, true)
+        s.groups[id] = g
+        return id
+    }
+
+    override fun groups(): List<String> = open().groups.keys.toList()
+
+    override fun groupMembers(group: String): List<MemberView> = group(group).members.toList()
+
+    override fun groupHistory(group: String): List<GroupMessageView> = group(group).history.toList()
+
+    override fun groupCandidates(): List<String> = open().groupKeys.keys.toList()
+
+    override fun addMember(group: String, contact: String) {
+        val g = group(group)
+        // Sans clé de groupe reçue de ce contact (son consentement), l'ajout est refusé.
+        val name = s.groupKeys.remove(contact) ?: throw MessengerException.InvalidInput()
+        s.calls += "addMember"
+        g.members += MemberView(g.nextIndex++, name, false, false)
+    }
+
+    override fun removeMember(group: String, index: UInt) {
+        val g = group(group)
+        if (!g.members.removeAll { it.index == index && !it.me }) throw MessengerException.NotFound()
+        s.calls += "removeMember"
+    }
+
+    override fun sendGroupText(group: String, text: String): String {
+        val g = group(group)
+        s.calls += "sendGroupText"
+        val id = s.nextId()
+        g.history += GroupMessageView("", MessageView(id, true, 1_700_000_000uL, null, null, Content.Text(text)))
+        return id
+    }
+
+    override fun leaveGroup(group: String) {
+        group(group)
+        s.calls += "leaveGroup"
+        s.groups.remove(group)
+    }
+
+    override fun shareGroupKey(contact: String, relayAddress: String, displayName: String) {
+        if (open().contacts.none { it.id == contact }) throw MessengerException.NotFound()
+        if (!relayAddress.endsWith(":5223") || displayName.isBlank()) throw MessengerException.InvalidInput()
+        s.calls += "shareGroupKey"
+        s.sharedKeys += Triple(contact, relayAddress, displayName)
+    }
 }
 
 /** Fausse fabrique : retient les tampons de phrase de passe reçus pour vérifier leur effacement. */

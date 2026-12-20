@@ -1692,3 +1692,31 @@ aucune version n'a été publiée, il n'y a donc rien à migrer (un coffre de te
 
 Repris de Signal : PQXDH et Double Ratchet (libsignal), numéro de sécurité, messages éphémères avec durée
 par défaut, médias à vue unique, verrouillage de l'écran, clavier incognito, blocage des captures.
+
+## Partie 4 — écran des groupes (plan de travail, point 1)
+
+- **Historique des groupes dans le coffre, schéma v5** : table `group_messages` ajoutée par une migration
+  additive (v4 → v5), sans toucher aux autres tables. Le nom de l'expéditeur est enregistré tel qu'il
+  était affiché à la réception (≤ 256 octets) plutôt que son indice MLS : un indice est réattribué après
+  un retrait, et un membre retiré ne figure plus dans la liste. Alternative écartée : stocker l'historique
+  dans l'instantané de la messagerie (réécrit en entier à chaque opération).
+- **Effacement** : quitter un groupe ou en être retiré efface son historique, même si le relais est
+  injoignable au moment de quitter.
+- **Nom du groupe local** : gardé dans les réglages du coffre (`group_name_<id>`), jamais envoyé. MLS
+  pourrait porter un nom commun ; cela ajouterait un champ au protocole et une donnée de plus chez chaque
+  membre, pour un gain faible. À revoir si le propriétaire le demande.
+- **Consentement** : l'ajout à un groupe exige que le contact ait envoyé sa clé de groupe par une action
+  explicite (« Autoriser à m'ajouter à un groupe ») ; rien n'est envoyé automatiquement (règle A4). Une clé
+  sert pour un ajout (key package MLS à usage unique).
+- **Avertissement permanent** « Les groupes sont moins discrets » tant que les messages de groupe partent
+  immédiatement (décision provisoire du propriétaire, RT-15).
+- **Groupes : texte seulement** dans l'application (pas de pièce jointe, de message vocal ni d'éphémère) :
+  le cœur ne les prévoit pas pour les groupes.
+- **Aucune dépendance ajoutée, aucun format réseau nouveau.**
+
+### Test du coffre adapté : migration depuis le schéma v2 (règle 6)
+
+Le test de migration construit un coffre « ancien » en supprimant les tables récentes d'un coffre neuf.
+Avec le schéma v5, il doit aussi supprimer `group_messages`, sinon le coffre de départ n'est pas un vrai
+coffre v2. Le test vérifie toujours la même chose (un coffre v2 est migré et garde ses données) ; un test
+de migration v4 → v5 a été ajouté.

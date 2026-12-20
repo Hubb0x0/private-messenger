@@ -24,6 +24,8 @@ import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
+import uniffi.pm_ffi.GroupMessageView
+import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.MessengerEvent
 import uniffi.pm_ffi.MessengerException
@@ -64,6 +66,12 @@ sealed interface Screen {
     /** Conversation avec un contact. */
     data class Conversation(val contact: String) : Screen
 
+    /** Liste des groupes. */
+    data object Groups : Screen
+
+    /** Un groupe : messages, membres, ajout et retrait. */
+    data class Group(val group: String) : Screen
+
     /** Numéro de sécurité d'un contact. */
     data class Safety(val contact: String) : Screen
 
@@ -86,6 +94,9 @@ sealed interface Screen {
     data object Measures : Screen
 }
 
+/** Groupe tel qu'affiché : son nom est local à cet appareil, jamais envoyé. */
+data class GroupSummary(val id: String, val name: String)
+
 /** Réglages de l'application, conservés chiffrés dans le coffre. */
 data class Settings(
     val relay: String = "",
@@ -93,6 +104,8 @@ data class Settings(
     val inactivityDays: UInt? = null,
     /** Durée éphémère appliquée à toute nouvelle conversation, en secondes (0 : aucune). */
     val defaultEphemeral: UInt = 0u,
+    /** Dernier nom utilisé dans un groupe (proposé pour le suivant ; visible des membres du groupe). */
+    val groupAlias: String = "",
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
     /** Rythme du facteur (Discret par défaut ; décisions du propriétaire). */
@@ -194,6 +207,18 @@ class AppModel(
      * et au verrouillage.
      */
     var openedImages by mutableStateOf<Map<String, Bitmap>>(emptyMap())
+        private set
+
+    /** Groupes de l'utilisateur. */
+    var groups by mutableStateOf<List<GroupSummary>>(emptyList())
+        private set
+
+    /** Membres, messages et contacts ajoutables du groupe affiché. */
+    var groupMembers by mutableStateOf<List<MemberView>>(emptyList())
+        private set
+    var groupHistory by mutableStateOf<List<GroupMessageView>>(emptyList())
+        private set
+    var groupCandidates by mutableStateOf<List<String>>(emptyList())
         private set
 
     /** Vue unique demandée pour la prochaine photo ou le prochain message vocal envoyé. */
@@ -331,6 +356,8 @@ class AppModel(
     private fun hideState() {
         stopVoice()
         viewOnce = false
+        groups = emptyList()
+        clearGroup()
         contacts = emptyList()
         history = emptyList()
         openedImages = emptyMap()
@@ -383,6 +410,7 @@ class AppModel(
         viewOnce = false
         history = emptyList()
         openedImages = emptyMap()
+        clearGroup()
         safety = null
         screen = target
         scope.launch {
@@ -400,6 +428,8 @@ class AppModel(
     /** Retour arrière ; faux si rien à faire (l'activité se ferme alors). */
     fun back(): Boolean = when (val s = screen) {
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
+        is Screen.Group -> show(Screen.Groups).let { true }
+        Screen.Groups -> show(Screen.Contacts).let { true }
         is Screen.Invite, Screen.Accept, is Screen.Conversation, Screen.Settings -> show(Screen.Contacts).let { true }
         is Screen.ConfirmInvitation -> show(Screen.Accept).let { true }
         Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
@@ -691,6 +721,91 @@ class AppModel(
             if (backend !== b || history.none { it.id == messageId }) return@launch
             if (bitmap == null) error = "Image illisible." else openedImages = openedImages + (messageId to bitmap)
         }
+    }
+
+    // --- Groupes ---
+
+    private fun clearGroup() {
+        groupMembers = emptyList()
+        groupHistory = emptyList()
+        groupCandidates = emptyList()
+    }
+
+    private fun checkGroupNames(name: String, alias: String): Boolean {
+        if (name.isBlank() || name.length > MAX_GROUP_NAME || alias.isBlank() || alias.length > MAX_GROUP_NAME) {
+            error = "Nom vide ou trop long ($MAX_GROUP_NAME caractères au plus)."
+            return false
+        }
+        if (settings.relay.isBlank()) {
+            error = "Choisissez d'abord un relais dans les réglages."
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Crée un groupe dont l'utilisateur est l'administrateur. `name` reste sur cet appareil ; `alias` est
+     * le nom que les membres verront.
+     */
+    fun createGroup(name: String, alias: String) {
+        if (!checkGroupNames(name, alias)) return
+        val relay = settings.relay
+        act({
+            val id = it.createGroup(relay, alias.trim())
+            it.setPreference(PREF_GROUP_NAME + id, name.trim())
+            it.setPreference(PREF_GROUP_ALIAS, alias.trim())
+            id
+        }) { id ->
+            settings = settings.copy(groupAlias = alias.trim())
+            screen = Screen.Group(id)
+        }
+    }
+
+    /** Change le nom local d'un groupe (jamais envoyé). */
+    fun renameGroup(group: String, name: String) {
+        if (name.isBlank() || name.length > MAX_GROUP_NAME) return
+        act({ it.setPreference(PREF_GROUP_NAME + group, name.trim()) })
+    }
+
+    /**
+     * Autorise ce contact à ajouter l'utilisateur à un groupe (consentement explicite) : lui envoie une
+     * clé de groupe. `alias` est le nom que les membres du groupe verront.
+     */
+    fun shareGroupKey(contact: String, alias: String) {
+        if (!checkGroupNames(alias, alias)) return
+        val relay = settings.relay
+        act({
+            it.shareGroupKey(contact, relay, alias.trim())
+            it.setPreference(PREF_GROUP_ALIAS, alias.trim())
+        }) {
+            settings = settings.copy(groupAlias = alias.trim())
+            notice = "Ce contact peut maintenant vous ajouter à un groupe."
+        }
+    }
+
+    /** Ajoute au groupe un contact qui y a consenti (administrateur seulement). */
+    fun addGroupMember(group: String, contact: String) = act({ it.addMember(group, contact) })
+
+    /** Retire un membre : les clés du groupe sont renouvelées (administrateur seulement). */
+    fun removeGroupMember(group: String, index: UInt) = act({ it.removeMember(group, index) })
+
+    /** Envoie un texte au groupe. */
+    fun sendGroup(group: String, text: String) {
+        if (text.isBlank()) return
+        act({ it.sendGroupText(group, text) })
+    }
+
+    /** Quitte un groupe : son état, sa boîte, son historique et son nom local disparaissent. */
+    fun leaveGroup(group: String) = act({
+        try {
+            it.leaveGroup(group)
+        } finally {
+            it.setPreference(PREF_GROUP_NAME + group, null)
+        }
+    }) {
+        // Les messages du groupe quitté ne restent pas en mémoire.
+        clearGroup()
+        screen = Screen.Groups
     }
 
     /** Demande (ou annule) la vue unique pour la prochaine photo ou le prochain message vocal. */
@@ -1085,6 +1200,13 @@ class AppModel(
                 is MessengerEvent.ContactExpired -> notice = "Un contact inactif a été supprimé."
                 is MessengerEvent.QueueLost ->
                     notice = "Un relais a perdu une file de réception : ce contact ne peut plus vous écrire. Échangez une nouvelle invitation."
+                is MessengerEvent.GroupKeyReceived -> notice = "Un contact accepte d'être ajouté à vos groupes."
+                is MessengerEvent.GroupJoined -> notice = "Vous avez été ajouté à un groupe."
+                is MessengerEvent.GroupRemoved -> {
+                    notice = "Vous ne faites plus partie d'un groupe."
+                    runCatching { withContext(io) { b.setPreference(PREF_GROUP_NAME + event.group, null) } }
+                        .onFailure { if (it is CancellationException) throw it }
+                }
                 is MessengerEvent.QueueRestored ->
                     notice = "Un relais a perdu une file de réception : elle a été remplacée automatiquement. Les messages envoyés pendant la panne sont perdus."
                 else -> Unit
@@ -1180,6 +1302,39 @@ class AppModel(
         if (current != null && (screen as? Screen.Conversation)?.contact == current) {
             history = loaded.third.orEmpty()
         }
+        refreshGroups(b)
+    }
+
+    private suspend fun refreshGroups(b: Backend) {
+        val shown = (screen as? Screen.Group)?.group
+        val loaded = try {
+            withContext(io) {
+                val ids = b.groups()
+                val list = ids.map { GroupSummary(it, b.preference(PREF_GROUP_NAME + it) ?: "Groupe sans nom") }
+                val detail = shown?.takeIf { it in ids }?.let {
+                    Triple(b.groupMembers(it), b.groupHistory(it), b.groupCandidates())
+                }
+                list to detail
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (backend === b) error = describe(e)
+            return
+        }
+        if (backend !== b) return
+        groups = loaded.first
+        if (shown == null || (screen as? Screen.Group)?.group != shown) return
+        val detail = loaded.second
+        if (detail == null) {
+            // Retiré du groupe (ou groupe quitté) pendant qu'il était affiché.
+            clearGroup()
+            screen = Screen.Groups
+        } else {
+            groupMembers = detail.first
+            groupHistory = detail.second
+            groupCandidates = detail.third
+        }
     }
 
     private fun readSettings(b: Backend): Settings = Settings(
@@ -1188,6 +1343,7 @@ class AppModel(
             ?: Settings.DEFAULT_LOCK_SECS,
         inactivityDays = b.inactivityLimit(),
         defaultEphemeral = b.defaultEphemeral(),
+        groupAlias = b.preference(PREF_GROUP_ALIAS).orEmpty(),
         queueExpiry = b.preference(PREF_QUEUE_EXPIRY)
             ?.let { name -> QueueExpiry.entries.firstOrNull { it.name == name } }
             ?: QueueExpiry.RELAY,
@@ -1239,6 +1395,11 @@ class AppModel(
         const val MAX_IMAGE_SOURCE_BYTES = app.privatemessenger.sandbox.ImageSandbox.MAX_INPUT
 
         private const val PREF_RELAY = "relay"
+        private const val PREF_GROUP_NAME = "group_name_"
+        private const val PREF_GROUP_ALIAS = "group_alias"
+
+        /** Longueur maximale d'un nom de groupe ou d'un nom affiché dans un groupe. */
+        const val MAX_GROUP_NAME = 40
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"

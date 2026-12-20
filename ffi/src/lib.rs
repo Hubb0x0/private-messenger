@@ -24,7 +24,7 @@ use pm_core::message::{AppMessage, AttachmentKind, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress, RelayLink};
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
-use pm_core::store::{Store, StoredMessage};
+use pm_core::store::{Store, StoredGroupMessage, StoredMessage};
 use pm_proto::{CoverRate, QueueLifetime};
 use zeroize::Zeroizing;
 
@@ -238,6 +238,16 @@ pub struct MessageView {
     pub reply_to: Option<String>,
     /// Contenu.
     pub content: Content,
+}
+
+/// Message de l'historique d'un groupe.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct GroupMessageView {
+    /// Nom affiché par l'expéditeur quand le message est arrivé (choisi par lui, non vérifié) ; vide
+    /// pour un message envoyé par l'utilisateur.
+    pub sender: String,
+    /// Message.
+    pub message: MessageView,
 }
 
 /// Contact.
@@ -784,6 +794,23 @@ impl Inner {
                 let Some(v) = view(&message, false, at, None) else {
                     return Ok(None);
                 };
+                // Historique du groupe : seuls les textes y entrent (les groupes n'envoient rien d'autre).
+                if matches!(message.body(), Body::Text(_)) {
+                    let name = self
+                        .messenger
+                        .group_members(&group)
+                        .ok()
+                        .and_then(|members| members.into_iter().find(|m| m.index == sender))
+                        .map(|m| m.name)
+                        .unwrap_or_default();
+                    self.store.save_group_message(&StoredGroupMessage {
+                        group: group.clone(),
+                        outgoing: false,
+                        sender: name,
+                        at,
+                        message,
+                    })?;
+                }
                 MessengerEvent::GroupMessage {
                     group: hex(group.as_bytes()),
                     sender,
@@ -793,9 +820,13 @@ impl Inner {
             Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
                 group: hex(group.as_bytes()),
             },
-            Event::GroupRemoved { group } => MessengerEvent::GroupRemoved {
-                group: hex(group.as_bytes()),
-            },
+            Event::GroupRemoved { group } => {
+                // Retiré du groupe : son historique disparaît avec lui.
+                self.store.delete_group_history(&group)?;
+                MessengerEvent::GroupRemoved {
+                    group: hex(group.as_bytes()),
+                }
+            }
             Event::WakeLost => MessengerEvent::WakeLost,
             // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
             #[allow(unreachable_patterns)]
@@ -1371,7 +1402,15 @@ impl PrivateMessenger {
             let m = AppMessage::new(MessageId::random()?, None, 0, Body::Text(text))?;
             i.messenger
                 .send_group(&mut Durable::new(i.link.as_mut(), &i.store), &g, &m)?;
-            Ok(hex(m.id().as_bytes()))
+            let id = hex(m.id().as_bytes());
+            i.store.save_group_message(&StoredGroupMessage {
+                group: g.clone(),
+                outgoing: true,
+                sender: String::new(),
+                at: now(),
+                message: m,
+            })?;
+            Ok(id)
         })
     }
 
@@ -1379,9 +1418,45 @@ impl PrivateMessenger {
     pub fn leave_group(&self, group: String) -> Result<()> {
         let g = group_id(&group)?;
         self.run(|i| {
-            Ok(i.messenger
-                .leave_group(&mut Durable::new(i.link.as_mut(), &i.store), &g)?)
+            // L'état local du groupe est détruit même si le relais est injoignable : son historique
+            // disparaît alors aussi, et l'erreur est tout de même rendue.
+            let left = i
+                .messenger
+                .leave_group(&mut Durable::new(i.link.as_mut(), &i.store), &g);
+            if !matches!(left, Err(pm_core::Error::NotFound)) {
+                i.store.delete_group_history(&g)?;
+            }
+            left.map_err(Into::into)
         })
+    }
+
+    /// Historique d'un groupe (textes reçus et envoyés), dans l'ordre.
+    pub fn group_history(&self, group: String) -> Result<Vec<GroupMessageView>> {
+        let g = group_id(&group)?;
+        let inner = self.lock()?;
+        Ok(inner
+            .store
+            .group_messages(&g)?
+            .into_iter()
+            .filter_map(|m| {
+                view(&m.message, m.outgoing, m.at, None).map(|message| GroupMessageView {
+                    sender: m.sender,
+                    message,
+                })
+            })
+            .collect())
+    }
+
+    /// Contacts qui ont partagé leur clé de groupe : eux seuls peuvent être ajoutés à un groupe.
+    pub fn group_candidates(&self) -> Result<Vec<String>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .messenger
+            .contacts()
+            .into_iter()
+            .filter(|c| inner.messenger.group_key_received(c))
+            .map(|c| hex(c.as_bytes()))
+            .collect())
     }
 
     /// Préférence de l'application (relais choisi, délai de verrouillage…), chiffrée dans le coffre.

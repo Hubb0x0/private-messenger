@@ -115,6 +115,11 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   l'application (relais, délai de verrouillage, bruit de trafic…), chiffrés dans le coffre plutôt qu'en
   clair dans les préférences du système ; `Store::set_pref` / `Store::pref`. Migration v2 → v3 → v4
   automatique.
+- Schéma v5 (partie 4) : table `group_messages` (historique des groupes : groupe, identifiant, sens, nom
+  affiché par l'expéditeur à la réception, ≤ 256 octets, instant, message encodé) ;
+  `Store::save_group_message`, `Store::group_messages(groupe)`, `Store::delete_group_history(groupe)`.
+  Migration v4 → v5 additive et automatique ; l'historique d'un groupe est effacé (`secure_delete`)
+  quand on le quitte ou qu'on en est retiré.
 - `Messenger::save(&store)` / `Messenger::load(&store)` : enregistrement et rechargement de **tout**
   l'état (sessions, pré-clés, contacts, invitations en cours, files, groupes MLS et leurs files
   d'attente, réglages) ; `Messenger::restore(identité, instantané)` : relecture stricte (utilisée par
@@ -300,7 +305,9 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Les copies de la phrase de passe et du secret d'appareil reçues par `create` / `open` sont effacées
   (`Zeroizing`) dès le coffre ouvert.
 - Groupes : `share_group_key`, `create_group`, `add_member`, `remove_member`, `send_group_text`,
-  `leave_group`, `groups`, `group_members`.
+  `leave_group`, `groups`, `group_members`, `group_history(groupe)` → `GroupMessageView { sender,
+  message }` (textes envoyés et reçus, gardés dans le coffre), `group_candidates()` (contacts qui ont
+  partagé leur clé de groupe et peuvent donc être ajoutés ; `Messenger::group_key_received`).
 - Avant tout dépôt chiffré (message 1-à-1, message ou commit de groupe), l'état est enregistré dans le
   coffre (`RelayLink::checkpoint`) : un arrêt brutal après l'envoi ne fait jamais réutiliser une clé de
   message au redémarrage (red team RT-11).
@@ -408,7 +415,19 @@ Tor), dans son propre processus.
     relais de messages ; réveils factices : aucun, environ 6 ou 24 par jour) ; nouveau point de
     terminaison → nouvelle inscription ; retrait par le distributeur, refus, désactivation par
     l'utilisateur → `disableWake` (et jeton retiré du facteur).
-- Pas encore dans l'application : groupes (disponibles dans le cœur et la liaison), export de sauvegarde
+- **Groupes** (partie 4) : bouton « Groupes » de la liste des contacts. Liste des groupes, « Créer un
+  groupe » (nom du groupe : local, gardé dans les réglages du coffre, jamais envoyé ; nom montré aux
+  membres : envoyé dans le groupe, proposé de nouveau la fois suivante). Écran d'un groupe : membres
+  (« noms choisis par eux, non vérifiés », administrateur signalé), messages en texte simple avec le nom
+  de l'expéditeur, envoi, renommage local, « Quitter le groupe » (confirmation : les autres membres ne
+  sont pas prévenus ; clés et messages effacés de l'appareil). L'administrateur seul ajoute et retire des
+  membres ; un contact ne peut être ajouté que s'il l'a autorisé depuis sa conversation (menu ⋮,
+  « Autoriser à m'ajouter à un groupe », consentement explicite qui envoie sa clé de groupe et vaut pour
+  un ajout). La liste des groupes et l'écran d'un groupe affichent en permanence « Les groupes sont moins
+  discrets… » : les messages de groupe partent tout de suite, sans le rythme du facteur, donc le relais
+  voit à quels moments un membre écrit (jamais le contenu ni la liste des membres). Dans un groupe :
+  texte seulement (ni pièce jointe, ni message vocal, ni éphémère).
+- Pas encore dans l'application : export de sauvegarde
   chiffrée (§5.6, désactivé par défaut de toute façon), choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.

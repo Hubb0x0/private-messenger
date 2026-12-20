@@ -48,7 +48,11 @@ class AppTest {
 
     private fun field(tag: String): EditText {
         rule.waitForIdle()
-        return requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
+        // Un champ peut se trouver dans une boîte de dialogue (autre fenêtre que celle de l'activité).
+        val inDialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            ?.takeIf { it.isShowing }?.window?.decorView?.findViewWithTag<EditText>(tag)
+        return inDialog
+            ?: requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
     }
 
     private fun type(tag: String, text: String) {
@@ -1112,6 +1116,184 @@ class AppTest {
         assertTrue(app.media.requests.isEmpty())
         assertNull(org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity)
         assertEquals(calls + listOf("poll", "syncCourier"), state.calls.toList())
+    }
+
+    // --- Groupes ---
+
+    private fun createGroup(name: String = "Famille", alias: String = "Moi"): String {
+        click("groups")
+        click("group-create")
+        type("group-name", name)
+        type("group-alias", alias)
+        click("group-create-confirm")
+        return state.groups.keys.last()
+    }
+
+    /** Le contact consent : sa clé de groupe arrive à la prochaine relève. */
+    private fun consent(contact: String, alias: String) {
+        state.groupKeys[contact] = alias
+        state.events += uniffi.pm_ffi.MessengerEvent.GroupKeyReceived(contact)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun the_groups_screen_says_groups_are_less_discreet_and_creates_a_group() {
+        onboard()
+        click("groups")
+        // L'avertissement est là avant même de créer un groupe, et dit ce que le relais voit.
+        rule.onNodeWithTag("groups-less-discreet").assertIsDisplayed()
+            .assertTextContains("moins discrets", substring = true)
+            .assertTextContains("sans attendre le rythme du facteur", substring = true)
+            .assertTextContains("à quels moments un membre écrit", substring = true)
+        click("group-create")
+        type("group-name", "Famille")
+        type("group-alias", "Moi")
+        click("group-create-confirm")
+
+        val id = state.groups.keys.single()
+        assertEquals(Screen.Group(id), model.screen)
+        // Le même avertissement reste affiché là où l'on écrit.
+        rule.onNodeWithTag("groups-less-discreet").assertIsDisplayed()
+        rule.onNodeWithText("Famille").assertIsDisplayed()
+        rule.onNodeWithText("Moi · administrateur · vous").assertIsDisplayed()
+        // Le nom du groupe reste sur l'appareil : seul le nom montré aux membres va au cœur.
+        assertEquals("Famille", state.prefs["group_name_$id"])
+        assertEquals("Moi", state.groups.getValue(id).members.single().name)
+        // Le nom montré aux membres est proposé la fois suivante.
+        assertEquals("Moi", model.settings.groupAlias)
+        click("group-menu")
+        click("group-rename")
+        assertEquals("Famille", field("group-rename-input").text.toString())
+        type("group-rename-input", "Les miens")
+        click("group-rename-confirm")
+        assertEquals("Les miens", state.prefs["group_name_$id"])
+        rule.onNodeWithText("Les miens").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_group_needs_both_names() {
+        onboard()
+        click("groups")
+        click("group-create")
+        type("group-name", "Famille")
+        click("group-create-confirm")
+        assertTrue(state.groups.isEmpty())
+        assertEquals(Screen.Groups, model.screen)
+        assertNotNull(model.error)
+    }
+
+    @Test
+    fun only_a_contact_who_consented_can_be_added_and_the_administrator_removes_members() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.show(Screen.Contacts) }
+        rule.waitForIdle()
+        val id = createGroup()
+        // Sans consentement d'Alice, rien ne permet de l'ajouter.
+        assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
+
+        consent(alice, "Alice (groupe)")
+        click("member-add-$alice")
+        assertTrue("addMember" in state.calls)
+        rule.onNodeWithText("Alice (groupe)").assertIsDisplayed()
+        // Le consentement vaut pour un ajout : il n'est plus proposé.
+        assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
+        // Les noms des membres sont annoncés comme non vérifiés.
+        rule.onNodeWithText("Membres (noms choisis par eux, non vérifiés)").assertIsDisplayed()
+
+        val index = state.groups.getValue(id).members.single { !it.me }.index
+        click("member-remove-$index")
+        assertTrue("removeMember" in state.calls)
+        assertEquals(0, rule.onAllNodesWithTextCount("Alice (groupe)"))
+        // L'utilisateur ne peut pas se retirer lui-même par ce bouton.
+        assertEquals(0, rule.onAllNodesWithTagCount("member-remove-0"))
+    }
+
+    @Test
+    fun a_member_who_is_not_administrator_cannot_add_or_remove() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.show(Screen.Contacts) }
+        rule.waitForIdle()
+        // Groupe créé par quelqu'un d'autre : l'utilisateur y est simple membre.
+        val g = FakeGroup()
+        g.members += uniffi.pm_ffi.MemberView(0u, "Chef", true, false)
+        g.members += uniffi.pm_ffi.MemberView(1u, "Moi", false, true)
+        state.groups["00000000000000000000000000000abc"] = g
+        state.groupKeys[alice] = "Alice (groupe)"
+        state.events += uniffi.pm_ffi.MessengerEvent.GroupJoined("00000000000000000000000000000abc")
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        click("groups")
+        click("group-row")
+        rule.onNodeWithText("Chef · administrateur").assertIsDisplayed()
+        rule.onNodeWithText("Seul l'administrateur ajoute ou retire des membres.").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
+        assertEquals(0, rule.onAllNodesWithTagCount("member-remove-0"))
+    }
+
+    @Test
+    fun group_messages_are_sent_shown_as_plain_text_and_erased_when_leaving() {
+        onboard()
+        val id = createGroup()
+        type("group-input", "bonjour à tous")
+        click("group-send")
+        assertTrue("sendGroupText" in state.calls)
+        rule.onNodeWithText("bonjour à tous").assertIsDisplayed()
+
+        // Message d'un membre : affiché avec le nom qu'il s'est choisi, en texte simple.
+        val text = "regardez https://exemple.test/x"
+        val incoming = uniffi.pm_ffi.MessageView(state.nextId(), false, 1_700_000_000uL, null, null, Content.Text(text))
+        state.groups.getValue(id).history += uniffi.pm_ffi.GroupMessageView("Bob", incoming)
+        state.events += uniffi.pm_ffi.MessengerEvent.GroupMessage(id, 1u, incoming)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        val node = rule.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode()
+        val shown = node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single()
+        assertTrue(shown.getLinkAnnotations(0, shown.length).isEmpty())
+        rule.onNodeWithText("Bob", substring = true).assertIsDisplayed()
+
+        // Quitter : confirmation qui dit que les autres ne sont pas prévenus, puis tout disparaît.
+        click("group-menu")
+        click("group-leave")
+        rule.onNodeWithText("Les autres membres ne sont pas prévenus", substring = true).assertIsDisplayed()
+        click("group-leave-confirm")
+        assertEquals(Screen.Groups, model.screen)
+        assertTrue(state.groups.isEmpty())
+        assertNull(state.prefs["group_name_$id"])
+        assertEquals(0, rule.onAllNodesWithTagCount("group-row"))
+        assertTrue(model.groupHistory.isEmpty())
+    }
+
+    @Test
+    fun being_removed_from_the_group_on_screen_returns_to_the_list() {
+        onboard()
+        val id = createGroup()
+        state.groups.remove(id)
+        state.events += uniffi.pm_ffi.MessengerEvent.GroupRemoved(id)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        assertEquals(Screen.Groups, model.screen)
+        assertNull(state.prefs["group_name_$id"])
+        assertTrue(model.groupMembers.isEmpty())
+    }
+
+    @Test
+    fun consenting_to_be_added_to_a_group_is_an_explicit_action_in_the_conversation() {
+        onboard()
+        val alice = addContact()
+        // Ouvrir la conversation n'envoie aucune clé de groupe.
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        assertTrue(state.sharedKeys.isEmpty())
+        click("menu")
+        click("share-group-key")
+        rule.onNodeWithText("Les membres du groupe verront", substring = true).assertIsDisplayed()
+        type("group-alias", "Moi (groupe)")
+        click("share-group-key-confirm")
+        assertEquals(listOf(Triple(alice, RELAY, "Moi (groupe)")), state.sharedKeys.toList())
+        assertEquals("Ce contact peut maintenant vous ajouter à un groupe.", model.notice)
     }
 
     private companion object {

@@ -1312,3 +1312,34 @@ Notes :
   avant tout commit ; code 17 retenu, garde ajoutée à la cible de fuzzing structurée.
 - Instantané du coffre : version 7 (un coffre de test existant doit être recréé).
 - Ce qui n'est pas repris de Signal : tableau dans DECISIONS.
+
+## Plan de travail complet — Partie 4 : fonctions en attente
+
+### 4.1 Écran des groupes (Android), mention « groupes moins discrets »
+Statut : terminée
+Plan :
+- [x] Coffre (schéma 5, migration additive) : historique des groupes (`group_messages` : groupe,
+      identifiant, sens, nom de l'expéditeur au moment de la réception, instant, message).
+- [x] Cœur : `Messenger::group_key_received(contact)` (qui peut être ajouté).
+- [x] Liaison : `group_history`, `group_candidates`, historique tenu à l'envoi et à la réception, effacé
+      quand on quitte le groupe ou qu'on en est retiré.
+- [x] Android : liste des groupes, création, écran d'un groupe (messages, membres, ajout, retrait,
+      quitter), consentement « autoriser ce contact à m'ajouter à un groupe », nom local du groupe ;
+      bandeau « Les groupes sont moins discrets » tant que les groupes envoient immédiatement.
+- [x] Tests : coffre (migration 4 → 5, historique, effacement), liaison, Android.
+Fichiers : `core/src/store.rs`, `core/src/group.rs`, `ffi/src/lib.rs`, Android (`AppModel`, `Screens`,
+tests), docs.
+Risques sécurité : noms de membres choisis par eux-mêmes et non vérifiés (à dire à l'écran) ; nom de
+groupe local seulement (jamais envoyé) ; l'historique des groupes doit disparaître avec le groupe ; aucun
+nouveau message réseau, aucun nouveau format sur le réseau.
+Résultat boucle : build ✅ (0 avertissement) tests ✅ (`cargo test --all` : 81 lignes « ok », 0 échec ;
+liaison avec relais en processus ✅ ; Android : 74 tests, 0 échec, dont 7 nouveaux pour les groupes)
+clippy ✅ fmt ✅ audit ✅ deny ✅ semgrep ✅ audit APK ✅ (« APK conforme ») fuzz n.a. (aucun parseur
+nouveau : l'historique réutilise l'encodage strict des messages) revue ✅ démo ✅ (tests de liaison à
+trois clients et un relais : création, consentement, ajout, messages, historique, retrait, départ).
+Revue §7 : aucun message réseau nouveau ; noms de membres bornés par le cœur (64 octets, sans caractère
+de contrôle) avant d'entrer dans le coffre ; historique effacé avec le groupe (coffre et mémoire de
+l'application : un défaut trouvé par un test, les messages d'un groupe quitté restaient en mémoire
+jusqu'au changement d'écran, corrigé) ; consentement explicite avant tout ajout ; rien dans les journaux.
+Notes : non vérifiable ici, à faire sur appareils : docs/DEVICE_TESTING.md §6 (trois téléphones).
+Dans les groupes : texte seulement. Les groupes envoient toujours immédiatement (avertissement affiché).

@@ -281,7 +281,57 @@ fn groups_through_the_binding() {
             .contains(&MessengerEvent::GroupRemoved { group: g.clone() })
     );
     assert!(carol.groups().unwrap().is_empty());
-    assert_eq!(alice.groups().unwrap(), vec![g]);
+    assert_eq!(alice.groups().unwrap(), vec![g.clone()]);
+
+    // Historique du groupe : chacun garde ce qu'il a reçu (avec le nom affiché par l'expéditeur) et ce
+    // qu'il a envoyé ; il disparaît quand on est retiré du groupe ou qu'on le quitte.
+    let history = alice.group_history(g.clone()).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].sender, "Bob");
+    assert!(!history[0].message.outgoing);
+    assert_eq!(text(&history[0].message.content), "à tous");
+    let history = bob.group_history(g.clone()).unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].message.outgoing && history[0].sender.is_empty());
+    assert!(
+        carol.group_history(g.clone()).unwrap().is_empty(),
+        "retirée : plus d'historique"
+    );
+    alice.send_group_text(g.clone(), "réponse".into()).unwrap();
+    bob.poll().unwrap();
+    let history = bob.group_history(g.clone()).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].sender, "Alice");
+    bob.leave_group(g.clone()).unwrap();
+    assert!(bob.group_history(g.clone()).unwrap().is_empty());
+    assert_eq!(alice.group_history(g).unwrap().len(), 2);
+}
+
+#[test]
+fn only_contacts_who_shared_their_group_key_can_be_added() {
+    let relay = InProcessRelay::new().unwrap();
+    let dirs = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let alice = user(&dirs[0], &relay);
+    let bob = user(&dirs[1], &relay);
+    let carol = user(&dirs[2], &relay);
+    let (b, a_b) = connect(&alice, &bob);
+    let (c, _) = connect(&alice, &carol);
+    assert!(alice.group_candidates().unwrap().is_empty());
+    bob.share_group_key(a_b, RELAY.into(), "Bob".into())
+        .unwrap();
+    alice.poll().unwrap();
+    assert_eq!(alice.group_candidates().unwrap(), vec![b.clone()]);
+
+    let g = alice.create_group(RELAY.into(), "Alice".into()).unwrap();
+    // Carol n'a pas consenti : refusé.
+    assert!(alice.add_member(g.clone(), c).is_err());
+    alice.add_member(g, b).unwrap();
+    // La clé a servi : Bob n'est plus proposé.
+    assert!(alice.group_candidates().unwrap().is_empty());
 }
 
 #[test]

@@ -134,3 +134,21 @@ Avec deux téléphones A et B :
    « déjà ouvert », impossible de rouvrir, y compris après avoir verrouillé et rouvert l'application.
 4. Recommencer avec un message vocal : il est joué une seule fois.
 5. Envoyer un message contenant une adresse web. Attendu : texte simple, non cliquable, aucun aperçu.
+
+## 6. Groupes (partie 4)
+
+Avec trois téléphones A, B et C, tous contacts de A :
+
+1. Sur A : « Groupes ». Attendu : le texte « Les groupes sont moins discrets… » est affiché. « Créer un
+   groupe », donner un nom au groupe et un nom montré aux membres. Attendu : A est seul membre,
+   « administrateur · vous » ; aucun bouton « Ajouter ».
+2. Sur B, dans la conversation avec A : menu ⋮ → « Autoriser à m'ajouter à un groupe », choisir un nom.
+   Après la relève de A : « Un contact accepte d'être ajouté à vos groupes », puis « Ajouter B » dans le
+   groupe. L'ajouter. Après la relève de B : « Vous avez été ajouté à un groupe ».
+3. Même chose avec C. Écrire depuis chaque téléphone. Attendu : chaque message arrive aux deux autres
+   avec le nom choisi par son auteur ; B et C n'ont ni « Ajouter » ni « Retirer ».
+4. Sur A : « Retirer » C. Attendu sur C après relève : « Vous ne faites plus partie d'un groupe », le
+   groupe et ses messages ont disparu ; les messages suivants de A et B n'y arrivent plus.
+5. Sur B : menu ⋮ → « Quitter le groupe ». Attendu : confirmation, puis le groupe et ses messages
+   disparaissent de B, y compris après verrouillage et réouverture.
+6. Verrouiller puis rouvrir A : l'historique du groupe est toujours là.

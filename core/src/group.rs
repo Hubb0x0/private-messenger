@@ -1256,6 +1256,12 @@ impl Messenger {
         delete_queue(link, &state.inbox)
     }
 
+    /// Vrai si ce contact a partagé sa clé de groupe (il a consenti à être ajouté) et qu'elle n'a pas
+    /// encore servi.
+    pub fn group_key_received(&self, contact: &ContactId) -> bool {
+        self.groups.received.contains_key(contact)
+    }
+
     /// Groupes dont l'utilisateur est membre.
     pub fn groups(&self) -> Vec<GroupId> {
         self.groups.groups.keys().cloned().collect()
