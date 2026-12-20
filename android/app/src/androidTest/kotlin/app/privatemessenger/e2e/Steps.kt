@@ -119,11 +119,53 @@ class Steps {
     private fun state(): String =
         "écran=${model.screen::class.simpleName}, occupé=${model.busy}, ouvert=${model.unlocked}, erreur=${model.error}"
 
+    /**
+     * Sonde de diagnostic, jointe à un échec d'ouverture ou de création du coffre : l'application
+     * n'écrit rien dans le journal (règle 5), il faut donc rejouer ici, à part, les opérations du
+     * système dont elle dépend. Ne rapporte que des noms de classes d'exception et leurs messages
+     * système ; la clé d'essai est détruite aussitôt.
+     */
+    private fun probe(): String {
+        fun attempt(label: String, block: () -> Unit) =
+            label + "=" + runCatching(block).fold({ "ok" }) { e ->
+                generateSequence(e) { it.cause }.take(3).joinToString(" <- ") { "${it::class.java.name}: ${it.message?.take(160)}" }
+            }
+        fun keystore(unlockedOnly: Boolean) {
+            val alias = "pm_e2e_probe"
+            val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            try {
+                val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+                    alias,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setUnlockedDeviceRequired(unlockedOnly)
+                    .build()
+                val generator = javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore")
+                generator.init(spec)
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, generator.generateKey())
+                cipher.doFinal(ByteArray(32))
+            } finally {
+                runCatching { store.deleteEntry(alias) }
+            }
+        }
+        val keyguard = rule.activity.getSystemService(android.app.KeyguardManager::class.java)
+        return listOf(
+            "verrou d'écran=${keyguard.isDeviceSecure}",
+            attempt("keystore(appareil déverrouillé exigé)") { keystore(true) },
+            attempt("keystore(sans cette exigence)") { keystore(false) },
+            attempt("bibliothèque native") { System.loadLibrary("pm_ffi") },
+        ).joinToString(" ; ")
+    }
+
     /** Attend la fin d'une opération ; échoue tout de suite si elle se termine par une erreur affichée. */
     private fun waitDone(what: String, timeoutMs: Long, done: () -> Boolean) =
         waitFor(what, timeoutMs) {
             if (done()) return@waitFor true
-            if (!model.busy && model.error != null) throw AssertionError("échec : $what ; ${state()}")
+            if (!model.busy && model.error != null) throw AssertionError("échec : $what ; ${state()} ; ${probe()}")
             false
         }
 
