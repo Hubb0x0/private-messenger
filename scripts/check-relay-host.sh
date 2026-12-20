@@ -29,7 +29,7 @@ if has_ssh_key; then
   install -d -m 755 /run/sshd
   effective=$(sshd -T 2> /dev/null)
   grep -qx 'passwordauthentication no' <<< "$effective" || fail "SSH accepte les mots de passe"
-  grep -qx 'loglevel QUIET' <<< "$effective" || fail "SSH journalise les connexions : $(grep -i '^loglevel' <<< "$effective")"
+  grep -qx 'loglevel SILENT' <<< "$effective" || fail "SSH journalise les connexions : $(grep -i '^loglevel' <<< "$effective")"
 else
   ! grep -q 'dport' <<< "$(grep -v 'udp dport 546' <<< "$rules")" || fail "un port est ouvert"
   ! systemctl is-active -q ssh.service ssh.socket || fail "SSH actif sans clé"
