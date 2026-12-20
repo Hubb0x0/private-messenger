@@ -39,6 +39,10 @@ class FakeState {
     /** Période de rotation des files (jours). */
     var rotation: UInt? = null
 
+    /** Relais de l'utilisateur et pauses leurres, comme le cœur les garde. */
+    val relays = mutableListOf<String>()
+    var decoys: UByte = 0u
+
     /** Inscription de réveil (relais, service, réveils factices), comme le cœur la garde. */
     var wake: Triple<String, PushService, CoverWakes>? = null
 
@@ -219,6 +223,28 @@ class FakeBackend(private val s: FakeState) : Backend {
     }
 
     override fun rotation(): UInt? = open().rotation
+
+    override fun relays(): List<String> = open().relays.toList()
+
+    override fun setRelays(relays: List<String>) {
+        if (relays.size > 16 || relays.toSet().size != relays.size || relays.any { it.isBlank() }) {
+            throw MessengerException.InvalidInput()
+        }
+        open().relays.apply {
+            clear()
+            addAll(relays)
+        }
+    }
+
+    // Comme le cœur : un seul relais suffit à avertir (les conversations factices n'ont pas de relais).
+    override fun relayWarning(): Boolean = open().relays.size < 2
+
+    override fun setDecoyPauses(perDay: UByte) {
+        if (perDay > 3u) throw MessengerException.InvalidInput()
+        open().decoys = perDay
+    }
+
+    override fun decoyPauses(): UByte = open().decoys
 
     override fun preference(name: String): String? = open().prefs[name]
 

@@ -4,21 +4,27 @@
 //! vers le facteur.
 
 use pm_proto::{
-    BLOCK_LEN, Blob, BlobId, Command, RecvId, RelayAddress, Response, SendId, SessionNonce,
-    SignedCommand,
+    BLOCK_LEN, Blob, BlobId, Command, PUB_LEN, RecvId, RelayAddress, Response, SendId,
+    SessionNonce, SignedCommand,
 };
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
-use crate::table::Table;
+use crate::table::{MAX_QUEUES, Table};
 
-/// Version du format.
-pub const IPC_VERSION: u8 = 1;
+/// Version du format (2 : files de réserve, retrait différé, pauses leurres).
+pub const IPC_VERSION: u8 = 2;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;
 
 /// Nombre maximal de blobs rendus par [`Request::TakePending`] en une fois.
 pub const MAX_TAKEN: usize = 32;
+
+impl std::fmt::Debug for SpareIds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpareIds(<masqué>)")
+    }
+}
 
 const REQ_SET_TABLE: u8 = 1;
 const REQ_ENQUEUE: u8 = 2;
@@ -27,6 +33,8 @@ const REQ_ACK: u8 = 4;
 const REQ_PREPARE: u8 = 5;
 const REQ_SUBMIT: u8 = 6;
 const REQ_TAKE_PENDING: u8 = 7;
+const REQ_SPARES: u8 = 8;
+const REQ_RETIRE: u8 = 9;
 
 const REP_OK: u8 = 0x81;
 const REP_FULL: u8 = 0x82;
@@ -38,6 +46,19 @@ const REP_RESPONSE: u8 = 0x87;
 const REP_BLOBS: u8 = 0x88;
 const REP_UNREACHABLE: u8 = 0x89;
 const REP_REFUSED: u8 = 0x8a;
+const REP_SPARES: u8 = 0x8b;
+
+/// File de réserve créée par le facteur : identifiants seulement (la graine reste dans le facteur et
+/// dans le coffre du principal, qui l'a fournie).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SpareIds {
+    /// Clé publique du destinataire (identifie la demande de réserve de la table).
+    pub recipient_pub: [u8; PUB_LEN],
+    /// Identifiant de lecture.
+    pub recv_id: RecvId,
+    /// Identifiant de dépôt (à annoncer au contact).
+    pub send_id: SendId,
+}
 
 /// Demande du processus principal au facteur.
 #[derive(Debug, PartialEq)]
@@ -82,6 +103,14 @@ pub enum Request {
         /// File.
         send_id: SendId,
     },
+    /// Files de réserve déjà créées (et munies de leur clé d'expéditeur).
+    Spares,
+    /// Retire une file de la table : le facteur la vide puis la détruit (DEL signé par sa graine) à un
+    /// instant aléatoire ; ensuite sa relève répond [`Reply::Lost`] une fois son entrée vidée.
+    Retire {
+        /// File.
+        recv_id: RecvId,
+    },
 }
 
 /// Réponse du facteur.
@@ -119,6 +148,8 @@ pub enum Reply {
     Unreachable,
     /// Demande impossible (file absente de la table, message invalide).
     Refused,
+    /// Files de réserve créées (au plus [`MAX_QUEUES`]).
+    Spares(Vec<SpareIds>),
 }
 
 fn finish(w: Writer) -> Decoded<Vec<u8>> {
@@ -174,6 +205,11 @@ impl Request {
                 w.u8(REQ_TAKE_PENDING);
                 w.raw(send_id.as_bytes());
             }
+            Self::Spares => w.u8(REQ_SPARES),
+            Self::Retire { recv_id } => {
+                w.u8(REQ_RETIRE);
+                w.raw(recv_id.as_bytes());
+            }
         }
         finish(w)
     }
@@ -212,6 +248,10 @@ impl Request {
             },
             REQ_TAKE_PENDING => Self::TakePending {
                 send_id: r.send_id()?,
+            },
+            REQ_SPARES => Self::Spares,
+            REQ_RETIRE => Self::Retire {
+                recv_id: r.recv_id()?,
             },
             _ => return Err(Malformed),
         };
@@ -261,6 +301,18 @@ impl Reply {
             }
             Self::Unreachable => w.u8(REP_UNREACHABLE),
             Self::Refused => w.u8(REP_REFUSED),
+            Self::Spares(spares) => {
+                if spares.len() > MAX_QUEUES {
+                    return Err(Malformed);
+                }
+                w.u8(REP_SPARES);
+                w.u16(spares.len())?;
+                for s in spares {
+                    w.raw(&s.recipient_pub);
+                    w.raw(s.recv_id.as_bytes());
+                    w.raw(s.send_id.as_bytes());
+                }
+            }
         }
         finish(w)
     }
@@ -295,6 +347,22 @@ impl Reply {
             }
             REP_UNREACHABLE => Self::Unreachable,
             REP_REFUSED => Self::Refused,
+            REP_SPARES => {
+                let n = r.count(MAX_QUEUES)?;
+                let mut spares: Vec<SpareIds> = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let s = SpareIds {
+                        recipient_pub: r.array()?,
+                        recv_id: r.recv_id()?,
+                        send_id: r.send_id()?,
+                    };
+                    if spares.iter().any(|o| o.recipient_pub == s.recipient_pub) {
+                        return Err(Malformed);
+                    }
+                    spares.push(s);
+                }
+                Self::Spares(spares)
+            }
             _ => return Err(Malformed),
         };
         r.finish()?;

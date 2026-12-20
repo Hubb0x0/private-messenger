@@ -9,7 +9,7 @@
 
 use pm_courier::ipc::{IPC_VERSION, MAX_FRAME, MAX_TAKEN};
 use pm_courier::table::MAX_QUEUES;
-use pm_courier::{Mode, RecvEntry, Reply, Request, Seed, SendEntry, Table};
+use pm_courier::{Mode, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table};
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
     BLOB_LEN, Blob, BlobId, Command, ErrorCode, QueueLifetime, RecvId, RelayAddress, Response,
@@ -44,6 +44,16 @@ fn table(n: usize) -> Table {
                 seed: Seed::from_bytes(&SEED),
             })
             .collect(),
+        spares: (0..n.min(4))
+            .map(|i| SpareEntry {
+                relay: relay(3),
+                seed: Seed::from_bytes(&[u8::try_from(i).unwrap().wrapping_add(40); 32]),
+                sender_pub: [9; 32],
+                lifetime: QueueLifetime::Week,
+            })
+            .collect(),
+        renew_mean_ms: 3_600_000,
+        decoy_pauses: 2,
     }
 }
 
@@ -83,6 +93,10 @@ fn requests() -> Vec<Request> {
         Request::TakePending {
             send_id: SendId::from_bytes([6; 32]),
         },
+        Request::Spares,
+        Request::Retire {
+            recv_id: RecvId::from_bytes([7; 32]),
+        },
     ]
 }
 
@@ -110,6 +124,12 @@ fn replies() -> Vec<Reply> {
         Reply::Blobs(vec![blob(1), blob(2)]),
         Reply::Unreachable,
         Reply::Refused,
+        Reply::Spares(vec![]),
+        Reply::Spares(vec![SpareIds {
+            recipient_pub: [1; 32],
+            recv_id: RecvId::from_bytes([2; 32]),
+            send_id: SendId::from_bytes([3; 32]),
+        }]),
     ]
 }
 
@@ -150,11 +170,11 @@ fn every_reply_round_trips_and_is_strict() {
 #[test]
 fn unknown_kinds_are_rejected() {
     for kind in 0..=255u8 {
-        let known_req = (1..=7).contains(&kind);
+        let known_req = (1..=9).contains(&kind);
         if !known_req {
             assert!(Request::decode(&[IPC_VERSION, kind]).is_err());
         }
-        if !(0x81..=0x8a).contains(&kind) {
+        if !(0x81..=0x8b).contains(&kind) {
             assert!(Reply::decode(&[IPC_VERSION, kind]).is_err());
         }
     }
@@ -179,6 +199,45 @@ fn tables_are_bounded_and_without_duplicates() {
     let mut bad_mode = Request::SetTable(table(0)).encode().unwrap();
     bad_mode[2] = 4;
     assert!(Request::decode(&bad_mode).is_err());
+
+    let mut dup = table(2);
+    dup.spares[1].seed = dup.spares[0].seed.clone();
+    let bytes = Request::SetTable(dup).encode().unwrap();
+    assert!(Request::decode(&bytes).is_err(), "réserve en double");
+    // Pauses leurres et période de renouvellement bornées, à l'encodage comme au décodage.
+    let mut t = table(1);
+    t.decoy_pauses = 4;
+    assert!(Request::SetTable(t).encode().is_err());
+    let mut t = table(1);
+    t.renew_mean_ms = 1_000;
+    assert!(Request::SetTable(t).encode().is_err());
+    let mut bytes = Request::SetTable(table(1)).encode().unwrap();
+    *bytes.last_mut().unwrap() = 9;
+    assert!(
+        Request::decode(&bytes).is_err(),
+        "pauses leurres hors bornes"
+    );
+    // Pauses leurres désactivées par défaut.
+    assert_eq!(Table::default().decoy_pauses, 0);
+}
+
+#[test]
+fn spare_lists_are_bounded_and_without_duplicates() {
+    let one = |p: u8| SpareIds {
+        recipient_pub: [p; 32],
+        recv_id: RecvId::from_bytes([p; 32]),
+        send_id: SendId::from_bytes([p; 32]),
+    };
+    let dup = Reply::Spares(vec![one(1), one(1)]).encode().unwrap();
+    assert!(Reply::decode(&dup).is_err());
+    let many: Vec<SpareIds> = (0..=MAX_QUEUES)
+        .map(|i| {
+            let mut s = one(0);
+            s.recipient_pub[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+            s
+        })
+        .collect();
+    assert!(Reply::Spares(many).encode().is_err());
 }
 
 #[test]
@@ -224,4 +283,7 @@ fn debug_output_never_shows_seeds_ids_or_blobs() {
         shown,
         "Msg { blob_id: BlobId(<masqué>), blob: Blob(<masqué>) }"
     );
+    // Réserves : ni clé publique de file ni identifiant.
+    let shown = format!("{:?}", replies().last().unwrap());
+    assert_eq!(shown, "Spares([SpareIds(<masqué>)])");
 }

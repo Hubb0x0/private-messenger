@@ -253,6 +253,7 @@ mod courier_sim {
                         send_id: ids[side],
                         seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 1; 32]),
                     }],
+                    ..Table::default()
                 };
                 c.apply(&mut net, Request::SetTable(table), 0);
             }

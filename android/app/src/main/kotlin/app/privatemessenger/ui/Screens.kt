@@ -611,6 +611,36 @@ private fun SettingsScreen(model: AppModel) {
             IncognitoField(relay, "Adresse .onion:port", "relay-setting", initial = s.relay)
             OutlinedButton(onClick = { model.setRelay(relay.text()) }) { Text("Enregistrer le relais") }
 
+            Text("Vos relais", fontWeight = FontWeight.Bold)
+            Text(
+                "Les deux sens de chaque conversation, et les nouvelles files, sont placés sur des relais " +
+                    "différents quand vous en avez plusieurs.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            s.relays.forEachIndexed { i, r ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r, Modifier.weight(1f).testTag("relay-$i"), style = MaterialTheme.typography.bodySmall)
+                    if (r != s.relay) {
+                        TextButton(onClick = { model.removeRelay(r) }, Modifier.testTag("relay-remove-$i")) {
+                            Text("Retirer")
+                        }
+                    }
+                }
+            }
+            val extra = remember { FieldHandle() }
+            IncognitoField(extra, "Autre relais (.onion:port)", "relay-add", initial = "")
+            OutlinedButton(onClick = { model.addRelay(extra.text()) }, Modifier.testTag("relay-add-button")) {
+                Text("Ajouter le relais")
+            }
+            if (s.relayWarning) {
+                Text(
+                    RELAY_WARNING,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("relay-warning"),
+                )
+            }
+
             Text("Verrouillage après passage en arrière-plan", fontWeight = FontWeight.Bold)
             AppModel.LOCK_CHOICES.forEach { secs ->
                 Choice(if (secs == 0L) "Immédiat" else duration(secs), s.lockSecs == secs, "lock-$secs") {
@@ -666,16 +696,26 @@ private fun SettingsScreen(model: AppModel) {
             OutlinedButton(onClick = { model.renewAllQueues() }, Modifier.testTag("renew-queues")) {
                 Text("Renouveler toutes mes files")
             }
-            Text("Rotation automatique des files (période moyenne)", fontWeight = FontWeight.Bold)
+            Text("Renouvellement automatique des files (période moyenne)", fontWeight = FontWeight.Bold)
             ROTATION_CHOICES.forEach { days ->
-                Choice(days?.let { "$it jours" } ?: "Désactivée", s.rotationDays == days, "rotation-${days ?: 0u}") {
-                    model.setRotation(days)
+                val label = when (days) {
+                    null -> "Désactivé"
+                    1u -> "Chaque jour (par défaut)"
+                    else -> "$days jours"
                 }
+                Choice(label, s.rotationDays == days, "rotation-${days ?: 0u}") { model.setRotation(days) }
+            }
+            Text(ROTATION_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+
+            Text("Pauses leurres", fontWeight = FontWeight.Bold)
+            AppModel.DECOY_CHOICES.forEach { n ->
+                val label = if (n.toInt() == 0) "Désactivées (par défaut)" else "$n par jour et par file"
+                Choice(label, s.decoyPauses == n, "decoys-$n") { model.setDecoyPauses(n) }
             }
             Text(
-                "Chaque rotation coûte environ 55 Mio par conversation en Discret (l'ancienne file est encore " +
-                    "relevée 3 jours), soit environ 2 Mio par jour en moyenne avec 30 jours.",
+                DECOY_EXPLANATION,
                 style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("decoy-explanation"),
             )
 
             Text("Réveils UnifiedPush", fontWeight = FontWeight.Bold)
@@ -926,7 +966,27 @@ private fun Choice(label: String, selected: Boolean, tag: String, onSelect: () -
 
 private val EPHEMERAL_CHOICES = listOf(0L, 300L, 3_600L, 86_400L, 604_800L, 2_419_200L)
 private val INACTIVITY_CHOICES: List<UInt?> = listOf(null, 30u, 90u, 180u, 365u)
-private val ROTATION_CHOICES: List<UInt?> = listOf(null, 7u, 30u, 90u, 365u)
+private val ROTATION_CHOICES: List<UInt?> = listOf(1u, 7u, 30u, 90u, 365u, null)
+
+/** Avertissement « relais » (red team RT-17). */
+internal const val RELAY_WARNING =
+    "Un seul relais, ou une conversation dont les deux sens passent par le même relais : quand votre " +
+        "téléphone perd le réseau, toutes vos files se taisent en même temps, et ce relais peut " +
+        "regrouper vos conversations, voire relier les deux côtés d'une conversation. Ajoutez un second " +
+        "relais, chez un autre hébergeur (voir le guide d'installation d'un relais)."
+
+/** Pauses leurres : explication et coût. */
+internal const val DECOY_EXPLANATION =
+    "Chaque file s'interrompt seule, à des moments aléatoires, de 1 h à 8 h, pour que vos vraies " +
+        "coupures (tunnel, batterie vide) se fondent parmi elles. Coût : un message peut arriver jusqu'à " +
+        "8 h plus tard. Désactivées par défaut."
+
+/** Renouvellement des files : explication et coût. */
+internal const val ROTATION_EXPLANATION =
+    "Chaque conversation reçoit une nouvelle file à un moment aléatoire qui lui est propre (le facteur " +
+        "la crée, même téléphone verrouillé) ; elle est annoncée au contact à l'ouverture suivante. " +
+        "Pendant la transition (en général quelques heures), l'ancienne file est encore relevée : en " +
+        "Discret, environ 18 Mio de plus par conversation et par jour de transition."
 
 /** Durée lisible. */
 internal fun duration(secs: Long): String = when {

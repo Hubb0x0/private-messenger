@@ -128,6 +128,8 @@ class AppTest {
             "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
             "android.permission.WAKE_LOCK",
             "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            // Relance du facteur au démarrage du téléphone (red team RT-17, récepteur non exporté).
+            "android.permission.RECEIVE_BOOT_COMPLETED",
             // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
             // (préfixée par l'identifiant : `app.privatemessenger`, `.debug` pour l'APK de mesures).
             "${rule.activity.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -531,7 +533,7 @@ class AppTest {
         onboard()
         addContact()
         rule.runOnUiThread { model.back() }
-        assertEquals("rotation proposée par défaut", 30u, state.rotation)
+        assertEquals("renouvellement quotidien par défaut", 1u, state.rotation)
         click("settings")
         state.calls.clear()
         click("renew-queues")
@@ -541,6 +543,38 @@ class AppTest {
         assertEquals(90u, state.rotation)
         click("rotation-0")
         assertNull(state.rotation)
+    }
+
+    /**
+     * RT-17 : liste de relais (le relais des invitations en tête), avertissement tant qu'il n'y en a
+     * qu'un, pauses leurres désactivées par défaut ; chaque réglage est confié aussitôt au facteur.
+     */
+    @Test
+    fun relays_warning_and_decoy_pauses_from_the_settings() {
+        onboard()
+        assertEquals(listOf(RELAY), state.relays)
+        click("settings")
+        rule.onNodeWithTag("relay-0").assertTextEquals(RELAY)
+        rule.onNodeWithTag("relay-warning").performScrollTo().assertTextContains("second", substring = true)
+        type("relay-add", OTHER_RELAY)
+        click("relay-add-button")
+        assertEquals(listOf(RELAY, OTHER_RELAY), state.relays)
+        rule.onNodeWithTag("relay-warning").assertDoesNotExist()
+        rule.onNodeWithTag("relay-remove-0").assertDoesNotExist()
+        state.calls.clear()
+        click("relay-remove-1")
+        assertEquals(listOf(RELAY), state.relays)
+        assertEquals(listOf("syncCourier"), state.calls.take(1))
+        rule.onNodeWithTag("relay-warning").performScrollTo().assertExists()
+
+        assertEquals("pauses leurres désactivées par défaut", 0u.toUByte(), state.decoys)
+        rule.onNodeWithTag("decoy-explanation").performScrollTo().assertTextContains("8 h plus tard", substring = true)
+        state.calls.clear()
+        click("decoys-3")
+        assertEquals(3u.toUByte(), state.decoys)
+        assertEquals(listOf("syncCourier"), state.calls.take(1))
+        click("decoys-0")
+        assertEquals(0u.toUByte(), state.decoys)
     }
 
     /** Intention du distributeur, livrée au vrai récepteur du manifeste. */
@@ -679,6 +713,7 @@ class AppTest {
     private companion object {
         const val PASS = "cheval correct pile agrafe"
         const val RELAY = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz234567.onion:5223"
+        const val OTHER_RELAY = "234567abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.onion:5223"
         const val WAKE_RELAY = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba765432.onion:5224"
     }
 }

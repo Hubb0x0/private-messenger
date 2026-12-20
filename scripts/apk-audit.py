@@ -36,6 +36,8 @@ PERMISSIONS = {
     # d'optimisation de la batterie (obligatoire en Discret et Équilibré, décision C).
     "android.permission.WAKE_LOCK",
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    # Relance du facteur au démarrage du téléphone (DECISIONS, « RT-17 ») : récepteur non exporté.
+    "android.permission.RECEIVE_BOOT_COMPLETED",
     # Ajoutée par androidx.core pour les récepteurs dynamiques non exportés (signature).
     f"{PACKAGE}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }

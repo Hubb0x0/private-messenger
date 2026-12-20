@@ -590,6 +590,23 @@ impl RelayLink for Durable<'_> {
     fn take_pending(&mut self, send_id: &pm_proto::SendId) -> pm_core::Result<Vec<pm_proto::Blob>> {
         self.link.take_pending(send_id)
     }
+
+    fn creates_spares(&self) -> bool {
+        self.link.creates_spares()
+    }
+
+    fn spares(&mut self) -> pm_core::Result<Vec<pm_courier::SpareIds>> {
+        self.link.spares()
+    }
+
+    fn retire(
+        &mut self,
+        relay: &RelayAddress,
+        recv_id: pm_proto::RecvId,
+        key: &pm_proto::AuthKey,
+    ) -> pm_core::Result<bool> {
+        self.link.retire(relay, recv_id, key)
+    }
 }
 
 impl Inner {
@@ -820,9 +837,47 @@ impl PrivateMessenger {
         })
     }
 
-    /// Rotation automatique des files : période moyenne en jours (7 à 365) ou `None` (désactivée).
+    /// Rotation automatique des files : période moyenne en jours (1, 7, 30, 90 ou 365) ou `None`
+    /// (désactivée). Avec le facteur, chaque file de réserve est créée à un instant aléatoire propre.
     pub fn set_rotation(&self, days: Option<u32>) -> Result<()> {
         self.run(|i| Ok(i.messenger.set_rotation(days)?))
+    }
+
+    /// Relais de l'utilisateur (adresses).
+    pub fn relays(&self) -> Result<Vec<String>> {
+        Ok(self
+            .lock()?
+            .messenger
+            .relays()
+            .iter()
+            .map(|r| r.as_str().to_owned())
+            .collect())
+    }
+
+    /// Remplace la liste des relais de l'utilisateur (au plus 16, sans doublon) : les deux sens de
+    /// chaque conversation, et les files de réserve, sont placés sur des relais différents si possible.
+    pub fn set_relays(&self, relays: Vec<String>) -> Result<()> {
+        let list = relays
+            .iter()
+            .map(|r| relay(r))
+            .collect::<Result<Vec<_>>>()?;
+        self.run(|i| Ok(i.messenger.set_relays(list)?))
+    }
+
+    /// Vrai s'il faut avertir : un seul relais, ou une conversation dont les deux sens passent par le
+    /// même relais (ce relais peut relier les deux côtés par leurs coupures réseau).
+    pub fn relay_warning(&self) -> Result<bool> {
+        Ok(self.lock()?.messenger.relay_warning())
+    }
+
+    /// Pauses leurres par file et par jour (0 : désactivées, le défaut ; au plus 3).
+    pub fn set_decoy_pauses(&self, per_day: u8) -> Result<()> {
+        self.run(|i| Ok(i.messenger.set_decoy_pauses(per_day)?))
+    }
+
+    /// Pauses leurres par file et par jour.
+    pub fn decoy_pauses(&self) -> Result<u8> {
+        Ok(self.lock()?.messenger.decoy_pauses())
     }
 
     /// Période moyenne de rotation automatique des files, en jours (`None` : désactivée).

@@ -95,6 +95,12 @@ data class Settings(
     val mode: CourierMode = CourierMode.DISCREET,
     /** Période moyenne de rotation automatique des files, en jours (`null` : désactivée). */
     val rotationDays: UInt? = DEFAULT_ROTATION_DAYS,
+    /** Relais de l'utilisateur (le premier sert aux nouvelles invitations ; red team RT-17). */
+    val relays: List<String> = emptyList(),
+    /** Un seul relais, ou une conversation dont les deux sens passent par le même relais. */
+    val relayWarning: Boolean = false,
+    /** Pauses leurres par file et par jour (0 : désactivées, le défaut). */
+    val decoyPauses: UByte = 0u,
     /** Réveils actifs (inscription auprès d'un relais de réveil, désactivés par défaut). */
     val wake: Boolean = false,
     /** Inscription demandée au distributeur, point de terminaison pas encore reçu. */
@@ -111,8 +117,8 @@ data class Settings(
         /** Délai de verrouillage par défaut après passage en arrière-plan. */
         const val DEFAULT_LOCK_SECS = 60L
 
-        /** Rotation automatique des files proposée par défaut (moyenne, jours). */
-        val DEFAULT_ROTATION_DAYS: UInt = 30u
+        /** Rotation automatique des files proposée par défaut (moyenne, jours) : renouvellement quotidien. */
+        val DEFAULT_ROTATION_DAYS: UInt = 1u
     }
 }
 
@@ -202,6 +208,7 @@ class AppModel(
         openWith(passphrase, first = true) { f, p ->
             f.create(p).also { b ->
                 b.setPreference(PREF_RELAY, relay.trim())
+                b.setRelays(listOf(relay.trim()))
                 b.setRotation(Settings.DEFAULT_ROTATION_DAYS)
             }
         }
@@ -238,7 +245,12 @@ class AppModel(
     }
 
     private suspend fun onUnlocked(b: Backend, first: Boolean) {
-        settings = withContext(io) { readSettings(b) }
+        settings = withContext(io) {
+            // Coffre d'avant la liste de relais : le relais des invitations en devient le premier.
+            val relay = b.preference(PREF_RELAY).orEmpty()
+            if (b.relays().isEmpty() && relay.isNotBlank()) runCatching { b.setRelays(listOf(relay)) }
+            readSettings(b)
+        }
         backend = b
         lastInteraction = clock()
         backgroundSince = null
@@ -486,7 +498,40 @@ class AppModel(
     /** Relais utilisé pour les nouvelles invitations. */
     fun setRelay(relay: String) {
         if (relay.isBlank()) return
-        saveSetting(PREF_RELAY, relay.trim()) { copy(relay = relay.trim()) }
+        val r = relay.trim()
+        val list = listOf(r) + settings.relays.filter { it != r }
+        act({
+            it.setPreference(PREF_RELAY, r)
+            it.setRelays(list.take(MAX_RELAYS))
+            it.relayWarning()
+        }) { warning -> settings = settings.copy(relay = r, relays = list.take(MAX_RELAYS), relayWarning = warning) }
+    }
+
+    /** Ajoute un relais à la liste (sens des conversations et files de réserve sur des relais différents). */
+    fun addRelay(relay: String) {
+        val r = relay.trim()
+        if (r.isBlank() || r in settings.relays) return
+        if (settings.relays.size >= MAX_RELAYS) {
+            error = "Au plus $MAX_RELAYS relais."
+            return
+        }
+        setRelays(settings.relays + r)
+    }
+
+    /** Retire un relais de la liste (jamais le relais des nouvelles invitations). */
+    fun removeRelay(relay: String) {
+        if (relay == settings.relay) return
+        setRelays(settings.relays - relay)
+    }
+
+    private fun setRelays(list: List<String>) = act({
+        it.setRelays(list)
+        it.relayWarning()
+    }) { warning -> settings = settings.copy(relays = list, relayWarning = warning) }
+
+    /** Pauses leurres du facteur (0, 1 ou 3 par jour et par file ; désactivées par défaut). */
+    fun setDecoyPauses(perDay: UByte) = act({ it.setDecoyPauses(perDay) }) {
+        settings = settings.copy(decoyPauses = perDay)
     }
 
     /** Délai de verrouillage après passage en arrière-plan. */
@@ -855,6 +900,11 @@ class AppModel(
         if (backend !== b) return
         contacts = loaded.first
         pending = loaded.second
+        // Une conversation établie peut changer l'avertissement « relais ».
+        runCatching { withContext(io) { b.relayWarning() } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?.let { if (backend === b) settings = settings.copy(relayWarning = it) }
         if (current != null && (screen as? Screen.Conversation)?.contact == current) {
             history = loaded.third.orEmpty()
         }
@@ -873,6 +923,9 @@ class AppModel(
             ?.let { name -> CourierMode.entries.firstOrNull { it.name == name } }
             ?: CourierMode.DISCREET,
         rotationDays = b.rotation(),
+        relays = b.relays(),
+        relayWarning = b.relayWarning(),
+        decoyPauses = b.decoyPauses(),
         wake = b.wakeRelay() != null,
         wakePending = b.wakeRelay() == null && !b.preference(PREF_WAKE_TOKEN).isNullOrEmpty(),
         wakeRelay = b.preference(PREF_WAKE_RELAY).orEmpty(),
@@ -885,6 +938,12 @@ class AppModel(
     )
 
     companion object {
+        /** Nombre maximal de relais dans la liste (comme le cœur). */
+        const val MAX_RELAYS = 16
+
+        /** Pauses leurres proposées, par jour et par file. */
+        val DECOY_CHOICES: List<UByte> = listOf(0u, 1u, 3u)
+
         /** Lien collé qui n'est pas une invitation valide. */
         const val INVALID_INVITATION = "Ce n'est pas une invitation valide."
 

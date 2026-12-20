@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Relance du facteur au démarrage du téléphone (red team RT-17), sans lancer le processus principal. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Réveils UnifiedPush (désactivés par défaut) : voir les distributeurs installés (Android 11+). -->
     <queries>
@@ -64,6 +66,18 @@
             android:process=":facteur"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+        <!--
+          Relance du facteur au démarrage (RT-17) : non exporté (seul le système l'atteint), dans le
+          processus du facteur ; ne démarre le facteur que s'il a déjà servi.
+        -->
+        <receiver
+            android:name=".facteur.BootReceiver"
+            android:process=":facteur"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <!--
           Réveils UnifiedPush (tâches 21/22 bis) : intentions du distributeur choisi par l'utilisateur.
           Exporté par nécessité (autre application) ; le jeton d'inscription authentifie chaque intention et

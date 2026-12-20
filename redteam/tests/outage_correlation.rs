@@ -383,3 +383,242 @@ fn rt17_simultaneous_outages_group_a_devices_queues() {
     // Combinaison : leurres + renouvellement quotidien, nettement sous la situation actuelle.
     assert!(get(7, 0).1.unwrap() < 0.5 * get(1, 0).1.unwrap());
 }
+
+// --- Combinaison retenue (plan de travail, partie 1) : renouvellement quotidien décalé par file ---
+
+/// Tronçon d'une file entre deux renouvellements : pour le relais, une file distincte.
+struct Segment {
+    /// File d'origine (indice dans `World::queues`).
+    queue: usize,
+    /// Tranches où le tronçon existe.
+    alive: Bits,
+    send: Bits,
+    recv: Bits,
+    /// Tranche de début.
+    start: usize,
+    end: usize,
+}
+
+fn and(a: &Bits, b: &Bits) -> Bits {
+    let mut out = [0u64; WORDS];
+    for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
+        *o = x & y;
+    }
+    out
+}
+
+/// Excès de tranches vides communes, sur la seule période où les deux tronçons existent.
+fn overlap_score(a: &Bits, alive_a: &Bits, b: &Bits, alive_b: &Bits) -> f64 {
+    let both = and(alive_a, alive_b);
+    let n = count(&both);
+    if n == 0 {
+        return f64::NEG_INFINITY;
+    }
+    let (ea, eb) = (and(a, &both), and(b, &both));
+    f64::from(and_count(&ea, &eb)) - f64::from(count(&ea)) * f64::from(count(&eb)) / f64::from(n)
+}
+
+/// Découpe chaque file en tronçons : renouvellement à des instants exponentiels de moyenne `mean`
+/// secondes, propres à chaque file (le facteur crée la réserve à son heure). `None` : aucun
+/// renouvellement.
+fn segments(seed: u64, w: &World, mean: Option<f64>) -> Vec<Segment> {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x5e9);
+    let mut out = Vec::new();
+    for q in 0..w.queues.len() {
+        let mut cuts = vec![0usize];
+        if let Some(mean) = mean {
+            let mut t = 0.0;
+            loop {
+                t += -mean * (1.0 - rng.random::<f64>()).ln();
+                if t >= BIN * f64::from(u32::try_from(BINS).unwrap()) {
+                    break;
+                }
+                let bin = (0..BINS)
+                    .take_while(|&i| BIN * f64::from(u32::try_from(i + 1).unwrap()) <= t)
+                    .count();
+                if bin > *cuts.last().unwrap() {
+                    cuts.push(bin);
+                }
+            }
+        }
+        cuts.push(BINS);
+        for c in cuts.windows(2) {
+            let mut alive = [0u64; WORDS];
+            for i in c[0]..c[1] {
+                set(&mut alive, i);
+            }
+            out.push(Segment {
+                queue: q,
+                send: and(&w.send[q], &alive),
+                recv: and(&w.recv[q], &alive),
+                alive,
+                start: c[0],
+                end: c[1],
+            });
+        }
+    }
+    out
+}
+
+/// Relais de chaque tronçon (0 : l'attaquant). `separate` : un tronçon évite le relais du tronçon du
+/// sens opposé en cours à sa création (file de réserve créée ailleurs que la file du contact).
+fn place(seed: u64, segs: &[Segment], relays: usize, separate: bool) -> Vec<usize> {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x91ace);
+    let mut order: Vec<usize> = (0..segs.len()).collect();
+    order.sort_by_key(|&i| segs[i].start);
+    let mut relay = vec![usize::MAX; segs.len()];
+    for &i in &order {
+        let s = &segs[i];
+        let opposite = segs
+            .iter()
+            .enumerate()
+            .find(|(j, o)| {
+                o.queue == (s.queue ^ 1)
+                    && o.start <= s.start
+                    && s.start < o.end
+                    && relay[*j] != usize::MAX
+            })
+            .map(|(j, _)| relay[j]);
+        relay[i] = loop {
+            let r = rng.random_range(0..relays);
+            if relays == 1 || !separate || Some(r) != opposite {
+                break r;
+            }
+        };
+    }
+    relay
+}
+
+/// (part des tronçons vus par l'attaquant rattachés à une autre file du même appareil, part de tous
+/// les tronçons dont l'attaquant retrouve le sens opposé de la conversation).
+fn attack_segments(w: &World, segs: &[Segment], relay: &[usize]) -> (f64, f64) {
+    let seen: Vec<usize> = (0..segs.len()).filter(|&i| relay[i] == 0).collect();
+    let (mut dev_ok, mut conv_ok) = (0u32, 0u32);
+    for &i in &seen {
+        let s = &segs[i];
+        let me = w.queues[s.queue].0;
+        // (1) Appareil : la série la plus corrélée à nos dépôts, parmi dépôts et relèves des autres.
+        let mut best: Option<(f64, usize)> = None;
+        for &j in &seen {
+            if j == i {
+                continue;
+            }
+            let o = &segs[j];
+            for (series, device) in [
+                (&o.send, w.queues[o.queue].0),
+                (&o.recv, w.queues[o.queue].1),
+            ] {
+                let sc = overlap_score(&s.send, &s.alive, series, &o.alive);
+                if best.is_none_or(|(b, _)| sc > b) {
+                    best = Some((sc, device));
+                }
+            }
+        }
+        dev_ok += u32::from(best.is_some_and(|(sc, d)| sc.is_finite() && d == me));
+        // (2) Conversation : le tronçon dont les relèves suivent nos dépôts et inversement.
+        let mut best: Option<(f64, usize)> = None;
+        for &j in &seen {
+            if j == i {
+                continue;
+            }
+            let o = &segs[j];
+            let sc = overlap_score(&s.send, &s.alive, &o.recv, &o.alive)
+                + overlap_score(&s.recv, &s.alive, &o.send, &o.alive);
+            if best.is_none_or(|(b, _)| sc > b) {
+                best = Some((sc, o.queue));
+            }
+        }
+        conv_ok += u32::from(best.is_some_and(|(sc, q)| sc.is_finite() && q == (s.queue ^ 1)));
+    }
+    let ratio = |ok: u32, total: usize| {
+        if total == 0 {
+            0.0
+        } else {
+            f64::from(ok) / f64::from(u32::try_from(total).unwrap())
+        }
+    };
+    (ratio(dev_ok, seen.len()), ratio(conv_ok, segs.len()))
+}
+
+/// Plan de travail, partie 1 : la combinaison codée (relance du facteur au démarrage, renouvellement
+/// quotidien à des heures propres à chaque file, sens séparés, leurres en option) mesurée contre la
+/// situation d'avant. Affiche le tableau (docs/REDTEAM.md, RT-17).
+#[test]
+fn rt17_combined_defences_staggered_daily_renewal() {
+    let restart = Defense {
+        boot_restart: true,
+        ..BASELINE
+    };
+    let decoys = |n| Defense {
+        decoy_pauses: n,
+        ..restart
+    };
+    // (nom, défense, renouvellement moyen, relais, sens séparés)
+    let rows: [(&str, Defense, Option<f64>, usize, bool); 9] = [
+        ("avant : 1 relais, sans renouv.", BASELINE, None, 1, false),
+        ("avant : 5 relais au hasard", BASELINE, None, 5, false),
+        ("renouv./j décalé, 1 relais", restart, Some(DAY), 1, false),
+        (
+            "renouv./j décalé, 2 relais séparés",
+            restart,
+            Some(DAY),
+            2,
+            true,
+        ),
+        (
+            "renouv./j décalé, 5 relais séparés",
+            restart,
+            Some(DAY),
+            5,
+            true,
+        ),
+        (
+            "idem + 1 leurre/j, 1 relais",
+            decoys(1),
+            Some(DAY),
+            1,
+            false,
+        ),
+        (
+            "idem + 3 leurres/j, 1 relais",
+            decoys(3),
+            Some(DAY),
+            1,
+            false,
+        ),
+        (
+            "idem + 3 leurres/j, 2 relais sép.",
+            decoys(3),
+            Some(DAY),
+            2,
+            true,
+        ),
+        (
+            "renouv./7 j décalé, 2 relais sép.",
+            restart,
+            Some(7.0 * DAY),
+            2,
+            true,
+        ),
+    ];
+    println!("{:36} | appareil | conversation", "scénario");
+    let mut table = Vec::new();
+    for (name, d, mean, relays, separate) in rows {
+        let seed = 0;
+        let w = world(seed, d);
+        let segs = segments(seed, &w, mean);
+        let relay = place(seed, &segs, relays, separate);
+        let r = attack_segments(&w, &segs, &relay);
+        println!("{name:36} | {:.2}     | {:.2}", r.0, r.1);
+        table.push(r);
+    }
+    // Avant : un relais unique regroupe et relie presque tout.
+    assert!(table[0].0 > 0.9 && table[0].1 > 0.9);
+    // Sens séparés : avec deux relais, les deux sens ne sont jamais chez le même au même moment.
+    assert!(table[3].1 < 0.02, "{:?}", table[3]);
+    assert!(table[4].1 < 0.02, "{:?}", table[4]);
+    // Renouvellement décalé seul (un relais) : moins bon pour l'attaquant qu'avant.
+    assert!(table[2].1 < table[0].1);
+    // Les leurres réduisent encore le regroupement par appareil.
+    assert!(table[6].0 < table[2].0);
+}

@@ -33,7 +33,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
-| RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **ouvert** (atténuations chiffrées, présentées au propriétaire) | `outage_correlation::rt17_*` |
+| RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **atténué** (sens séparés, renouvellement quotidien décalé, relance au démarrage ; leurres en option) | `outage_correlation::rt17_*`, `courier::spares_*`, `courier::a_retired_queue_*`, `courier::decoy_pauses_*`, `core/tests/courier.rs` |
 | RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **ouvert** (correction proposée avec l'étude A2, `docs/studies/A2_COUT_DONNEES.md`) | test écrit avec la correction |
 | RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
 
@@ -313,7 +313,7 @@ que l'heure arrondie (déjà le cas).
 volume total par file (constant par construction, mais révèle le nombre de conversations d'un relais
 partagé) ; un relais qui refuse une relève provoque un dépôt (RT-13), qui part au prochain créneau.
 
-### RT-17 — Coupures réseau simultanées (haute, ouvert)
+### RT-17 — Coupures réseau simultanées (haute, atténué)
 
 **Scénario (demandé par le propriétaire, extension de RT-15).** Le facteur dépose et relève à des
 instants aléatoires indépendants par file, mais une coupure réseau (tunnel, mode avion, batterie vide,
@@ -365,7 +365,39 @@ l'attaquant rattachées à leur appareil / part de **toutes** les conversations 
 d'opérateur touche beaucoup d'appareils à la fois, ce qui aide la défense) ; un relais qui voit aussi le
 volume ou les circuits Tor a plus d'information ; observateur global non simulé (il voit directement la
 coupure de l'appareil : aucune défense côté application ne l'empêche, voir l'étude mixnet de la phase 7).
-**Statut.** Ouvert : atténuations présentées au propriétaire avant tout code (décision attendue).
+**Atténuations codées (décision du propriétaire, plan de travail partie 1).** Sens séparés (liste de
+relais, avertissement s'il n'y en a qu'un) ; renouvellement quotidien décalé (chaque réserve est créée par
+le facteur à une heure qui lui est propre, annoncée à un créneau, l'ancienne file détruite plus tard à une
+autre heure aléatoire) ; relance du facteur au démarrage ; pauses leurres en option (désactivées par
+défaut). Simulation refaite avec cette combinaison (`rt17_combined_defences_staggered_daily_renewal`, même
+monde, une graine, 60 s) : chaque file est découpée en tronçons à des instants exponentiels propres
+(moyenne 1 jour) ; pour le relais, chaque tronçon est une file distincte, comparée aux autres sur leur
+seule période commune ; avec « sens séparés », un tronçon évite le relais du sens opposé en cours.
+Valeurs : part des tronçons de l'attaquant rattachés à leur appareil / part de tous les tronçons dont il
+retrouve le sens opposé.
+
+| Scénario | Appareil | Conversation |
+|---|---|---|
+| Avant : un seul relais, sans renouvellement | 1,00 | 1,00 |
+| Avant : 5 relais au hasard | 0,79 | 0,04 |
+| Renouvellement quotidien décalé, un seul relais | 0,51 | 0,31 |
+| **Défaut livré avec 2 relais** : renouvellement quotidien décalé, sens séparés | **0,48** | **0,00** |
+| Idem, 5 relais | 0,35 | 0,00 |
+| Un seul relais + 1 pause leurre/j | 0,18 | 0,09 |
+| Un seul relais + 3 pauses leurres/j | 0,06 | 0,01 |
+| 2 relais, sens séparés + 3 pauses leurres/j | 0,05 | 0,00 |
+| Renouvellement tous les 7 jours décalé, 2 relais, sens séparés | 0,87 | 0,00 |
+
+Lecture : avec deux relais qui ne coopèrent pas, plus aucune conversation n'est reliée par un relais
+seul ; le regroupement des files d'un même appareil tombe de 1,00 à environ 0,5 par tronçon d'un jour
+(et le relais doit recommencer chaque jour, sans pouvoir chaîner les tronçons par ces trous seuls) ; les
+leurres le ramènent vers 0,05 au prix de la latence. Avec un seul relais, un tiers des conversations
+restent reliées : d'où l'avertissement dans l'application.
+**Ce qui reste ouvert.** (1) Relais de connivence ou observateur des deux relais : retour au cas « un seul
+relais ». (2) Regroupement par appareil à 0,5 sans leurres. (3) Chaînage des tronçons par d'autres signaux
+(circuit Tor, volume) non simulé. (4) Observateur global du réseau : il voit la coupure de l'appareil
+lui-même (étude mixnet, phase 7). (5) Groupes : boîtes non renouvelées (partie 4).
+**Statut.** Atténué ; reste classé « haute » tant que l'utilisateur n'a qu'un relais.
 
 ### RT-18 — Forme des relèves visible par un observateur réseau (haute, ouvert)
 

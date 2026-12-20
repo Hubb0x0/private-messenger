@@ -4,13 +4,20 @@
 //! coffre, nom ou identifiant de contact.
 
 use pm_proto::secrets::{AUTH_SEED_LEN, AuthKey};
-use pm_proto::{RecvId, RelayAddress, SendId};
+use pm_proto::{PUB_LEN, QueueLifetime, RecvId, RelayAddress, SendId};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
 
 /// Nombre maximal de files dans chaque sens (conversations, invitations en attente, boîtes de groupe).
 pub const MAX_QUEUES: usize = 512;
+
+/// Pauses leurres par file et par jour, au plus (red team RT-17).
+pub const MAX_DECOY_PAUSES: u8 = 3;
+/// Période moyenne minimale de création des files de réserve, en millisecondes (1 min : tests).
+pub const MIN_RENEW_MEAN_MS: u64 = 60_000;
+/// Période moyenne maximale de création des files de réserve, en millisecondes (400 jours).
+pub const MAX_RENEW_MEAN_MS: u64 = 400 * 86_400_000;
 
 /// Rythme choisi par l'utilisateur (red team RT-15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,6 +127,27 @@ pub struct SendEntry {
     pub seed: Seed,
 }
 
+/// File de réserve à créer par le facteur, à un instant aléatoire qui lui est propre (red team RT-17).
+/// La graine vient du processus principal, qui la garde aussi : rien ne sort du facteur.
+#[derive(Clone, PartialEq)]
+pub struct SpareEntry {
+    /// Relais où créer la file.
+    pub relay: RelayAddress,
+    /// Graine d'authentification du destinataire (nous).
+    pub seed: Seed,
+    /// Clé publique d'expéditeur à enregistrer (KEY) : celle que le contact recevra dans l'annonce.
+    pub sender_pub: [u8; PUB_LEN],
+    /// Durée de vie demandée au relais.
+    pub lifetime: QueueLifetime,
+}
+
+impl SpareEntry {
+    /// Clé publique du destinataire : sert d'identifiant de la réserve entre le principal et le facteur.
+    pub fn recipient_pub(&self) -> [u8; PUB_LEN] {
+        self.seed.key().public()
+    }
+}
+
 /// Table complète, remplacée d'un bloc par le processus principal.
 #[derive(Clone, PartialEq)]
 pub struct Table {
@@ -129,6 +157,12 @@ pub struct Table {
     pub recv: Vec<RecvEntry>,
     /// Files où déposer (identifiants distincts).
     pub send: Vec<SendEntry>,
+    /// Files de réserve à créer (clés publiques distinctes).
+    pub spares: Vec<SpareEntry>,
+    /// Délai moyen avant la création de chaque réserve, en millisecondes (loi exponentielle).
+    pub renew_mean_ms: u64,
+    /// Pauses leurres par file et par jour (0 : désactivées, le défaut ; au plus [`MAX_DECOY_PAUSES`]).
+    pub decoy_pauses: u8,
 }
 
 impl std::fmt::Debug for Table {
@@ -143,13 +177,38 @@ impl Default for Table {
             mode: Mode::Discreet,
             recv: Vec::new(),
             send: Vec::new(),
+            spares: Vec::new(),
+            renew_mean_ms: 86_400_000,
+            decoy_pauses: 0,
         }
+    }
+}
+
+fn lifetime_code(l: QueueLifetime) -> u8 {
+    match l {
+        QueueLifetime::Relay => 0,
+        QueueLifetime::Week => 1,
+        QueueLifetime::Month => 2,
+    }
+}
+
+fn lifetime_from_code(c: u8) -> Decoded<QueueLifetime> {
+    match c {
+        0 => Ok(QueueLifetime::Relay),
+        1 => Ok(QueueLifetime::Week),
+        2 => Ok(QueueLifetime::Month),
+        _ => Err(Malformed),
     }
 }
 
 impl Table {
     pub(crate) fn write(&self, w: &mut Writer) -> Decoded<()> {
-        if self.recv.len() > MAX_QUEUES || self.send.len() > MAX_QUEUES {
+        if self.recv.len() > MAX_QUEUES
+            || self.send.len() > MAX_QUEUES
+            || self.spares.len() > MAX_QUEUES
+            || !(MIN_RENEW_MEAN_MS..=MAX_RENEW_MEAN_MS).contains(&self.renew_mean_ms)
+            || self.decoy_pauses > MAX_DECOY_PAUSES
+        {
             return Err(Malformed);
         }
         w.u8(self.mode.code());
@@ -165,6 +224,15 @@ impl Table {
             w.raw(e.send_id.as_bytes());
             w.raw(e.seed.expose());
         }
+        w.u16(self.spares.len())?;
+        for e in &self.spares {
+            w.relay(&e.relay)?;
+            w.raw(e.seed.expose());
+            w.raw(&e.sender_pub);
+            w.u8(lifetime_code(e.lifetime));
+        }
+        w.u64(self.renew_mean_ms);
+        w.u8(self.decoy_pauses);
         Ok(())
     }
 
@@ -200,7 +268,38 @@ impl Table {
                 seed,
             });
         }
-        Ok(Self { mode, recv, send })
+        let n = r.count(MAX_QUEUES)?;
+        let mut spares: Vec<SpareEntry> = Vec::with_capacity(n);
+        let mut pubs: Vec<[u8; PUB_LEN]> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let e = SpareEntry {
+                relay: r.relay()?,
+                seed: Seed(r.array()?),
+                sender_pub: r.array()?,
+                lifetime: lifetime_from_code(r.u8()?)?,
+            };
+            let p = e.recipient_pub();
+            if pubs.contains(&p) {
+                return Err(Malformed);
+            }
+            pubs.push(p);
+            spares.push(e);
+        }
+        let renew_mean_ms = r.u64()?;
+        let decoy_pauses = r.u8()?;
+        if !(MIN_RENEW_MEAN_MS..=MAX_RENEW_MEAN_MS).contains(&renew_mean_ms)
+            || decoy_pauses > MAX_DECOY_PAUSES
+        {
+            return Err(Malformed);
+        }
+        Ok(Self {
+            mode,
+            recv,
+            send,
+            spares,
+            renew_mean_ms,
+            decoy_pauses,
+        })
     }
 
     pub(crate) fn recv_entry(&self, id: &RecvId) -> Option<&RecvEntry> {

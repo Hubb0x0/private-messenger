@@ -257,11 +257,24 @@ contact), l'état est enregistré, puis ils sont rescellés pour la nouvelle fil
 un échec (réseau coupé, sortie pleine) les laisse dans le coffre, et chaque relève, entretien ou envoi
 réessaie, avant tout nouveau message du même contact. Limite : ces dépôts partent à l'instant du
 déverrouillage (dépôt direct par le facteur, la nouvelle file n'étant pas encore dans sa table), hors
-du rythme des créneaux ; événement rare (changement de file avec messages en attente). Rotation automatique : même opération pour un contact, à
-intervalle exponentiel de moyenne 30 jours (réglable 7 à 365 jours ou désactivée), tirée localement.
-L'entretien (rotation, destruction après la grâce, signe de vie quotidien `Noise` par contact établi)
+du rythme des créneaux ; événement rare (changement de file avec messages en attente).
+
+**Renouvellement automatique décalé** (red team RT-17 ; période moyenne 1 jour par défaut, 7, 30, 90,
+365 jours ou désactivé). Par conversation établie : (1) à l'entretien, le principal ajoute à la table du
+facteur une *demande de réserve* (relais autre que celui où nous écrivons au contact si la liste de
+relais en offre un, graine du destinataire, clé publique d'expéditeur, durée de vie) : aucune commande ne
+part vers le relais ; (2) le facteur crée la file (`NEW` puis `KEY`, signés par cette graine) à un
+instant exponentiel propre à cette réserve, puis la relève comme les autres ; (3) à l'entretien suivant,
+le principal l'adopte : il tire la clé de file, remplace sa file de réception et met l'annonce `file
+déplacée` dans la sortie du facteur (créneau ordinaire) ; (4) l'ancienne file reste relevée jusqu'au
+premier blob lu dans la nouvelle (factice compris) ou jusqu'à la fin de la grâce de 3 jours, puis le
+facteur la vide et la détruit (`DEL`) à un instant exponentiel de moyenne 3 h. Une nouvelle réserve n'est
+adoptée qu'une fois l'ancienne file précédente disparue. Sans facteur (lien direct des tests), la rotation
+crée la file sur-le-champ à intervalle exponentiel, comme avant.
+L'entretien (réserves, adoption, retrait, signe de vie quotidien `Noise` par contact établi)
 n'est fait que par `Messenger::maintain`, appelé par l'application au déverrouillage : **jamais** par une
-relève ni un réveil (règle A4). Les boîtes de groupe ne sont pas renouvelées.
+relève ni un réveil (règle A4) ; le facteur, lui, n'exécute que les demandes de la table (règle A4 : un
+message du réseau n'y déclenche rien). Les boîtes de groupe ne sont pas renouvelées.
 
 La conversation reste « non vérifiée » tant que le numéro de sécurité n'a pas été comparé (§2). Le nom
 local du contact n'est jamais transmis. Tout message illisible (blob altéré, mauvaise file, rejeu, message
@@ -576,27 +589,43 @@ processus facteur).
   (clé du keystore) ; aucun journal.
 - **Réveil UnifiedPush** (option) : le facteur relève une fois chaque file (`collect_now`), sans déplacer
   les créneaux ni rien déposer ; le jeton est vérifié par le facteur.
+- **Files de réserve et retraits** (RT-17) : créneau de création par réserve (moyenne `renew_mean_ms`,
+  nouvel essai de moyenne 30 min après un échec ; un `KEY` perdu est refait) ; créneau de retrait par file
+  retirée (moyenne 3 h) : relèves enchaînées jusqu'à la réponse « vide », puis `DEL` ; ensuite la relève de
+  cette file répond `Perdue` une fois son entrée vidée. Réserves créées et retraits sont dans l'état
+  enregistré (toujours sans horodatage).
+- **Pauses leurres** (option, 0 par défaut, 3 au plus par file et par jour) : début exponentiel propre à
+  chaque file, durée uniforme de 1 h à 8 h ; le créneau suivant de la file est reporté à la fin de la
+  pause. Rien n'en est enregistré.
+- **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
+  coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 1)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 2)
 
-Trame ≤ 512 Kio : `version u8 (= 1) | type u8 | corps`. Type inconnu, mauvaise version, champ hors bornes
+Trame ≤ 512 Kio : `version u8 (= 2) | type u8 | corps`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
 ```
 Demandes                              corps
 1 SetTable     mode u8 (1 Discret, 2 Équilibré, 3 Rapide) | n_recv u16 (≤ 512) |
                n × (relay_len u8 | relay | recv_id 32 | graine 32) | n_send u16 (≤ 512) |
-               n × (relay_len u8 | relay | send_id 32 | graine 32)   (identifiants uniques)
+               n × (relay_len u8 | relay | send_id 32 | graine 32) | n_réserves u16 (≤ 512) |
+               n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8) |
+               période moyenne u64 ms (1 min à 400 j) | pauses leurres u8 (≤ 3)
+               (identifiants et clés publiques de réserve uniques)
 2 Enqueue      send_id 32 | blob (BLOB_LEN)
 3 Recv         recv_id 32
 4 Ack          recv_id 32 | blob_id 32
 5 Prepare      relay_len u8 | relay | commande non signée (bloc de 16 Kio ; signée = refusée)
 6 Submit       ticket u64 | commande signée (bloc de 16 Kio)
 7 TakePending  send_id 32
+8 Spares       (vide)
+9 Retire       recv_id 32 (file de la table)
 Réponses
 0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
 0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc de 16 Kio) |
-0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé
+0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé |
+0x8b Réserves (n u16 ≤ 512 | n × (clé publique du destinataire 32 | recv_id 32 | send_id 32))
 ```
 
 Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui

@@ -161,6 +161,20 @@ impl Phone {
         }
     }
 
+    /// Le téléphone reste `days` jours sans être ouvert : l'horloge du facteur avance d'un bloc, puis
+    /// chaque créneau échu (relèves, dépôts, création de réserve, destruction) s'exécute une fois.
+    fn jump(&self, days: u64) {
+        *self.pipe.clock.borrow_mut() += days * 86_400_000;
+        let now = *self.pipe.clock.borrow();
+        let mut c = self.pipe.courier.borrow_mut();
+        for _ in 0..10_000 {
+            if c.next_in_ms(now) != Some(0) {
+                break;
+            }
+            c.tick(&mut *self.pipe.net.borrow_mut(), now);
+        }
+    }
+
     fn pending(&self) -> usize {
         self.pipe.courier.borrow().pending_len()
     }
@@ -245,6 +259,10 @@ fn carry(from: &Phone, to: &Phone) {
     assert_eq!(from.pending(), 0);
     // Le facteur de `to` relève à son rythme ; quelques dizaines de créneaux suffisent.
     to.slots(200);
+}
+
+fn net_queues(st: &Shared) -> usize {
+    st.borrow().queue_count()
 }
 
 fn texts(events: &[Event]) -> Vec<String> {
@@ -371,10 +389,14 @@ fn after_renewal_a_seized_courier_table_is_useless() {
     bob.sync(Mode::Balanced);
     carry(&bob, &alice);
     alice.poll(T0);
-    // Délai de grâce écoulé : les anciennes files sont détruites.
+    // Délai de grâce écoulé : la destruction des anciennes files est confiée aux facteurs, qui les
+    // vident puis les détruisent à un instant aléatoire (RT-17).
     let later = T0 + RETIRE_GRACE_SECS + 1;
-    alice.unlock(later);
-    bob.unlock(later);
+    for p in [&mut alice, &mut bob] {
+        p.unlock(later);
+        p.sync(Mode::Balanced);
+        p.jump(25);
+    }
 
     let mut net = Net {
         relay: st.clone(),
@@ -444,26 +466,94 @@ fn renew_requests_are_rate_limited() {
     }
 }
 
+/// RT-17 : renouvellement quotidien décalé. Au déverrouillage, le principal ne fait que demander une
+/// réserve (aucune commande au relais) ; le facteur la crée à un instant aléatoire qui lui est propre ;
+/// au déverrouillage suivant, le principal l'adopte (annonce déposée à un créneau) ; l'ancienne file est
+/// retirée au premier blob reçu dans la nouvelle, puis détruite par le facteur. Les deux sens de la
+/// conversation sont sur des relais différents quand la liste en offre deux.
 #[test]
 fn queues_rotate_periodically_and_the_conversation_survives() {
     let st = shared();
     let (mut alice, b, mut bob, _a) = pair(&st, Mode::Balanced);
-    let first = alice.m.courier_table(Mode::Balanced).recv[0].recv_id;
-    let later = T0 + 400 * DAY; // bien au-delà de la période moyenne (30 jours)
-    alice.unlock(T0); // premier entretien : instant de rotation tiré
+    let other = RelayAddress::new("autre.onion:5223").unwrap();
+    alice.m.set_relays(vec![relay(), other.clone()]).unwrap();
+    assert_eq!(
+        alice.m.rotation(),
+        Some(1),
+        "renouvellement quotidien par défaut"
+    );
+    let first_entry = alice.m.courier_table(Mode::Balanced).recv[0].clone();
+    let first = first_entry.recv_id;
+    let seen = st.borrow().queue_count();
+    alice.unlock(T0);
+    alice.sync(Mode::Balanced);
+    assert_eq!(
+        st.borrow().queue_count(),
+        seen,
+        "rien n'est créé au déverrouillage"
+    );
+    let table = alice.m.courier_table(Mode::Balanced);
+    assert_eq!(table.spares.len(), 1, "une réserve demandée au facteur");
+    assert_eq!(
+        table.spares[0].relay, other,
+        "l'autre relais que celui du contact"
+    );
+    assert_eq!(table.renew_mean_ms, 86_400_000);
+
+    // Le facteur crée la réserve pendant que l'application est fermée.
+    let before = net_queues(&st);
+    alice.jump(25);
+    assert_eq!(net_queues(&st), before + 1, "réserve créée par le facteur");
+    let _ = seen;
+    let later = T0 + 25 * DAY;
     alice.unlock(later);
     alice.sync(Mode::Balanced);
     let table = alice.m.courier_table(Mode::Balanced);
+    let new = table.recv.iter().find(|e| e.recv_id != first).unwrap();
+    assert_eq!(new.relay, other);
     assert!(
-        table.recv.iter().any(|e| e.recv_id != first),
-        "nouvelle file"
+        table.recv.iter().any(|e| e.recv_id == first),
+        "ancienne encore relevée"
     );
+    assert!(
+        alice.pending() >= 1,
+        "annonce (et signe de vie) déposés aux prochains créneaux"
+    );
+
     carry(&alice, &bob);
     bob.poll(later);
     bob.sync(Mode::Balanced);
     alice.send(&b, "après rotation");
     carry(&alice, &bob);
     assert_eq!(texts(&bob.poll(later)), vec!["après rotation".to_owned()]);
+
+    // Le facteur de Bob dépose désormais (factices compris) dans la nouvelle file : au déverrouillage,
+    // Alice confie la destruction de l'ancienne à son facteur, qui la vide puis la détruit plus tard.
+    bob.slots(100);
+    alice.slots(200);
+    alice.unlock(later + 60);
+    alice.sync(Mode::Balanced);
+    alice.jump(25);
+    alice.unlock(later + 120);
+    alice.sync(Mode::Balanced);
+    let table = alice.m.courier_table(Mode::Balanced);
+    assert!(
+        table.recv.iter().all(|e| e.recv_id != first),
+        "ancienne file oubliée"
+    );
+    let mut net = Net {
+        relay: st.clone(),
+        tickets: HashMap::new(),
+        next: 0,
+        down: false,
+    };
+    let old = Command::Recv { recv_id: first };
+    let r = net.request(&relay(), old, Some(&first_entry.seed.key()));
+    assert_eq!(
+        r,
+        Ok(Response::Err(ErrorCode::Refused)),
+        "ancienne file détruite au relais"
+    );
 }
 
 /// Signe de vie quotidien : les factices ne prouvent rien (illisibles), un message de bruit chiffré
@@ -497,4 +587,66 @@ fn polling_alone_never_triggers_upkeep() {
         .unwrap();
     assert_eq!(alice.pending(), 0, "aucun signe de vie");
     assert_eq!(alice.m.courier_table(Mode::Balanced).recv[0].recv_id, first);
+}
+
+/// RT-17 : les deux sens d'une conversation sur des relais différents (la file de réponse de l'invité
+/// évite le relais de l'invitation), avertissement « un seul relais », choix de rotation et pauses
+/// leurres (désactivées par défaut), tous conservés dans le coffre.
+#[test]
+fn directions_use_different_relays_and_settings_are_kept() {
+    let st = shared();
+    let (r1, r2) = (relay(), RelayAddress::new("autre.onion:5223").unwrap());
+    let (mut alice, mut bob) = (Phone::new(&st), Phone::new(&st));
+    assert!(bob.m.relay_warning(), "aucun relais : avertissement");
+    bob.m.set_relays(vec![r1.clone()]).unwrap();
+    assert!(bob.m.relay_warning(), "un seul relais : avertissement");
+    bob.m.set_relays(vec![r1.clone(), r2.clone()]).unwrap();
+    assert!(
+        bob.m.set_relays(vec![r1.clone(), r1.clone()]).is_err(),
+        "doublon"
+    );
+    let inv = alice.m.create_invitation(&mut alice.link, &r1, T0).unwrap();
+    let a = bob
+        .m
+        .accept_invitation(&mut bob.link, &inv, &r1, "Alice", T0)
+        .unwrap();
+    let Event::ContactRequested { .. } = alice.poll(T0)[0].clone() else {
+        panic!()
+    };
+    bob.poll(T0);
+    alice.poll(T0);
+    let table = bob.m.courier_table(Mode::Discreet);
+    assert_eq!(table.recv[0].relay, r2, "réponse sur l'autre relais");
+    assert_eq!(table.send[0].relay, r1);
+    assert!(!bob.m.relay_warning(), "sens séparés, deux relais");
+    let _ = a;
+
+    // Rotation : 1 j (défaut), 7, 30, 90, 365 j ou désactivée.
+    for d in [1, 7, 30, 90, 365] {
+        bob.m.set_rotation(Some(d)).unwrap();
+    }
+    for d in [0, 2, 14, 366] {
+        assert!(bob.m.set_rotation(Some(d)).is_err(), "{d} jours");
+    }
+    bob.m.set_rotation(Some(7)).unwrap();
+    // Pauses leurres : désactivées par défaut, 0 à 3 par jour.
+    assert_eq!(bob.m.decoy_pauses(), 0);
+    assert_eq!(bob.m.courier_table(Mode::Discreet).decoy_pauses, 0);
+    assert!(bob.m.set_decoy_pauses(4).is_err());
+    bob.m.set_decoy_pauses(2).unwrap();
+    bob.unlock(T0); // réserve demandée
+    bob.m.save(&bob.store).unwrap();
+    let loaded = Messenger::load(&bob.store).unwrap();
+    assert_eq!(loaded.relays(), &[r1, r2][..]);
+    assert_eq!(loaded.rotation(), Some(7));
+    assert_eq!(loaded.decoy_pauses(), 2);
+    let t = loaded.courier_table(Mode::Discreet);
+    assert_eq!(t.decoy_pauses, 2);
+    assert_eq!(t.renew_mean_ms, 7 * 86_400_000);
+    assert_eq!(t.spares.len(), 1, "réserve conservée dans le coffre");
+
+    // Rotation désactivée : plus aucune réserve demandée.
+    let mut loaded = loaded;
+    loaded.set_rotation(None).unwrap();
+    assert!(loaded.courier_table(Mode::Discreet).spares.is_empty());
 }

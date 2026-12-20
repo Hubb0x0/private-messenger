@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 pub use pm_courier::{Mode, Table};
-use pm_courier::{RecvEntry, Reply, Request, Seed, SendEntry};
+use pm_courier::{RecvEntry, Reply, Request, Seed, SendEntry, SpareIds};
 use pm_proto::pow::MAX_WAKE_POW_BITS;
 use pm_proto::{AuthKey, Blob, Command, RecvId, Response, SendId, SignedCommand};
 
@@ -28,10 +28,13 @@ pub const SIGN_OF_LIFE_SECS: u64 = 86_400;
 pub const RETIRE_GRACE_SECS: u64 = 3 * 86_400;
 /// Une demande de renouvellement d'un contact n'est servie qu'une fois par période au plus.
 pub const RENEW_MIN_INTERVAL_SECS: u64 = 86_400;
-/// Période moyenne de rotation automatique des files, en jours (valeur par défaut).
-pub const DEFAULT_ROTATION_DAYS: u32 = 30;
+/// Période moyenne de rotation automatique des files, en jours (valeur par défaut : renouvellement
+/// quotidien décalé, red team RT-17).
+pub const DEFAULT_ROTATION_DAYS: u32 = 1;
+/// Périodes de rotation proposées, en jours (en plus de « désactivée »).
+pub const ROTATION_CHOICES: [u32; 5] = [1, 7, 30, 90, 365];
 /// Période de rotation minimale, en jours.
-pub const MIN_ROTATION_DAYS: u32 = 7;
+pub const MIN_ROTATION_DAYS: u32 = 1;
 /// Période de rotation maximale, en jours.
 pub const MAX_ROTATION_DAYS: u32 = 365;
 
@@ -173,6 +176,29 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
                 }
             }
             _ => self.direct(relay, command, key),
+        }
+    }
+
+    fn creates_spares(&self) -> bool {
+        true
+    }
+
+    fn spares(&mut self) -> Result<Vec<SpareIds>> {
+        match self.call(&Request::Spares)? {
+            Reply::Spares(s) => Ok(s),
+            _ => Err(Error::Network),
+        }
+    }
+
+    fn retire(&mut self, relay: &RelayAddress, recv_id: RecvId, key: &AuthKey) -> Result<bool> {
+        // Une file hors table (jamais confiée au facteur) est détruite sur-le-champ.
+        if !self.recv.contains(&recv_id) {
+            crate::messenger::expect_ok(self.direct(relay, Command::Del { recv_id }, Some(key)))?;
+            return Ok(true);
+        }
+        match self.call(&Request::Retire { recv_id })? {
+            Reply::Ok => Ok(false),
+            _ => Err(Error::Network),
         }
     }
 

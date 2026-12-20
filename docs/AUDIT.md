@@ -404,7 +404,7 @@ Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 19 constats.
 | Gravité | Corrigés | Ouverts |
 |---|---|---|
 | critique | — | — |
-| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : files d'un appareil regroupées, conversations reliées si un relais héberge les deux sens ; atténuations présentées) ; RT-18 (forme des relèves visible par un observateur réseau ; correction proposée, étude A2) |
+| haute | RT-01 (rejeu de la preuve de travail), RT-06 (quotas globaux, coût ×14) | RT-15 en mode Rapide et pour les groupes (risque accepté par le propriétaire, signalé) ; RT-17 (coupures réseau simultanées : atténué par les sens séparés, le renouvellement quotidien décalé et les leurres en option ; reste entier avec un seul relais ou des relais de connivence) ; RT-18 (forme des relèves visible par un observateur réseau ; correction proposée, étude A2) |
 | moyenne | RT-03, RT-04, RT-05, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-16, RT-19 | — (RT-13 : pas de rétablissement si les deux sens sont sur le même relais) |
 | basse | RT-02, RT-07 | RT-14 (retour en arrière du coffre) |
 
@@ -416,8 +416,10 @@ en CI). Revue indépendante par un relecteur sans historique : 11 points, tous r
 
 **Risques restants ajoutés par la campagne**
 1. RT-15 corrigé en Discret et Équilibré ; Rapide et groupes restent reliables (choix du propriétaire).
-   RT-17 : une coupure réseau arrête toutes les files d'un appareil ensemble ; un relais unique relie
-   toutes les conversations en une semaine malgré le facteur (atténuations chiffrées, décision attendue).
+   RT-17 : une coupure réseau arrête toutes les files d'un appareil ensemble. Atténué : sens séparés
+   et renouvellement quotidien décalé (aucune conversation reliée par un relais seul avec deux relais,
+   regroupement par appareil ≈ 0,5 par jour, ≈ 0,05 avec les leurres) ; un utilisateur à un seul relais
+   reste exposé (≈ un tiers des conversations reliées) et en est averti.
    RT-06 corrigé ; reste le remplissage par un attaquant équipé d'une carte
    graphique (jetons anonymes : travail futur) et la mesure du plafond de 22 bits sur téléphone.
 2. Code C compilé et exposé au réseau non couvert par nos outils Rust : zstd/lzma (annuaire Tor), ring.

@@ -1130,3 +1130,33 @@ Risques sécurité : nouveau parseur exposé à des données hostiles (→ compo
 `invitation` et `scanned_fingerprint`, cible relancée) ; action déclenchée par un QR (→ aucune avant
 confirmation, testé).
 Tests : un par point demandé (voir REDTEAM, « QR hostile »).
+
+## Plan de travail complet — Partie 1 : RT-17 (atténuations)
+
+Conception (DECISIONS.md, « RT-17 — renouvellement par files de réserve ») :
+- [x] Facteur : table v2 (IPC 2) avec demandes de **files de réserve** (relais, graine fournie par le
+      principal, clé publique d'expéditeur), période moyenne de renouvellement, pauses leurres (0 à 3/j,
+      défaut 0). Le facteur crée chaque réserve (NEW avec preuve de travail, puis KEY) à un instant
+      exponentiel propre à la file, puis la relève comme les autres ; seul le couple d'identifiants
+      revient au principal (`Spares`) ; aucune graine ne sort du facteur.
+- [x] Facteur : liste de suppression persistante (`Retire`) : vidage puis DEL signé à un instant
+      aléatoire ; ensuite la file est « perdue » (relève refusée) une fois son entrée vidée.
+- [x] Facteur : pauses leurres par file (1 h à 8 h, instants aléatoires), désactivées par défaut.
+- [x] Cœur : réserve par conversation (relais ≠ relais du contact si possible), adoption au
+      déverrouillage (annonce `Move` déposée à un créneau), retrait de l'ancienne file au premier blob
+      reçu dans la nouvelle (ou au bout de la grâce). Rotation : 1 j (défaut), 7, 30, 90, 365 j ou
+      désactivée.
+- [x] Cœur : liste de relais de l'utilisateur ; file de réponse d'une invitation sur un autre relais que
+      celui de l'invitant ; avertissement « un seul relais / deux sens sur le même relais ».
+- [x] Android : liste de relais, avertissement, relance du facteur au démarrage (BOOT_COMPLETED),
+      réglage des pauses leurres, rotation 1 j par défaut.
+- [x] Simulation refaite avec la combinaison (sens séparés + renouvellement quotidien décalé + relance au
+      démarrage, avec et sans leurres).
+- [x] Boucle complète, docs, commit.
+
+Résultats : facteur 25 + 8 tests, cœur (`core/tests/courier.rs`) 10, FFI 7, Android 42 (dont relance au
+démarrage et réglages), simulation refaite (tableau dans docs/REDTEAM.md, RT-17). Boucle : build 0
+avertissement, fmt, clippy `-D warnings`, `cargo test --all`, audit, deny, semgrep 0 constat, APK conforme,
+fuzz 332 s sans plantage sur `courier_ipc` (4,1 M), `courier_state` (2,8 M) et `snapshot`.
+Reste ouvert : regroupement par appareil ≈ 0,5 sans leurres ; utilisateur à un seul relais (averti) ;
+boîtes de groupe non renouvelées (partie 4) ; essai sur téléphone de la relance au démarrage (propriétaire).

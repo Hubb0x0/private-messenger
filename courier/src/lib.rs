@@ -15,5 +15,5 @@ pub mod table;
 
 pub use codec::{Decoded, Malformed};
 pub use courier::{Courier, Network, Prepared, Tick, Unreachable};
-pub use ipc::{Reply, Request};
-pub use table::{Mode, RecvEntry, Seed, SendEntry, Table};
+pub use ipc::{Reply, Request, SpareIds};
+pub use table::{Mode, RecvEntry, Seed, SendEntry, SpareEntry, Table};

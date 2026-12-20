@@ -13,7 +13,9 @@ use pm_courier::courier::{
     DRAIN_PER_SLOT, MAX_INBOX_PER_QUEUE, MAX_PENDING_PER_QUEUE, Network, Prepared, Unreachable,
 };
 use pm_courier::ipc::MAX_TAKEN;
-use pm_courier::{Courier, Mode, RecvEntry, Reply, Request, Seed, SendEntry, Table};
+use pm_courier::{
+    Courier, Mode, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
+};
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
     BLOB_LEN, Blob, BlobId, Command, QueueLifetime, RecvId, RelayAddress, Response, SendId,
@@ -30,6 +32,8 @@ struct FakeNet {
     tickets: HashMap<u64, (Command, pm_proto::SessionNonce)>,
     next_ticket: u64,
     seen: Vec<&'static str>,
+    /// Files relevées, dans l'ordre (pour mesurer le rythme de chaque file).
+    recvs: Vec<RecvId>,
 }
 
 impl FakeNet {
@@ -44,6 +48,7 @@ impl FakeNet {
             tickets: HashMap::new(),
             next_ticket: 1,
             seen: Vec::new(),
+            recvs: Vec::new(),
         }
     }
 
@@ -77,6 +82,10 @@ impl Network for FakeNet {
         command: Command,
         key: Option<&AuthKey>,
     ) -> Result<Response, Unreachable> {
+        // Relèves notées même réseau coupé : seul le rythme du facteur compte pour ces mesures.
+        if let Command::Recv { recv_id } = &command {
+            self.recvs.push(*recv_id);
+        }
         if self.down {
             return Err(Unreachable);
         }
@@ -178,6 +187,7 @@ fn table(mode: Mode, recv: &[&Queue], send: &[&Queue]) -> Table {
                 seed: Seed::from_bytes(&q.sender),
             })
             .collect(),
+        ..Table::default()
     }
 }
 
@@ -799,4 +809,343 @@ fn ticks_report_fired_slots_and_the_expected_hourly_rate() {
     // Rapide : dépôts à la demande, seules les relèves sont attendues.
     set(&mut c, &mut net, table(Mode::Fast, &[&a, &b], &[&out]), now);
     assert_eq!(c.expected_slots_per_hour(), 240);
+}
+
+const H: u64 = 3_600_000;
+
+fn spare(n: u8) -> (SpareEntry, AuthKey) {
+    let sender = AuthKey::from_seed(&mut [n.wrapping_add(100); 32]);
+    let e = SpareEntry {
+        relay: relay(),
+        seed: Seed::from_bytes(&[n; 32]),
+        sender_pub: sender.public(),
+        lifetime: QueueLifetime::Relay,
+    };
+    (e, sender)
+}
+
+fn spares(c: &mut Courier, net: &mut FakeNet, now: u64) -> Vec<SpareIds> {
+    match c.apply(net, Request::Spares, now) {
+        Reply::Spares(s) => s,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// RT-17 : chaque file de réserve est créée par le facteur (NEW puis KEY, signés par sa graine) à un
+/// instant aléatoire qui lui est propre, loin du déverrouillage ; seuls ses identifiants reviennent au
+/// principal ; elle est ensuite relevée comme les autres.
+#[test]
+fn spares_are_created_at_random_times_of_their_own_and_only_ids_go_back() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let n: u8 = 20;
+    let entries: Vec<(SpareEntry, AuthKey)> = (0..n).map(|i| spare(i + 10)).collect();
+    let mut t = table(Mode::Discreet, &[&a], &[]);
+    t.spares = entries.iter().map(|(e, _)| e.clone()).collect();
+    t.renew_mean_ms = H;
+    let mut c = Courier::new();
+    let mut now = 1_000;
+    set(&mut c, &mut net, t, now);
+    assert!(spares(&mut c, &mut net, now).is_empty());
+    assert!(
+        !net.seen.contains(&"NEW"),
+        "rien n'est créé à la remise de la table"
+    );
+
+    let mut created_at: Vec<u64> = Vec::new();
+    while created_at.len() < usize::from(n) {
+        step(&mut c, &mut net, &mut now);
+        let k = spares(&mut c, &mut net, now).len();
+        while created_at.len() < k {
+            created_at.push(now - 1_000);
+        }
+        assert!(
+            now < 1_000 + 40 * H,
+            "toutes les réserves finissent par être créées"
+        );
+    }
+    // Instants propres à chaque réserve : jamais deux dans le même créneau, moyenne proche de 1 h.
+    let mut sorted = created_at.clone();
+    sorted.dedup();
+    assert_eq!(sorted.len(), created_at.len(), "un instant par réserve");
+    let mean = created_at.iter().sum::<u64>() / u64::from(n);
+    assert!((H / 2..2 * H).contains(&mean), "moyenne {mean} ms");
+    assert_eq!(
+        net.seen.iter().filter(|s| **s == "NEW").count(),
+        usize::from(n)
+    );
+    assert_eq!(
+        net.seen.iter().filter(|s| **s == "KEY").count(),
+        usize::from(n)
+    );
+
+    // Seuls les identifiants reviennent (aucune graine dans la réponse).
+    let ids = spares(&mut c, &mut net, now);
+    let bytes = Reply::Spares(ids.clone()).encode().unwrap();
+    for (e, _) in &entries {
+        assert!(ids.iter().any(|s| s.recipient_pub == e.recipient_pub()));
+    }
+    for i in 0..n {
+        let raw = [i + 10; 32];
+        assert!(!bytes.windows(32).any(|w| w == raw), "graine absente");
+    }
+
+    // La réserve est prête : le contact (clé d'expéditeur annoncée) y dépose, le facteur la relève.
+    let (e, sender) = &entries[0];
+    let s = ids
+        .iter()
+        .find(|s| s.recipient_pub == e.recipient_pub())
+        .unwrap();
+    let send = Command::Send {
+        send_id: s.send_id,
+        blob: blob(9),
+    };
+    assert_eq!(net.run(send, sender), Response::Ok);
+    let mut got = None;
+    for _ in 0..10_000 {
+        step(&mut c, &mut net, &mut now);
+        if let Reply::Msg { blob, .. } =
+            c.apply(&mut net, Request::Recv { recv_id: s.recv_id }, now)
+        {
+            got = Some(blob);
+            break;
+        }
+    }
+    assert_eq!(got, Some(blob(9)));
+}
+
+/// RT-17 : une réserve créée survit au redémarrage du facteur ; une réserve retirée de la table (ou
+/// adoptée, donc passée dans les files à relever) n'est plus listée.
+#[test]
+fn created_spares_survive_a_restart_and_follow_the_table() {
+    let mut net = FakeNet::new();
+    let (e, _) = spare(50);
+    let mut t = table(Mode::Balanced, &[], &[]);
+    t.spares = vec![e.clone()];
+    t.renew_mean_ms = 60_000;
+    let mut c = Courier::new();
+    let mut now = 1_000;
+    set(&mut c, &mut net, t.clone(), now);
+    while spares(&mut c, &mut net, now).is_empty() {
+        step(&mut c, &mut net, &mut now);
+    }
+    let ids = spares(&mut c, &mut net, now);
+    let saved = c.save().unwrap();
+    let mut loaded = Courier::load(&saved, 5).unwrap();
+    assert_eq!(spares(&mut loaded, &mut net, 5), ids);
+    assert_eq!(*loaded.save().unwrap(), *saved);
+
+    // Adoptée : la file passe dans les files à relever, la demande de réserve disparaît.
+    let mut adopted = table(Mode::Balanced, &[], &[]);
+    adopted.recv = vec![RecvEntry {
+        relay: relay(),
+        recv_id: ids[0].recv_id,
+        seed: e.seed.clone(),
+    }];
+    set(&mut loaded, &mut net, adopted, 6);
+    assert!(spares(&mut loaded, &mut net, 6).is_empty());
+    assert_eq!(
+        loaded.apply(
+            &mut net,
+            Request::Recv {
+                recv_id: ids[0].recv_id
+            },
+            6
+        ),
+        Reply::Empty
+    );
+    // Abandonnée : plus rien.
+    set(&mut loaded, &mut net, Table::default(), 7);
+    assert_eq!(
+        loaded.apply(
+            &mut net,
+            Request::Recv {
+                recv_id: ids[0].recv_id
+            },
+            7
+        ),
+        Reply::Refused
+    );
+}
+
+/// RT-17 : une file retirée est vidée puis détruite par le facteur à un instant aléatoire (pas au
+/// déverrouillage) ; aucun blob n'est perdu ; ensuite sa relève répond « perdue ».
+#[test]
+fn a_retired_queue_is_drained_then_deleted_at_a_random_time() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let sk = AuthKey::from_seed(&mut a.sender.clone());
+    for i in 0..10 {
+        let send = Command::Send {
+            send_id: a.send_id,
+            blob: blob(i),
+        };
+        assert_eq!(net.run(send, &sk), Response::Ok);
+    }
+    let mut c = Courier::new();
+    let mut now = 1_000;
+    set(&mut c, &mut net, table(Mode::Discreet, &[&a], &[]), now);
+    let unknown = RecvId::from_bytes([77; 32]);
+    assert_eq!(
+        c.apply(&mut net, Request::Retire { recv_id: unknown }, now),
+        Reply::Refused
+    );
+    assert_eq!(
+        c.apply(&mut net, Request::Retire { recv_id: a.recv_id }, now),
+        Reply::Ok
+    );
+    assert!(
+        !net.seen.contains(&"DEL"),
+        "rien n'est détruit à la demande"
+    );
+    let start = now;
+    while !net.seen.contains(&"DEL") {
+        step(&mut c, &mut net, &mut now);
+        assert!(now < start + 100 * H);
+    }
+    assert!(now > start, "destruction différée");
+    let rk = AuthKey::from_seed(&mut a.recipient.clone());
+    assert_eq!(
+        net.run(Command::Recv { recv_id: a.recv_id }, &rk),
+        Response::Err(pm_proto::ErrorCode::Refused),
+        "file détruite au relais"
+    );
+    // Les dix blobs ont été relevés avant la destruction, puis la file est « perdue ».
+    let mut got = 0;
+    while let Reply::Msg { blob_id, .. } =
+        c.apply(&mut net, Request::Recv { recv_id: a.recv_id }, now)
+    {
+        c.apply(
+            &mut net,
+            Request::Ack {
+                recv_id: a.recv_id,
+                blob_id,
+            },
+            now,
+        );
+        got += 1;
+    }
+    assert_eq!(got, 10);
+    assert_eq!(
+        c.apply(&mut net, Request::Recv { recv_id: a.recv_id }, now),
+        Reply::Lost
+    );
+    // Plus aucune relève de cette file (plus aucun créneau), et l'état « détruite » survit au
+    // redémarrage.
+    assert_eq!(c.next_in_ms(now), None);
+    let mut loaded = Courier::load(&c.save().unwrap(), 0).unwrap();
+    assert_eq!(
+        loaded.apply(&mut net, Request::Recv { recv_id: a.recv_id }, 0),
+        Reply::Lost
+    );
+    assert_eq!(loaded.next_in_ms(0), None);
+}
+
+/// Relais injoignable au moment prévu : la file retirée n'est pas détruite à l'aveugle ; nouvel essai.
+#[test]
+fn a_retired_queue_is_deleted_only_once_fully_drained() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let mut c = Courier::new();
+    let mut now = 1_000;
+    set(&mut c, &mut net, table(Mode::Discreet, &[&a], &[]), now);
+    c.apply(&mut net, Request::Retire { recv_id: a.recv_id }, now);
+    net.down = true;
+    while now < 1_000 + 30 * H {
+        step(&mut c, &mut net, &mut now);
+    }
+    net.down = false;
+    assert!(!net.seen.contains(&"DEL"));
+    let rk = AuthKey::from_seed(&mut a.recipient.clone());
+    assert_eq!(
+        net.run(Command::Recv { recv_id: a.recv_id }, &rk),
+        Response::Empty
+    );
+    while !net.seen.contains(&"DEL") {
+        step(&mut c, &mut net, &mut now);
+        assert!(now < 1_000 + 100 * H);
+    }
+}
+
+/// Plus long silence d'une file pendant `span` ms (instants de ses relèves).
+fn longest_gaps(net: &FakeNet, times: &[(usize, u64)], id: RecvId) -> Vec<u64> {
+    let mut last = None;
+    let mut gaps = Vec::new();
+    for &(i, t) in times {
+        if net.recvs[i] == id {
+            if let Some(l) = last {
+                gaps.push(t - l);
+            }
+            last = Some(t);
+        }
+    }
+    gaps
+}
+
+/// Option RT-17 : pauses leurres. Désactivées par défaut (aucun silence d'une heure) ; activées, chaque
+/// file s'interrompt seule, de 1 h à 8 h, à des instants qui lui sont propres.
+#[test]
+fn decoy_pauses_are_off_by_default_and_silence_each_queue_alone() {
+    let run = |pauses: u8| {
+        let mut net = FakeNet::new();
+        let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
+        let mut t = table(Mode::Discreet, &[&a, &b], &[]);
+        t.decoy_pauses = pauses;
+        let mut c = Courier::new();
+        let mut now = 0;
+        set(&mut c, &mut net, t, now);
+        // Rythme seul (aucune signature à vérifier : test rapide).
+        net.down = true;
+        let mut times = Vec::new();
+        while now < 4 * 24 * H {
+            let before = net.recvs.len();
+            step(&mut c, &mut net, &mut now);
+            for i in before..net.recvs.len() {
+                times.push((i, now));
+            }
+        }
+        let ga = longest_gaps(&net, &times, a.recv_id);
+        let gb = longest_gaps(&net, &times, b.recv_id);
+        // Silences d'au moins une heure, et leur début, par file.
+        let pauses_of = |id: RecvId| {
+            let mut last = None;
+            let mut starts = Vec::new();
+            for &(i, t) in &times {
+                if net.recvs[i] == id {
+                    if let Some(l) = last
+                        && t - l >= H
+                    {
+                        starts.push(l);
+                    }
+                    last = Some(t);
+                }
+            }
+            starts
+        };
+        (ga, gb, pauses_of(a.recv_id), pauses_of(b.recv_id))
+    };
+    assert_eq!(Table::default().decoy_pauses, 0, "désactivées par défaut");
+    let (ga, gb, pa, pb) = run(0);
+    assert!(
+        ga.iter().chain(&gb).all(|g| *g < H),
+        "aucun silence d'une heure"
+    );
+    assert!(pa.is_empty() && pb.is_empty());
+    let (_, _, pa, pb) = run(3);
+    // Environ 3 pauses par jour et par file sur 4 jours.
+    assert!(
+        pa.len() >= 4 && pb.len() >= 4,
+        "{} / {}",
+        pa.len(),
+        pb.len()
+    );
+    // Instants propres à chaque file : pas les mêmes débuts.
+    let common = pa
+        .iter()
+        .filter(|s| pb.iter().any(|t| s.abs_diff(*t) < 10 * 60_000))
+        .count();
+    assert!(
+        common * 2 < pa.len(),
+        "pauses indépendantes ({common} communes)"
+    );
 }

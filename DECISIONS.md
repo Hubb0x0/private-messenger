@@ -1354,3 +1354,60 @@ affiché) ; le nouveau test supposait l'inverse, il ressaisit donc les champs. L
 d'invitation est placée **sous** le lien, pour que le test anti-superposition RT-08 (inchangé) trouve le
 lien à l'écran.
 Nouvelle règle semgrep `no-camera-capture-android` (aucune capture d'image ou de vidéo dans l'app).
+
+## RT-17 — atténuations codées (plan de travail, partie 1 ; décision du propriétaire)
+
+Décision du propriétaire : deux sens de chaque conversation sur des relais différents (avertissement s'il
+n'y a qu'un relais) ; renouvellement quotidien des files à heures décalées et aléatoires par file, annoncé
+dans les créneaux du facteur ; relance du facteur au démarrage ; pauses leurres en option, désactivées par
+défaut. Choix de conception faits pour l'appliquer :
+
+- **Files de réserve créées par le facteur.** Créer la nouvelle file au déverrouillage (comme l'ancienne
+  rotation) ferait un événement commun à toutes les files de l'appareil (NEW, KEY puis DEL groupés) : la
+  simulation le signalait. Le principal met donc dans la table une *demande de réserve* par conversation
+  (relais, graine du destinataire tirée par le principal et gardée dans le coffre, clé publique
+  d'expéditeur, durée de vie) ; le facteur crée la file (NEW avec sa preuve de travail, puis KEY, signés
+  par cette graine) à un instant exponentiel **propre à chaque réserve** (moyenne = période de rotation),
+  puis la relève comme les autres. Seuls les identifiants (`recv_id`, `send_id`) reviennent au principal
+  (`Spares`) : l'invariant « aucune graine ne sort du facteur » est gardé, et le facteur n'a toujours
+  aucune clé de file (elle est tirée par le principal à l'adoption). Alternative écartée : laisser le
+  facteur tirer la graine (il faudrait la faire sortir).
+- **Adoption au déverrouillage.** Le principal tire la clé de file, remplace sa file de réception et met
+  l'annonce `Move` dans la sortie du facteur : elle part à un créneau ordinaire, à la place d'un factice.
+  Aucune commande directe au relais n'est faite à l'adoption.
+- **Retrait différé.** L'ancienne file reste relevée jusqu'au premier blob lu dans la nouvelle (factice
+  compris : il prouve que le facteur du contact a changé de file) ou, à défaut, jusqu'à la fin de la grâce
+  de 3 jours ; le principal demande alors `Retire` au facteur, qui la vide puis la détruit (`DEL` signé par
+  sa graine) à un instant exponentiel (moyenne 3 h), jamais sans réponse « vide » du relais. La liste des
+  retraits est persistée avec l'état du facteur.
+  Le relais de la nouvelle file peut fabriquer ce premier blob (il n'a pas besoin de la clé de file pour
+  y mettre des octets) et hâter ainsi le retrait de l'ancienne. Accepté : l'ancienne file est vidée juste
+  avant d'être détruite, et un blob que le contact n'a pas encore déposé reste dans sa sortie puis suit
+  l'annonce (`TakePending`, RT-19) ; le relais n'y gagne rien qu'il ne puisse déjà faire en jetant des
+  blobs. Exiger un vrai message déchiffré aurait prolongé chaque transition jusqu'au signe de vie
+  quotidien (deux files relevées presque en permanence).
+- **Période** : 1 jour par défaut (au lieu de 30), choix 1, 7, 30, 90, 365 jours ou désactivé. Un coffre
+  existant garde sa valeur enregistrée. « Renouveler toutes mes files » et le rétablissement d'une file
+  perdue (RT-13) restent immédiats (actions d'urgence, volontaires ou rares).
+- **Sens séparés.** Liste de relais de l'utilisateur dans le coffre (16 au plus). La file de réponse d'une
+  invitation et chaque réserve sont créées sur un relais autre que celui où nous écrivons au contact,
+  quand la liste en offre un. `relay_warning` : un seul relais, ou une conversation établie dont les deux
+  sens sont sur le même relais.
+- **Relance au démarrage.** Récepteur `BOOT_COMPLETED` non exporté, dans le processus `:facteur` (le
+  processus principal et le coffre ne sont pas touchés), qui ne démarre le service que si le facteur a déjà
+  un état. Nouvelle permission `RECEIVE_BOOT_COMPLETED` (normale, sans demande à l'utilisateur), ajoutée
+  aux listes blanches de `scripts/apk-audit.py` et du test `only_the_network_and_camera_permissions_are_requested`
+  (règle 6 : ce test garde la liste des permissions ; il a échoué comme prévu à l'ajout, et la liste a été
+  complétée délibérément, pas le test affaibli). Un service de premier plan `remoteMessaging` peut être
+  démarré depuis `BOOT_COMPLETED` sur Android 15 et suivants ; un refus du système laisse le comportement
+  d'avant (démarrage à l'ouverture). La simulation montre que la relance n'apporte rien à la discrétion ;
+  elle évite des heures de retard après un redémarrage.
+- **Pauses leurres.** 0 (défaut), 1 ou 3 par file et par jour (cœur : 0 à 3). Chaque file s'interrompt
+  seule de 1 h à 8 h ; comme les créneaux sont sans mémoire, la pause est un simple report du créneau
+  suivant, sans état enregistré. Coût annoncé dans l'application : jusqu'à 8 h de retard.
+- **Formats.** IPC du facteur version 2 (table étendue, `Spares`, `Retire`), état du facteur version 2,
+  instantané du coffre version 6. Aucune dépendance nouvelle.
+- **Limites acceptées.** (1) Pendant la transition, deux files sont relevées pour la conversation (coût en
+  données, voir l'application). (2) Une réserve créée puis abandonnée (rotation désactivée) expire d'elle-même
+  au relais. (3) Les boîtes de groupe ne sont pas renouvelées (partie 4). (4) Le regroupement par appareil
+  reste partiel sans les leurres (tableau de docs/REDTEAM.md, RT-17).

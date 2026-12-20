@@ -253,7 +253,11 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - Facteur : `sync_courier(rythme)` (table des files confiée au facteur), `maintain()` (signe de vie
   quotidien, rotation automatique, destruction des anciennes files : à appeler au déverrouillage),
   `renew_all_queues()` (« renouveler toutes mes files », nombre de contacts), `set_rotation(jours)` /
-  `rotation()` (rotation automatique, 7 à 365 jours ou désactivée).
+  `rotation()` (renouvellement automatique décalé : 1 jour par défaut, 7, 30, 90, 365 ou désactivé ;
+  files de réserve créées par le facteur, RT-17), `set_relays(liste)` / `relays()` (16 relais au plus ;
+  les deux sens d'une conversation et les réserves sur des relais différents si possible),
+  `relay_warning()` (un seul relais, ou deux sens sur le même relais), `set_decoy_pauses(n)` /
+  `decoy_pauses()` (pauses leurres du facteur, 0 par défaut, 3 au plus).
 - `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
   `handle(requête, maintenant_ms)`, `tick`, `next_in_ms`, `collect_now` (réveil), `take_state`
   (état à chiffrer, sans horodatage), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
@@ -343,8 +347,12 @@ Tor), dans son propre processus.
 - **Réglages** (dans le coffre) : relais des invitations, délai de verrouillage, expiration des contacts
   inactifs (désactivée, 30, 90, 180, 365 jours), expiration de l'identité (limite du relais, 7 ou 30
   jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min), rythme du facteur,
-  « Renouveler toutes mes files », rotation automatique des files (désactivée, 7, 30 par défaut, 90,
-  365 jours en moyenne).
+  « Renouveler toutes mes files », renouvellement automatique des files (chaque jour par défaut, 7, 30,
+  90, 365 jours en moyenne, ou désactivé), liste « Vos relais » (ajout, retrait, avertissement rouge
+  s'il n'y en a qu'un ou si une conversation a ses deux sens sur le même relais), pauses leurres
+  (désactivées par défaut, 1 ou 3 par jour et par file, coût affiché : jusqu'à 8 h de retard).
+- **Relance du facteur au démarrage du téléphone** (`facteur/BootReceiver.kt`, non exporté, processus
+  `:facteur`) : seulement si le facteur a déjà servi ; le coffre reste fermé.
 - **Correctif de sécurité ancien** (règle F17) : avertissement si `SECURITY_PATCH` date de plus de 90
   jours (GrapheneOS recommandé).
 - **Facteur** (processus `:facteur`, `facteur/FacteurService.kt`), démarré au déverrouillage puis

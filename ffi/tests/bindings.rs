@@ -419,6 +419,60 @@ fn messages_go_through_the_courier_service() {
     );
 }
 
+/// RT-17 par la couche FFI : l'entretien ne crée aucune file lui-même ; il demande une réserve au
+/// facteur, qui la crée à un instant aléatoire ; l'entretien suivant l'adopte (nouvelle file relevée en
+/// plus de l'ancienne, pendant la transition). Réglages relais et pauses leurres exposés.
+#[test]
+fn queue_renewal_goes_through_the_courier_service() {
+    let relay = InProcessRelay::new().unwrap();
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (ca, cb) = (relay.courier(None, 0), relay.courier(None, 0));
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let open = |d: &tempfile::TempDir, c: &Arc<CourierService>| {
+        PrivateMessenger::create(
+            d.path().to_str().unwrap().to_owned(),
+            b"phrase".to_vec(),
+            DEVICE.to_vec(),
+            Arc::new(Direct(Arc::clone(c), Arc::clone(&clock))),
+        )
+        .unwrap()
+    };
+    let (alice, bob) = (open(&da, &ca), open(&db, &cb));
+    let (_b, _a) = connect(&alice, &bob);
+    assert!(alice.relay_warning().unwrap());
+    alice
+        .set_relays(vec![RELAY.into(), "autre.onion:5223".into()])
+        .unwrap();
+    assert_eq!(alice.relays().unwrap().len(), 2);
+    assert_eq!(alice.decoy_pauses().unwrap(), 0);
+    assert!(alice.set_decoy_pauses(4).is_err());
+    assert_eq!(alice.rotation().unwrap(), Some(1));
+    alice.sync_courier(CourierMode::Balanced).unwrap();
+    let before = ca.expected_slots_per_hour().unwrap();
+    alice.maintain().unwrap();
+    alice.sync_courier(CourierMode::Balanced).unwrap();
+    assert_eq!(
+        ca.expected_slots_per_hour().unwrap(),
+        before,
+        "rien d'adopté"
+    );
+    // Application fermée 25 jours : le facteur crée la réserve à son heure.
+    let now =
+        clock.fetch_add(25 * 86_400_000, std::sync::atomic::Ordering::SeqCst) + 25 * 86_400_000;
+    for _ in 0..1_000 {
+        if ca.next_in_ms(now).unwrap() != Some(0) {
+            break;
+        }
+        ca.tick(now).unwrap();
+    }
+    alice.maintain().unwrap();
+    alice.sync_courier(CourierMode::Balanced).unwrap();
+    assert!(
+        ca.expected_slots_per_hour().unwrap() > before,
+        "réserve adoptée : une file relevée de plus pendant la transition"
+    );
+}
+
 /// Durcissement du scan QR (partie A, point 4) : deux types seulement, taille bornée, aucun effet avant
 /// confirmation ; l'aperçu d'une invitation montre l'empreinte et le relais du contact.
 #[test]

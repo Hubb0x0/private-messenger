@@ -76,6 +76,25 @@ pub trait RelayLink {
         let _ = send_id;
         Ok(Vec::new())
     }
+
+    /// Vrai si le lien crée lui-même, à des instants aléatoires, les files de réserve demandées par la
+    /// table (le facteur, red team RT-17). Par défaut : non (la rotation crée la file sur-le-champ).
+    fn creates_spares(&self) -> bool {
+        false
+    }
+
+    /// Files de réserve déjà créées par le lien (identifiants seulement). Par défaut : aucune.
+    fn spares(&mut self) -> Result<Vec<pm_courier::SpareIds>> {
+        Ok(Vec::new())
+    }
+
+    /// Retire une de nos files de réception : `Ok(true)` si elle est détruite, `Ok(false)` si sa
+    /// destruction est confiée au lien (le facteur la vide puis la détruit à un instant aléatoire ; sa
+    /// relève répond ensuite « refusé »). Par défaut : destruction immédiate (DEL).
+    fn retire(&mut self, relay: &RelayAddress, recv_id: RecvId, key: &AuthKey) -> Result<bool> {
+        expect_ok(self.request(relay, Command::Del { recv_id }, Some(key)))?;
+        Ok(true)
+    }
 }
 
 /// Événement produit par [`Messenger::poll`].
@@ -300,6 +319,10 @@ struct Upkeep {
     renew_served: u64,
     /// Ancienne file de réception, encore relevée jusqu'à l'instant indiqué, puis détruite.
     retiring: Option<(RecvQueue, u64)>,
+    /// Destruction de l'ancienne file déjà confiée au facteur (elle reste relevée jusqu'à disparaître).
+    retire_asked: bool,
+    /// File de réserve demandée au facteur (renouvellement quotidien décalé, red team RT-17).
+    spare: Option<Spare>,
     /// Messages déjà chiffrés (libsignal) repris au facteur après un changement de file du contact
     /// (`Handshake::Move`) et pas encore déposés dans la nouvelle file : gardés dans le coffre jusqu'au
     /// dépôt effectif, dans l'ordre (bug « messages en attente non rechiffrés », partie A, point 3).
@@ -313,6 +336,8 @@ impl Upkeep {
             next_rotation: 0,
             renew_served: 0,
             retiring: None,
+            retire_asked: false,
+            spare: None,
             unsent: Vec::new(),
         }
     }
@@ -332,6 +357,14 @@ impl Upkeep {
         w.len(self.unsent.len())?;
         for wire in &self.unsent {
             w.bytes(wire)?;
+        }
+        w.u8(u8::from(self.retire_asked));
+        match &self.spare {
+            None => w.u8(0),
+            Some(s) => {
+                w.u8(1);
+                s.write(w)?;
+            }
         }
         Ok(())
     }
@@ -361,7 +394,54 @@ impl Upkeep {
                 }
                 unsent
             },
+            retire_asked: match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::Corrupted),
+            },
+            spare: match r.u8()? {
+                0 => None,
+                1 => Some(Spare::read(r)?),
+                _ => return Err(Error::Corrupted),
+            },
         })
+    }
+}
+
+/// File de réserve d'une conversation (red team RT-17) : graines générées ici et gardées dans le coffre ;
+/// le facteur crée la file à un instant aléatoire et ne rend que ses identifiants.
+struct Spare {
+    /// Relais choisi (autre que celui de la file du contact si possible).
+    relay: RelayAddress,
+    /// Graine du destinataire (nous).
+    auth: AuthSeed,
+    /// Graine d'expéditeur, transmise au contact dans l'annonce `Move`.
+    sender: AuthSeed,
+}
+
+impl Spare {
+    fn write(&self, w: &mut Writer) -> Result<()> {
+        w.str(self.relay.as_str())?;
+        w.raw(self.auth.expose());
+        w.raw(self.sender.expose());
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            relay: RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?,
+            auth: AuthSeed::from_bytes(&r.array()?),
+            sender: AuthSeed::from_bytes(&r.array()?),
+        })
+    }
+
+    fn entry(&self, lifetime: QueueLifetime) -> pm_courier::SpareEntry {
+        pm_courier::SpareEntry {
+            relay: self.relay.clone(),
+            seed: pm_courier::Seed::from_bytes(self.auth.expose()),
+            sender_pub: self.sender.key().public(),
+            lifetime,
+        }
     }
 }
 
@@ -547,7 +627,15 @@ pub struct Messenger {
     restored: HashSet<ContactId>,
     /// Période moyenne de rotation automatique des files, en jours (`None` : désactivée).
     rotation_days: Option<u32>,
+    /// Relais de l'utilisateur (au plus [`MAX_RELAYS`]) : les deux sens d'une conversation sont placés
+    /// sur des relais différents quand c'est possible (red team RT-17).
+    relays: Vec<RelayAddress>,
+    /// Pauses leurres par file et par jour confiées au facteur (0 : désactivées, le défaut).
+    decoy_pauses: u8,
 }
+
+/// Nombre maximal de relais dans la liste de l'utilisateur.
+pub const MAX_RELAYS: usize = 16;
 
 impl std::fmt::Debug for Messenger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -568,6 +656,8 @@ impl Messenger {
             lost: HashSet::new(),
             restored: HashSet::new(),
             rotation_days: Some(crate::courier::DEFAULT_ROTATION_DAYS),
+            relays: Vec::new(),
+            decoy_pauses: 0,
         })
     }
 
@@ -614,6 +704,11 @@ impl Messenger {
                 w.u32(days);
             }
         }
+        w.len(self.relays.len())?;
+        for relay in &self.relays {
+            w.str(relay.as_str())?;
+        }
+        w.u8(self.decoy_pauses);
         w.finish()
     }
 
@@ -675,6 +770,22 @@ impl Messenger {
             }
             _ => return Err(Error::Corrupted),
         };
+        let n = r.count()?;
+        if n > MAX_RELAYS {
+            return Err(Error::Corrupted);
+        }
+        let mut relays: Vec<RelayAddress> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let relay = RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?;
+            if relays.contains(&relay) {
+                return Err(Error::Corrupted);
+            }
+            relays.push(relay);
+        }
+        let decoy_pauses = r.u8()?;
+        if decoy_pauses > pm_courier::table::MAX_DECOY_PAUSES {
+            return Err(Error::Corrupted);
+        }
         r.end()?;
         Ok(Self {
             client,
@@ -686,6 +797,8 @@ impl Messenger {
             lost: HashSet::new(),
             restored: HashSet::new(),
             rotation_days,
+            relays,
+            decoy_pauses,
         })
     }
 
@@ -716,19 +829,75 @@ impl Messenger {
         self.rotation_days
     }
 
-    /// Règle la rotation automatique de nos files de réception : `None`, ou une période moyenne de
-    /// [`crate::courier::MIN_ROTATION_DAYS`] à [`crate::courier::MAX_ROTATION_DAYS`] jours
-    /// ([`Error::InvalidParams`] sinon). Chaque conversation change de file à des instants tirés au hasard
-    /// (loi exponentielle), indépendamment des autres.
+    /// Règle la rotation automatique de nos files de réception : `None`, ou une période moyenne parmi
+    /// [`crate::courier::ROTATION_CHOICES`] ([`Error::InvalidParams`] sinon). Chaque conversation change
+    /// de file à des instants tirés au hasard (loi exponentielle), indépendamment des autres. Les
+    /// réserves déjà demandées sont abandonnées (celles déjà créées expireront d'elles-mêmes).
     pub fn set_rotation(&mut self, days: Option<u32>) -> Result<()> {
-        use crate::courier::{MAX_ROTATION_DAYS, MIN_ROTATION_DAYS};
-        if days.is_some_and(|d| !(MIN_ROTATION_DAYS..=MAX_ROTATION_DAYS).contains(&d)) {
+        if days.is_some_and(|d| !crate::courier::ROTATION_CHOICES.contains(&d)) {
             return Err(Error::InvalidParams);
         }
         self.rotation_days = days;
         for c in self.contacts.values_mut() {
             c.upkeep.next_rotation = 0;
+            c.upkeep.spare = None;
         }
+        Ok(())
+    }
+
+    /// Relais de l'utilisateur.
+    pub fn relays(&self) -> &[RelayAddress] {
+        &self.relays
+    }
+
+    /// Remplace la liste des relais de l'utilisateur (au plus [`MAX_RELAYS`], sans doublon :
+    /// [`Error::InvalidParams`] sinon). Sert à placer les deux sens d'une conversation, et les files de
+    /// réserve, sur des relais différents.
+    pub fn set_relays(&mut self, relays: Vec<RelayAddress>) -> Result<()> {
+        let mut seen: Vec<&RelayAddress> = Vec::with_capacity(relays.len());
+        for r in &relays {
+            if seen.contains(&r) {
+                return Err(Error::InvalidParams);
+            }
+            seen.push(r);
+        }
+        if relays.len() > MAX_RELAYS {
+            return Err(Error::InvalidParams);
+        }
+        self.relays = relays;
+        Ok(())
+    }
+
+    /// Un relais de la liste autre que `avoid`, tiré au hasard (`None` : aucun).
+    fn pick_relay(&self, avoid: &RelayAddress) -> Option<RelayAddress> {
+        use rand::seq::IndexedRandom;
+        let others: Vec<&RelayAddress> = self.relays.iter().filter(|r| *r != avoid).collect();
+        others.choose(&mut rand::rng()).map(|r| (*r).clone())
+    }
+
+    /// Avertissement « relais » (red team RT-17) : vrai si l'utilisateur n'a qu'un relais, ou si une
+    /// conversation établie a ses deux sens sur le même relais (ce relais peut alors relier les deux
+    /// côtés de la conversation par leurs coupures).
+    pub fn relay_warning(&self) -> bool {
+        self.relays.len() < 2
+            || self.contacts.values().any(|c| {
+                c.stage == Stage::Ready && c.send.as_ref().is_some_and(|q| q.relay == c.recv.relay)
+            })
+    }
+
+    /// Pauses leurres par file et par jour (0 : désactivées).
+    pub fn decoy_pauses(&self) -> u8 {
+        self.decoy_pauses
+    }
+
+    /// Règle les pauses leurres du facteur (0 à [`pm_courier::table::MAX_DECOY_PAUSES`] par jour et par
+    /// file ; [`Error::InvalidParams`] sinon). Désactivées par défaut : chaque pause coupe la file de 1 h
+    /// à 8 h (messages retardés d'autant).
+    pub fn set_decoy_pauses(&mut self, per_day: u8) -> Result<()> {
+        if per_day > pm_courier::table::MAX_DECOY_PAUSES {
+            return Err(Error::InvalidParams);
+        }
+        self.decoy_pauses = per_day;
         Ok(())
     }
 
@@ -756,7 +925,24 @@ impl Messenger {
         recv.extend(self.groups.courier_entries());
         recv.truncate(pm_courier::table::MAX_QUEUES);
         send.truncate(pm_courier::table::MAX_QUEUES);
-        crate::courier::Table { mode, recv, send }
+        let mut spares: Vec<pm_courier::SpareEntry> = self
+            .contacts
+            .values()
+            .filter_map(|c| c.upkeep.spare.as_ref())
+            .map(|s| s.entry(self.queue_lifetime))
+            .collect();
+        spares.truncate(pm_courier::table::MAX_QUEUES);
+        let days = self
+            .rotation_days
+            .unwrap_or(crate::courier::DEFAULT_ROTATION_DAYS);
+        crate::courier::Table {
+            mode,
+            recv,
+            send,
+            spares,
+            renew_mean_ms: u64::from(days).saturating_mul(86_400_000),
+            decoy_pauses: self.decoy_pauses,
+        }
     }
 
     /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : pour chaque conversation
@@ -797,20 +983,27 @@ impl Messenger {
             .filter(|(_, c)| c.stage == Stage::Ready)
             .map(|(id, _)| id.clone())
             .collect();
+        // Réserves déjà créées par le facteur (renouvellement décalé, RT-17).
+        let ready = if link.creates_spares() {
+            link.spares().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         for id in ids {
-            let Some(c) = self.contacts.get_mut(&id) else {
-                continue;
-            };
-            if c.upkeep
-                .retiring
-                .as_ref()
-                .is_some_and(|(_, until)| now >= *until)
-                && let Some((old, _)) = c.upkeep.retiring.take()
-            {
-                // Au pire, l'ancienne file expirera d'elle-même (inactivité).
-                let _ = delete_queue(link, &old);
+            let expired = self.contacts.get(&id).is_some_and(|c| {
+                !c.upkeep.retire_asked
+                    && c.upkeep
+                        .retiring
+                        .as_ref()
+                        .is_some_and(|(_, until)| now >= *until)
+            });
+            if expired {
+                // Fin de grâce sans dépôt du contact dans la nouvelle file.
+                self.retire_old(link, &id);
             }
-            if let Some(days) = self.rotation_days {
+            if self.rotation_days.is_some() && link.creates_spares() {
+                self.renew_with_spare(link, &id, &ready, now);
+            } else if let Some(days) = self.rotation_days {
                 let Some(c) = self.contacts.get_mut(&id) else {
                     continue;
                 };
@@ -989,7 +1182,9 @@ impl Messenger {
         Ok(invitation)
     }
 
-    /// Accepte une invitation : crée la file de réponse sur `my_relay` et envoie la demande.
+    /// Accepte une invitation : crée la file de réponse sur `my_relay` et envoie la demande. Si
+    /// `my_relay` est le relais de l'invitation et que la liste des relais en offre un autre, la file de
+    /// réponse est créée sur cet autre relais (les deux sens sur des relais différents, RT-17).
     pub fn accept_invitation(
         &mut self,
         link: &mut dyn RelayLink,
@@ -1012,6 +1207,10 @@ impl Messenger {
             let _ = self.client.forget(&contact);
             return Err(Error::IdentityMismatch);
         }
+        let other = (my_relay == invitation.relay())
+            .then(|| self.pick_relay(invitation.relay()))
+            .flatten();
+        let my_relay = other.as_ref().unwrap_or(my_relay);
         let result = self.send_request(link, &contact, invitation, my_relay);
         match result {
             Ok(recv) => {
@@ -1369,6 +1568,9 @@ impl Messenger {
         let mut events = Vec::new();
         let ids: Vec<ContactId> = self.contacts.keys().cloned().collect();
         for id in ids {
+            // Un blob (même factice) dans la nouvelle file prouve que le contact a changé de file : file
+            // d'où vient le dernier blob lu.
+            let mut read_from: Option<RecvId> = None;
             for _ in 0..MAX_BLOBS_PER_POLL {
                 let Some(c) = self.contacts.get(&id) else {
                     break;
@@ -1403,6 +1605,7 @@ impl Messenger {
                     break;
                 };
                 self.lost.remove(&id);
+                read_from = Some(c.recv.recv_id);
                 let wire = open_blob(&c.recv.key, &c.recv.send_id, &blob);
                 let ack = Command::Ack {
                     recv_id: c.recv.recv_id,
@@ -1423,7 +1626,19 @@ impl Messenger {
                 };
                 expect_ok(link.request(&relay, ack, Some(c.recv.auth.key())))?;
             }
-            self.poll_retiring(link, &id, now, &mut events)?;
+            let drained = self.poll_retiring(link, &id, now, &mut events)?;
+            // Seul un blob lu dans la file **actuelle** compte (pas celui qui annonçait le changement).
+            let moved = self.contacts.get(&id).is_some_and(|c| {
+                read_from == Some(c.recv.recv_id)
+                    && !c.upkeep.retire_asked
+                    && c.upkeep
+                        .retiring
+                        .as_ref()
+                        .is_some_and(|(q, _)| q.recv_id != c.recv.recv_id)
+            });
+            if moved && drained {
+                self.retire_old(link, &id);
+            }
         }
         self.poll_groups(link, &mut events)?;
         self.flush_all_unsent(link);
@@ -1434,31 +1649,33 @@ impl Messenger {
     }
 
     /// Relève l'ancienne file d'un contact pendant sa période de grâce (messages encore en route).
+    /// Renvoie vrai si elle est vide (ou disparue).
     fn poll_retiring(
         &mut self,
         link: &mut dyn RelayLink,
         id: &ContactId,
         now: u64,
         events: &mut Vec<Event>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         for _ in 0..MAX_BLOBS_PER_POLL {
             let Some((q, _)) = self
                 .contacts
                 .get(id)
                 .and_then(|c| c.upkeep.retiring.as_ref())
             else {
-                return Ok(());
+                return Ok(true);
             };
             let (relay, recv_id) = (q.relay.clone(), q.recv_id);
             let response = link.request(&relay, Command::Recv { recv_id }, Some(q.auth.key()))?;
             let Response::Msg { blob_id, blob } = response else {
                 if response == Response::Err(pm_proto::ErrorCode::Refused) {
-                    // Déjà disparue : rien de plus à attendre.
+                    // Déjà disparue (ou détruite par le facteur) : rien de plus à attendre.
                     if let Some(c) = self.contacts.get_mut(id) {
                         c.upkeep.retiring = None;
+                        c.upkeep.retire_asked = false;
                     }
                 }
-                return Ok(());
+                return Ok(true);
             };
             let wire = open_blob(&q.key, &q.send_id, &blob);
             if let Ok(wire) = wire {
@@ -1473,7 +1690,7 @@ impl Messenger {
                 .get(id)
                 .and_then(|c| c.upkeep.retiring.as_ref())
             else {
-                return Ok(());
+                return Ok(true);
             };
             expect_ok(link.request(
                 &relay,
@@ -1481,7 +1698,7 @@ impl Messenger {
                 Some(q.auth.key()),
             ))?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Réception d'un réveil (push vide) : **une relève normale, rien d'autre** (règle A4). La charge
@@ -1862,6 +2079,125 @@ impl Messenger {
         }
     }
 
+    /// Confie la destruction de l'ancienne file au lien (le facteur la vide puis la détruit à un instant
+    /// aléatoire) ; un lien direct la détruit sur-le-champ. Au pire, elle expirera d'elle-même.
+    fn retire_old(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        let Some((relay, recv_id, seed)) = self
+            .contacts
+            .get(id)
+            .and_then(|c| c.upkeep.retiring.as_ref())
+            .map(|(q, _)| {
+                (
+                    q.relay.clone(),
+                    q.recv_id,
+                    AuthSeed::from_bytes(q.auth.expose()),
+                )
+            })
+        else {
+            return;
+        };
+        let retired = link.retire(&relay, recv_id, seed.key());
+        let Some(c) = self.contacts.get_mut(id) else {
+            return;
+        };
+        match retired {
+            // Destruction différée : la file reste relevée jusqu'à ce qu'elle disparaisse.
+            Ok(false) => c.upkeep.retire_asked = true,
+            Ok(true) | Err(_) => {
+                c.upkeep.retiring = None;
+                c.upkeep.retire_asked = false;
+            }
+        }
+    }
+
+    /// Renouvellement décalé (red team RT-17) : demande une réserve au facteur s'il n'y en a pas ; si
+    /// elle est créée (à un instant aléatoire choisi par le facteur) et que l'ancienne file précédente a
+    /// disparu, l'adopte : clé de file tirée ici, annonce `Move` déposée à un créneau du facteur.
+    fn renew_with_spare(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &ContactId,
+        ready: &[pm_courier::SpareIds],
+        now: u64,
+    ) {
+        let Some(c) = self.contacts.get(id) else {
+            return;
+        };
+        if c.stage != Stage::Ready {
+            return;
+        }
+        let Some(send_relay) = c.send.as_ref().map(|q| q.relay.clone()) else {
+            return;
+        };
+        let Some(spare) = &c.upkeep.spare else {
+            // Les deux sens sur des relais différents si possible.
+            let relay = self
+                .pick_relay(&send_relay)
+                .unwrap_or_else(|| c.recv.relay.clone());
+            let (Ok(auth), Ok(sender)) = (random_auth(), random_auth()) else {
+                return;
+            };
+            if let Some(c) = self.contacts.get_mut(id) {
+                c.upkeep.spare = Some(Spare {
+                    relay,
+                    auth,
+                    sender,
+                });
+            }
+            return;
+        };
+        if c.upkeep.retiring.is_some() {
+            return;
+        }
+        let public = spare.auth.key().public();
+        let Some(ids) = ready.iter().find(|s| s.recipient_pub == public) else {
+            return;
+        };
+        let Ok(key) = QueueKey::random() else {
+            return;
+        };
+        let Some(c) = self.contacts.get_mut(id) else {
+            return;
+        };
+        let Some(spare) = c.upkeep.spare.take() else {
+            return;
+        };
+        let announce = Handshake::Move {
+            relay: spare.relay.clone(),
+            send_id: ids.send_id,
+            queue_key: key.clone(),
+            sender_seed: Zeroizing::new(*spare.sender.expose()),
+        };
+        let new = RecvQueue {
+            relay: spare.relay.clone(),
+            recv_id: ids.recv_id,
+            send_id: ids.send_id,
+            auth: AuthSeed::from_bytes(spare.auth.expose()),
+            key,
+        };
+        // La nouvelle file est en place avant l'annonce (point de reprise de `send_plain`).
+        let old = std::mem::replace(&mut c.recv, new);
+        match announce
+            .encode()
+            .and_then(|plain| self.send_plain(link, id, &plain))
+        {
+            Ok(()) => {
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.upkeep.retiring =
+                        Some((old, now.saturating_add(crate::courier::RETIRE_GRACE_SECS)));
+                    c.upkeep.retire_asked = false;
+                }
+            }
+            Err(_) => {
+                // Annonce impossible : retour à l'ancienne file, la réserve sera réessayée.
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.recv = old;
+                    c.upkeep.spare = Some(spare);
+                }
+            }
+        }
+    }
+
     /// Remplace notre file de réception pour ce contact (conversation établie) : nouvelle file sur le
     /// même relais, clé d'envoi enregistrée, annonce `Handshake::Move` déposée dans la file du contact.
     /// L'ancienne file est détruite (`retire_at` vaut `None` : elle a disparu, RT-13) ou encore relevée
@@ -1923,10 +2259,10 @@ impl Messenger {
                     }
                     Some(now) => {
                         let until = now.saturating_add(crate::courier::RETIRE_GRACE_SECS);
-                        let previous = self
-                            .contacts
-                            .get_mut(id)
-                            .and_then(|c| c.upkeep.retiring.replace((old, until)));
+                        let previous = self.contacts.get_mut(id).and_then(|c| {
+                            c.upkeep.retire_asked = false;
+                            c.upkeep.retiring.replace((old, until))
+                        });
                         if let Some((previous, _)) = previous {
                             let _ = delete_queue(link, &previous);
                         }

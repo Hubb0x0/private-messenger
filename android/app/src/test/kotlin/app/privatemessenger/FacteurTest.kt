@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Parcel
 import android.os.Process
 import androidx.test.core.app.ApplicationProvider
+import app.privatemessenger.facteur.BootReceiver
 import app.privatemessenger.facteur.FacteurBinder
 import app.privatemessenger.facteur.FacteurService
 import app.privatemessenger.facteur.shouldNotify
@@ -19,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowBinder
 
 /**
@@ -188,5 +190,32 @@ class FacteurTest {
         assertFalse(shouldNotify(fast = true, received = 0, appBound = false))
         assertFalse("application déverrouillée : elle notifie elle-même", shouldNotify(fast = true, received = 1, appBound = true))
         assertTrue(shouldNotify(fast = true, received = 1, appBound = false))
+    }
+
+    /**
+     * RT-17 : relance du facteur au démarrage du téléphone, dans son propre processus, sans le processus
+     * principal ; seulement s'il a déjà servi, et seulement sur BOOT_COMPLETED.
+     */
+    @Test
+    fun the_courier_restarts_at_boot_only_if_it_was_already_in_use() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadow = shadowOf(app)
+        val info = app.packageManager.getReceiverInfo(ComponentName(app, BootReceiver::class.java), 0)
+        assertFalse("non exporté", info.exported)
+        assertEquals("${app.packageName}:facteur", info.processName)
+        val boot = android.content.Intent(android.content.Intent.ACTION_BOOT_COMPLETED)
+
+        val state = java.io.File(java.io.File(app.noBackupFilesDir, "facteur"), "state")
+        state.delete()
+        BootReceiver().onReceive(app, boot)
+        assertEquals("jamais servi : rien", null, shadow.nextStartedService)
+
+        state.parentFile!!.mkdirs()
+        state.writeBytes(byteArrayOf(1))
+        BootReceiver().onReceive(app, android.content.Intent("autre.action"))
+        assertEquals("autre intention : rien", null, shadow.nextStartedService)
+        BootReceiver().onReceive(app, boot)
+        assertEquals(FacteurService::class.java.name, shadow.nextStartedService?.component?.className)
+        state.delete()
     }
 }
