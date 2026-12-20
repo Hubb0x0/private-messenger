@@ -300,6 +300,7 @@
     <string name="error_group_full">Groupe complet.</string>
     <string name="error_corrupted">Données locales corrompues.</string>
     <string name="error_device_secret">Clé de l\'appareil indisponible.</string>
+    <string name="error_screen_lock_required">Définissez d\'abord un verrouillage d\'écran (code, schéma ou mot de passe) dans les réglages du téléphone, puis réessayez.</string>
     <string name="error_internal">Erreur interne.</string>
 
     <!-- Informations -->

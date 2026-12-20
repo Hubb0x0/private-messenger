@@ -28,7 +28,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-09 | Fausse alerte « clé changée » injectée par un message PreKey forgé (bundle déjà consommé) | moyenne | corrigé | `session_attacks::rt09_*`, `hostile_relay::replayed_invitation_with_another_key_is_dropped_without_false_alert` |
 | RT-10 | Groupe : commit refusé par une boîte pleine abandonné → membre exclu pour toujours | moyenne | corrigé | `group_attacks::rt10_*` |
 | RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
-| RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **corrigé** (clé d'envoi par époque MLS) | `core/src/group/tests.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` |
+| RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **corrigé** (clé d'envoi par époque MLS) | `core/src/group/tests/mod.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` |
 | RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement, puis rétablissement automatique si l’autre sens a tenu) | `restart_attacks::rt13_*` |
 | RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
@@ -206,7 +206,7 @@ perte de commit), remplir le tampon des messages « en avance » (32 messages d'
 authentifiables) ou évincer des réassemblages en cours (8 au plus). Effet : déni de service ciblé sur le
 groupe, aucune atteinte à la confidentialité ni à l'authenticité.
 **Décision du propriétaire.** Changer le protocole (2026-12-19).
-**Test d'exploitation.** `core/src/group/tests.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes`
+**Test d'exploitation.** `core/src/group/tests/mod.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes`
 (test interne au crate : il lit la carte de Bob dans l'arbre MLS de Carol, comme le ferait un client
 modifié). Carol garde la graine de la carte de Bob et celle de l'époque où elle était membre ; Alice la
 retire ; Bob relève. **Avant correction** : les dépôts signés de Carol dans la boîte de Bob étaient

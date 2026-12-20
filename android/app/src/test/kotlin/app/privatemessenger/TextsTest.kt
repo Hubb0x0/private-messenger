@@ -35,6 +35,7 @@ class TextsTest {
         assertEquals("Private Messenger", texts.get(R.string.app_name))
         assertEquals("At most 16 relays.", texts.get(R.string.error_too_many_relays, AppModel.MAX_RELAYS))
         assertEquals("Wrong passphrase.", AppModel.describe(texts, uniffi.pm_ffi.MessengerException.WrongCredentials()))
+        assertTrue(AppModel.describe(texts, ScreenLockRequiredException()).contains("screen lock"))
     }
 }
 

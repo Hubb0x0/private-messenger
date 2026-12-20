@@ -133,6 +133,7 @@ questions.
 | Cœur isolé | `docs/studies/P3_7_COEUR_ISOLE.md` |
 | Décodeur Opus : garder, remplacer, ou passer à libopus | `docs/studies/RT20_DECODEUR_OPUS.md` |
 | Connexions muettes sur le relais (RT-21) | `docs/studies/RT21_CONNEXIONS_MUETTES.md` |
+| Présentations de contacts : limite à valider | `docs/studies/C1_PRESENTATIONS.md` |
 | Rythme par conversation | `docs/studies/C3_RYTHME_PAR_CONVERSATION.md` |
 | Mode hors réseau (Bluetooth, Wi-Fi Direct) | `docs/studies/C4_MODE_HORS_RESEAU.md` |
 | Réduction des dépendances | `docs/DEPENDENCY_REDUCTION.md` |

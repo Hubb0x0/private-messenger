@@ -124,16 +124,19 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 
 ## 4. Failles connues non corrigées et limites (à ne pas rapporter comme découvertes)
 
-Détail et tests dans `docs/REDTEAM.md` (20 constats) et `docs/AUDIT.md`.
+Détail et tests dans `docs/REDTEAM.md` (21 constats numérotés, plus la relecture indépendante) et
+`docs/AUDIT.md`.
 
 | Référence | Fait | État |
 |---|---|---|
+| **RT-21** | **Connexions muettes sur le relais** : 1 024 connexions qui ne disent rien (aucune preuve de travail demandée avant la première commande, 120 s de patience) empêchent tout client de se connecter. Test : `redteam/tests/relay_attacks.rs`, `rt21_open_finding_silent_connections_lock_out_legitimate_clients` (affirme que l'attaque réussit) | **Ouvert, gravité haute (disponibilité)**. Étude et parades : `docs/studies/RT21_CONNEXIONS_MUETTES.md` (éviction des connexions muettes et davantage de places recommandées ; décision du propriétaire attendue). Aucun secret exposé. |
 | RT-14 | Retour du coffre à une ancienne copie non détecté (il faut le fichier, la phrase de passe et l'accès au keystore) | **Ouvert**. Étude : `docs/studies/P4_7_RETOUR_ARRIERE_COFFRE.md`. |
 | RT-15 | Conversation reliable par les horaires en mode Rapide et dans les groupes | **Accepté** par le propriétaire, affiché à l'utilisateur. |
 | RT-17 | Une coupure réseau arrête toutes les files d'un appareil ensemble | **Atténué** (sens séparés, renouvellement quotidien décalé, leurres en option) ; un utilisateur à un seul relais reste exposé et en est averti. |
 | RT-13 | Relais redémarré : pas de rétablissement automatique si les deux sens sont sur le même relais | **Limite** documentée. |
 | RT-06 | Remplissage d'un relais par un attaquant équipé d'une carte graphique | **Limite** (jetons anonymes : travail futur). |
-| RT-20 | `opus-decoder` 0.1.1 panique sur un paquet piégé | **Contenu** (décodage dans un processus isolé jetable) ; défaut non signalé à l'auteur du crate (accord du propriétaire attendu) ; choix du décodeur ouvert. |
+| RT-20 | `opus-decoder` 0.1.1 panique sur un paquet piégé | **Contenu** (décodage dans un processus isolé jetable). Le crate n'est plus entretenu ; le défaut y est déjà signalé par d'autres, sans réponse. Étude : `docs/studies/RT20_DECODEUR_OPUS.md` (garder confiné, essayer deux autres décodeurs Rust ; pas de libopus). Rapport prêt, non envoyé. |
+| Relecture indépendante | Restes de la relecture de `core/src/messenger/` et `core/src/group/` : un message ordinaire acquitté avant d'être écrit dans l'historique peut être perdu si l'application est tuée dans la même relève (M1, partie restante) ; `send_group` répond « réseau » dès qu'un membre est injoignable (G3, partie restante) ; remarques mineures M6, M7, G6, L1 à L6, L8 | **Ouverts**, sans gain pour un attaquant. Détail : `docs/REDTEAM.md`, « Relecture indépendante » ; rapport d'origine : `docs/INDEPENDENT_REVIEW.md`. |
 | — | Code C exposé au réseau (zstd, lzma, ring) | Zone P1 : non couvert par nos outils. |
 | — | Empreinte d'usage de Tor : pas de ponts | Étude : `docs/studies/P4_6_PONTS_TOR.md`. |
 | — | Pas d'export de sauvegarde | Étude : `docs/studies/P4_4_SAUVEGARDE.md`. |
@@ -143,6 +146,35 @@ Détail et tests dans `docs/REDTEAM.md` (20 constats) et `docs/AUDIT.md`.
 | — | Accessibilité et anglais : jamais essayés avec TalkBack sur un appareil ; traduction non relue par une personne de langue maternelle anglaise | `docs/ACCESSIBILITY.md`. |
 | — | Vérification formelle de la partie maison du protocole : non faite | Étude : `docs/studies/P5_2_VERIFICATION_FORMELLE.md`. |
 | — | Ancienneté du correctif de l'OS, clavier tiers, service d'accessibilité : seulement signalés | Hors périmètre du modèle de menace (appareil compromis). |
+
+## 4 bis A. Relecture indépendante et découpage (suite du plan, partie B)
+
+- **Relecture** de `messenger.rs` et `group.rs` par un relecteur qui n'avait pas écrit le code et ne
+  disposait que du dépôt, de PROTOCOL.md et de THREAT_MODEL.md. Cibles : poignée de main et reprise,
+  `Move`, `Renew`, rotation, boîtes de groupe. Rapport : `docs/INDEPENDENT_REVIEW.md` (numéros de ligne
+  d'avant corrections et découpage). Suites : `docs/REDTEAM.md`, « Relecture indépendante ».
+  Corrigés, chacun avec son test : G1 (un membre retiré pouvait encore écrire sous l'identité du
+  nouveau venu qui a repris sa place, pour un message d'une époque passée), G2, G4, G7, M2, M3, M4, M5.
+  Atténués : M1, G3, G5.
+- **Découpage** : `core/src/messenger/` (11 fichiers) et `core/src/group/` (7 fichiers) remplacent les
+  deux fichiers de 3 200 et 2 500 lignes. Déplacements seuls : la liste des 210 tests du cœur est
+  identique avant et après, la visibilité n'a été élargie qu'à `pub(super)`.
+- **QR codes** : le décodeur (zxing) tourne dans le processus isolé des médias ; zone P5 élargie
+  d'autant (`sandbox/QrSandbox.kt`, transaction `DECODE_QR`).
+- **Dépendances** : inventaire dans `docs/DEPENDENCY_REDUCTION.md`. Question pour l'audit : retirer
+  zstd et lzma d'Arti supprimerait le code C de décompression exposé au réseau, mais rendrait le client
+  reconnaissable par son nœud d'entrée (en-tête des demandes d'annuaire) ; nous les gardons. Votre avis ?
+
+## 4 bis B. Résultats des essais sur émulateurs
+
+Workflow `Émulateurs` (`.github/workflows/emulators.yml`) : deux émulateurs Android (API 34 et 37,
+images AOSP sans services Google), deux relais en service onion, scénarios de bout en bout par étapes
+instrumentées (`docs/LOCAL_EMULATOR.md`).
+
+@@EMU@@
+
+Ce que les émulateurs ne couvrent pas, même verts : lecture d'un vrai QR par la caméra, microphone
+réel, keystore matériel, économiseurs de batterie des constructeurs, sélecteur de photos. Voir §4 bis.
 
 ## 4 bis. Résultats des tests sur téléphone
 

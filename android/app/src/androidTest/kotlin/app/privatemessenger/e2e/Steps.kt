@@ -214,6 +214,27 @@ class Steps {
 
     // --- Coffre, phrase de passe, verrouillage ---
 
+    /**
+     * Android 14 et antérieurs, téléphone sans verrouillage d'écran : le keystore refuse la clé « utilisable
+     * seulement téléphone déverrouillé ». L'application doit le dire clairement et ne rien créer (elle ne
+     * retente pas avec une clé moins protégée). `relay`.
+     */
+    @Test
+    fun screenLockRequired() {
+        val keyguard = rule.activity.getSystemService(android.app.KeyguardManager::class.java)
+        assertFalse("étape prévue pour un appareil sans verrouillage d'écran", keyguard.isDeviceSecure)
+        assertTrue("étape prévue pour Android 14 ou antérieur", android.os.Build.VERSION.SDK_INT <= 34)
+        assertEquals(Screen.Onboarding, model.screen)
+        type("passphrase", PASS)
+        type("confirm", PASS)
+        type("relay", arg("relay"))
+        click("create")
+        waitFor("refus sans verrouillage d'écran", SLOW) { !model.busy && (model.error != null || model.unlocked) }
+        assertFalse("coffre créé sans verrouillage d'écran", model.unlocked)
+        assertEquals(rule.activity.getString(app.privatemessenger.R.string.error_screen_lock_required), model.error)
+        assertEquals(Screen.Onboarding, model.screen)
+    }
+
     /** Crée le coffre : phrase de passe, relais, rythme, second relais. `relay`, `relay2`, `mode`. */
     @Test
     fun createVault() {

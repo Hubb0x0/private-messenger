@@ -399,7 +399,7 @@ de dépendances de l'APK, test Robolectric `the_app_runs_without_any_google_serv
 
 ## Campagne red team interne (2026-12-19)
 
-Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 19 constats.
+Détail, scénarios, mesures et tests : `docs/REDTEAM.md`. 19 constats à cette date (21 aujourd'hui).
 
 | Gravité | Corrigés | Ouverts |
 |---|---|---|
@@ -475,7 +475,29 @@ aucun canal de mise à jour).
 
 ### Décisions attendues du propriétaire
 
-Neuf études (`docs/studies/` : P3_3, P3_4, P3_5, P3_7, P4_4, P4_5, P4_6, P4_7, P5_2), le choix du
-décodeur Opus et l'accord pour signaler son défaut, puis tout `docs/OWNER_CHECKLIST.md`. Rien n'est
-codé sur ces points et rien n'est publié.
+Toutes les études et leurs questions sont résumées dans `docs/studies/DECISIONS_A_PRENDRE.md`
+(28 questions), puis tout `docs/OWNER_CHECKLIST.md`. Rien n'est codé sur ces points et rien n'est publié.
+
+## Suite du plan : émulateurs, RT-21, relecture indépendante (2026-12-20)
+
+Aucune version n'est gelée. Ce qui a changé depuis l'audit de fin du plan de travail :
+
+| Sujet | Résultat |
+|---|---|
+| **RT-21** (nouveau, gravité haute, disponibilité) | 1 024 connexions muettes bloquent un relais sans aucun calcul. **Ouvert** : test d'attaque en place, étude des parades écrite, décision attendue. Devient le premier risque de disponibilité, devant RT-06. |
+| Relecture indépendante de `messenger` et `group` | 14 défauts et 8 remarques mineures. 8 corrigés (dont G1, le plus sérieux : écriture sous l'identité d'un autre membre pour un message d'une époque passée), 3 atténués, 3 ouverts (M6, M7, G6) et les remarques mineures, sans gain direct pour un attaquant. |
+| Découpage | `messenger/` et `group/` en modules ; comportement et tests inchangés. |
+| QR codes | Décodage déplacé dans le processus isolé. Plus aucun analyseur de données hostiles (image, son, QR) dans le processus qui détient le coffre. |
+| Décodeur Opus (RT-20) | Étude : garder confiné, essayer deux autres décodeurs Rust. Rapport de bug prêt, non envoyé. |
+| Dépendances | Rien de retirable sans risque (`docs/DEPENDENCY_REDUCTION.md`). |
+| CI | Nouvelles tentatives bornées pour les pannes de réseau seulement ; attente du descripteur onion ; test de latence du facteur stabilisé. |
+| Émulateurs | Voir `docs/EXTERNAL_AUDIT.md`, §4 bis B. |
+| Études nouvelles | Rythme par conversation (mesuré), mode hors réseau, hébergeurs et coût des relais. |
+
+Ordre des risques restants, mis à jour : (1) aucun essai sur un vrai téléphone ; (2) aucun audit
+externe ; (3) **RT-21** ; (4) partie maison du protocole non vérifiée formellement, avec les restes de
+la relecture indépendante ; puis la liste précédente, inchangée.
+
+Fonctions du plan non codées à ce jour, parce que le plan les fait attendre des émulateurs verts :
+présentations de contacts, verrouillage d'urgence.
 

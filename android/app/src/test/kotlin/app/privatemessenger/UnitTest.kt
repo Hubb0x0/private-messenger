@@ -11,6 +11,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UnitTest {
+    /** Keystore de test : clé AES en mémoire, ou refus de création comme Android 14 sans verrouillage d'écran. */
+    private class FakeWrapKeys(private val refuse: Boolean) : WrapKeys {
+        var key: javax.crypto.SecretKey? = null
+        var generated = 0
+
+        override fun generate(): javax.crypto.SecretKey {
+            generated += 1
+            if (refuse) throw java.security.ProviderException("Keystore key generation failed")
+            return javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES").also { key = it }
+        }
+
+        override fun get() = key
+
+        override fun delete() {
+            key = null
+        }
+    }
+
+    /**
+     * Non-régression (essais sur émulateur, Android 14 sans verrouillage d'écran) : le refus du keystore
+     * devient une erreur dédiée, qui dit quoi faire ; aucun fichier n'est laissé, et l'application ne
+     * retente pas avec une clé moins protégée.
+     */
+    @Test
+    fun a_keystore_refusal_without_screen_lock_asks_for_a_screen_lock_and_never_falls_back() {
+        val file = java.io.File.createTempFile("pm-secret", ".bin").also { it.delete() }
+        val keys = FakeWrapKeys(refuse = true)
+        val store = KeystoreDeviceSecret(file, { false }, keys)
+        assertTrue(runCatching { store.create() }.exceptionOrNull() is ScreenLockRequiredException)
+        assertEquals(1, keys.generated)
+        assertFalse(store.exists())
+        // Avec un verrouillage d'écran, le même refus reste une erreur de clé d'appareil ordinaire.
+        val other = runCatching { KeystoreDeviceSecret(file, { true }, keys).create() }.exceptionOrNull()
+        assertTrue(other is DeviceSecretException && other !is ScreenLockRequiredException)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun the_device_secret_round_trips_and_a_tampered_file_is_refused() {
+        val file = java.io.File.createTempFile("pm-secret", ".bin").also { it.delete() }
+        val store = KeystoreDeviceSecret(file, { true }, FakeWrapKeys(refuse = false))
+        val secret = store.create()
+        assertEquals(32, secret.size)
+        assertArrayEquals(secret, store.load())
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1] + 1).toByte()
+        file.writeBytes(bytes)
+        assertTrue(runCatching { store.load() }.isFailure)
+        store.delete()
+        assertFalse(store.exists())
+    }
+
     private fun luminance(m: com.google.zxing.common.BitMatrix) =
         ByteArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) 0 else -1 }
 

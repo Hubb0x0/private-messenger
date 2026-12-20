@@ -300,6 +300,7 @@
     <string name="error_group_full">Group full.</string>
     <string name="error_corrupted">Local data corrupted.</string>
     <string name="error_device_secret">Device key unavailable.</string>
+    <string name="error_screen_lock_required">Set a screen lock (PIN, pattern or password) in the phone settings first, then try again.</string>
     <string name="error_internal">Internal error.</string>
 
     <!-- Informations -->

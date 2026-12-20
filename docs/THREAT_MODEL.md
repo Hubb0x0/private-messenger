@@ -286,7 +286,9 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   presse-papiers (marqué sensible sur Android 13+) ; le QR en personne reste la voie recommandée.
 - **Secret d'appareil** : sans StrongBox, la clé vit dans le TEE. Clé du keystore effacée (réinitialisation
   des données, certains changements de verrouillage d'écran) = coffre illisible : il n'y a pas de
-  récupération, par conception.
+  récupération, par conception. Sur Android 14 et antérieurs, un téléphone sans verrouillage d'écran ne
+  peut pas créer de coffre (refus du keystore, message explicite) ; sur Android 15 et plus il le peut,
+  mais l'exigence « téléphone déverrouillé » n'y protège alors rien (question 27 du propriétaire).
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.

@@ -1960,3 +1960,25 @@ seulement, jamais dans l'APK livré. Raison : la version 3.5.0 tirée par `compo
 `InputManager.getInstance`, retirée d'Android 16 ; toutes les étapes échouaient d'emblée sur l'émulateur
 API 37. Alternative écartée : ne tester que l'API 34. Empreintes ajoutées à `verification-metadata.xml`
 (avec `error_prone_annotations` 2.30.0, tirée par Espresso).
+
+**Coffre refusé sans verrouillage d'écran (défaut révélé par les émulateurs, 2026-12-20).** Sur
+l'émulateur Android 14 sans code d'écran, `KeyGenerator` échoue (`ProviderException`, code interne 4 du
+keystore) dès que la clé porte `setUnlockedDeviceRequired(true)` ; la même clé sans cette exigence est
+créée (sonde des étapes d'émulateur). L'utilisateur voyait « Erreur interne ». Choix : **ne rien
+affaiblir**. `KeystoreDeviceSecret.create` transforme ce refus en `ScreenLockRequiredException` quand
+`KeyguardManager.isDeviceSecure` est faux (message « Définissez d'abord un verrouillage d'écran… »),
+sinon en `DeviceSecretException`. Aucun repli vers une clé sans l'exigence : c'est un choix de sécurité
+qui revient au propriétaire (questions 27 et 28 de `docs/studies/DECISIONS_A_PRENDRE.md`). L'accès au
+keystore passe par l'interface `WrapKeys` pour être testable sur la JVM. Tests de non-régression :
+`a_keystore_refusal_without_screen_lock_asks_for_a_screen_lock_and_never_falls_back`,
+`the_device_secret_round_trips_and_a_tampered_file_is_refused` (JVM) et l'étape d'émulateur
+`screenLockRequired` (keystore réel de l'émulateur API 34). Ces tests ont été écrits avec la correction ;
+l'échec d'origine est celui du workflow « Émulateurs » (exécution 50667995676). Les émulateurs reçoivent
+ensuite un code d'écran jetable (`1234`), saisi après le redémarrage : `BOOT_COMPLETED` n'est livré
+qu'après le premier déverrouillage, comme sur un vrai téléphone.
+
+**Tests unitaires de `messenger` et `group` déplacés dans `tests/mod.rs` (2026-12-20).** Après le
+découpage en modules, ces tests vivaient dans `core/src/{messenger,group}/tests.rs` ; la règle semgrep
+`no-unwrap-expect-in-production` ne les reconnaissait plus comme des tests et échouait (oubli de ma
+part : semgrep n'avait pas été relancé après le découpage). La règle n'est pas modifiée : les fichiers
+sont déplacés, sans changement de contenu, dans un dossier `tests/` que la règle exclut déjà.

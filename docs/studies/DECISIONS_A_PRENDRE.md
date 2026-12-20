@@ -188,6 +188,25 @@ synthèse, la même pour tous : la voix de l'utilisateur ne quitte pas le télé
 - **Question 15 (à vous seul)** : le cas « Internet coupé, contacts à portée » justifie-t-il une
   émission radio ? Ma recommandation : non pour l'instant.
 
+### B9. Présentations de contacts (fonction retenue ; une limite à valider)
+
+Note de conception : `C1_PRESENTATIONS.md`. A présente B à C ; chacun accepte ; le contact est marqué
+« présenté par A, non vérifié en personne ». Pas encore codé (attend des émulateurs verts).
+
+- **Recommandation** : la construire sur l'invitation à usage unique existante, sans échange de clés
+  nouveau.
+- **Coût** : quatre à cinq messages ordinaires par présentation ; aucune dépendance ; trois types de
+  messages de plus à auditer.
+- **Pour un attaquant** : celui qui présente ne peut ni lire ensuite la conversation, ni faire
+  paraître un contact « vérifié », ni forcer la mise en relation. Mais il **peut s'interposer au moment
+  de la présentation** ; seule la vérification par QR le révèle. C'est impossible à empêcher par
+  principe (B et C n'ont que lui comme canal), dans Briar comme ici. Votre exigence « A ne doit pas
+  pouvoir se faire passer pour B ou C » n'est donc tenable que sous cette forme : pas sans être
+  détecté à la vérification.
+- **Question 25** : acceptez-vous cette limite ? (Sinon, il faut renoncer à la fonction.)
+- **Question 26** : bandeau permanent dans la conversation tant que le contact présenté n'est pas
+  vérifié par QR (recommandé), ou simple mention ?
+
 ---
 
 ## C. Confort et robustesse
@@ -261,6 +280,26 @@ Détail : `docs/RELAY_DEPLOY.md`, §7 et §9.
 - **Question 24** : le dépôt est public. Les constats de sécurité ouverts y sont lisibles. Est-ce
   votre choix ? (Si non : le repasser en privé rend payants les essais sur émulateurs en CI.)
 
+## F. Défaut révélé par les émulateurs : téléphone sans verrouillage d'écran
+
+Constat (émulateur Android 14, sans code d'écran) : la création du coffre échouait avec « Erreur
+interne ». Cause : le keystore d'Android 14 et antérieurs refuse de créer une clé « utilisable seulement
+téléphone déverrouillé » quand aucun verrouillage d'écran n'existe. Correction faite, sans rien
+affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écran… » et ne crée rien.
+
+- **Recommandation** : en rester là, et exiger un verrouillage d'écran sur toutes les versions d'Android
+  (aujourd'hui Android 15 et plus laissent créer le coffre sans verrouillage). Un téléphone sans code
+  d'écran n'a de toute façon aucune protection du keystore contre qui le tient en main.
+- **Coût** : aucun (données, batterie, vitesse, dépendances). Une personne sans code d'écran doit en
+  définir un avant d'utiliser l'application.
+- **Pour un attaquant** : l'autre choix (créer une clé sans l'exigence quand il n'y a pas de code d'écran)
+  laisserait cette clé utilisable téléphone verrouillé pour toujours, même si un code est défini ensuite.
+- **Question 27** : exiger un verrouillage d'écran partout (recommandé), ou seulement là où Android
+  l'impose (état actuel), ou accepter un coffre sans cette protection avec un avertissement ?
+- **Question 28** : à vérifier sur la tablette puis le Pixel avant de répondre : que devient le coffre
+  si le code d'écran est retiré après coup ? D'après la documentation du modèle de menace, le coffre peut
+  devenir illisible, sans récupération. Voulez-vous un avertissement à ce sujet à la création du coffre ?
+
 ---
 
 ## Récapitulatif des questions, avec ma réponse proposée
@@ -291,3 +330,7 @@ Détail : `docs/RELAY_DEPLOY.md`, §7 et §9.
 | 22 | Pays exclus | À vous seul |
 | 23 | Limite du scénario « réinstallation » sur émulateur | Accepter jusqu'aux tests sur téléphone |
 | 24 | Dépôt public | À vous seul |
+| 25 | Présentations : accepter que celui qui présente puisse s'interposer, détecté seulement par QR | Oui (limite de toute présentation) |
+| 26 | Présentations : bandeau tant que le contact n'est pas vérifié | Oui |
+| 27 | Téléphone sans verrouillage d'écran : l'exiger partout ? | Oui, partout |
+| 28 | Avertir que retirer le code d'écran peut rendre le coffre illisible ? | Oui, après vérification sur appareil |

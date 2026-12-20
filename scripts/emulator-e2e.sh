@@ -134,6 +134,25 @@ prepare() { # série
   "$ADB" -s "$serial" wait-for-device
   "$ADB" -s "$serial" shell "svc power stayon true; input keyevent 82; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; dumpsys deviceidle whitelist +$PKG" > /dev/null 2>&1
 }
+# Verrouillage d'écran des émulateurs. Jusqu'à Android 14, le keystore refuse la clé du coffre (« utilisable
+# seulement téléphone déverrouillé ») sans verrouillage d'écran : l'application demande alors d'en définir un.
+# Ce code ne protège rien : il n'existe que sur des émulateurs jetables.
+PIN=1234
+has_pin() { "$ADB" -s "$1" shell locksettings verify --old "$PIN" 2>&1 | grep -q "verified successfully"; }
+secure() { # série : définit le code s'il ne l'est pas déjà
+  has_pin "$1" && return 0
+  "$ADB" -s "$1" shell locksettings set-pin "$PIN" > /dev/null 2>&1
+  has_pin "$1" || fail "verrouillage d'écran impossible à définir sur $(name_of "$1")"
+}
+unlock() { # série : saisit le code après un redémarrage, jusqu'à l'ouverture du stockage chiffré
+  local serial=$1
+  for _ in $(seq 1 10); do
+    [ "$("$ADB" -s "$serial" shell getprop sys.user.0.ce_available 2> /dev/null | tr -d '\r')" = "true" ] && return 0
+    "$ADB" -s "$serial" shell "input keyevent 224; sleep 1; wm dismiss-keyguard; sleep 2; input text $PIN; input keyevent 66" > /dev/null 2>&1
+    sleep 5
+  done
+  fail "déverrouillage de l'écran impossible sur $(name_of "$serial")"
+}
 grant() { # permissions d'exécution : accordées ici, pour que les étapes n'aient pas à piloter les boîtes du système
   "$ADB" -s "$1" shell "pm grant $PKG android.permission.RECORD_AUDIO; pm grant $PKG android.permission.POST_NOTIFICATIONS; pm grant $PKG android.permission.CAMERA" > /dev/null 2>&1
 }
@@ -191,6 +210,12 @@ check_isolation() {
 # --- Scénarios ---
 
 sc_coffres() {
+  # Sans verrouillage d'écran, Android 14 (émulateur A) : création refusée avec un message clair.
+  if ! has_pin "$A"; then
+    step "$A" screenLockRequired relay "$PM_RELAY_1"
+  fi
+  secure "$A"
+  secure "$B"
   start a "$A" createVault relay "$PM_RELAY_1" relay2 "$PM_RELAY_2" mode FAST
   start b "$B" createVault relay "$PM_RELAY_2" relay2 "$PM_RELAY_1" mode FAST
   finish a
@@ -308,6 +333,8 @@ sc_redemarrage() {
     sleep 2
   done
   [ -n "$up" ] || fail "l'émulateur A n'a pas redémarré"
+  # Téléphone verrouillé par un code : BOOT_COMPLETED n'est livré qu'après le premier déverrouillage.
+  unlock "$A"
   local facteur=""
   for _ in $(seq 1 180); do
     facteur=$("$ADB" -s "$A" shell pidof "$PKG:facteur" 2> /dev/null | tr -d '\r')

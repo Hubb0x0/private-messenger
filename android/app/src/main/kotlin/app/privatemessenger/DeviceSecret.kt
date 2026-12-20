@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.io.File
 import java.security.KeyStore
+import java.security.ProviderException
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -28,21 +29,52 @@ interface DeviceSecretStore {
 }
 
 /** Erreur du keystore : clé absente ou fichier altéré. */
-class DeviceSecretException(message: String) : Exception(message)
+open class DeviceSecretException(message: String) : Exception(message)
+
+/**
+ * Le keystore a refusé de créer la clé et le téléphone n'a aucun verrouillage d'écran sûr (code, schéma
+ * ou mot de passe). Jusqu'à Android 14, une clé « utilisable seulement téléphone déverrouillé » ne peut
+ * pas être créée sans verrouillage d'écran. L'application ne retire pas cette exigence : elle demande à
+ * l'utilisateur de définir un verrouillage (défaut révélé par les essais sur émulateur, voir DECISIONS.md).
+ */
+class ScreenLockRequiredException : DeviceSecretException("verrouillage d'écran absent")
+
+/** Clé d'enveloppe du keystore : la seule partie qui touche le matériel (remplacée dans les tests). */
+interface WrapKeys {
+    /** Crée la clé (remplace l'ancienne). */
+    fun generate(): SecretKey
+
+    /** Clé existante, ou `null`. */
+    fun get(): SecretKey?
+
+    /** Détruit la clé. */
+    fun delete()
+}
 
 /**
  * Secret aléatoire chiffré (AES-256-GCM, fournisseur Android) par une clé du keystore matériel :
  * StrongBox si l'appareil en a une, sinon TEE. La clé n'est utilisable que téléphone déverrouillé et ne
  * sort jamais du matériel ; copier le fichier sur un autre appareil ne sert donc à rien.
  */
-class KeystoreDeviceSecret(private val file: File) : DeviceSecretStore {
+class KeystoreDeviceSecret(
+    private val file: File,
+    private val deviceSecure: () -> Boolean,
+    private val keys: WrapKeys = AndroidWrapKeys,
+) : DeviceSecretStore {
     override fun exists(): Boolean = file.isFile
 
     override fun create(): ByteArray {
         val secret = ByteArray(SECRET_LEN).also { SecureRandom().nextBytes(it) }
-        deleteKey()
+        keys.delete()
+        val key = try {
+            keys.generate()
+        } catch (e: ProviderException) {
+            secret.fill(0)
+            // Aucun repli vers une clé moins protégée : on explique quoi faire, ou on échoue.
+            throw if (deviceSecure()) DeviceSecretException("création de clé refusée") else ScreenLockRequiredException()
+        }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, generateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         require(iv.size == IV_LEN) { "IV inattendu" }
         val sealed = cipher.doFinal(secret)
@@ -60,7 +92,7 @@ class KeystoreDeviceSecret(private val file: File) : DeviceSecretStore {
         if (bytes.size != 1 + IV_LEN + SECRET_LEN + TAG_LEN || bytes[0] != VERSION) {
             throw DeviceSecretException("fichier altéré")
         }
-        val key = keyStore().getKey(ALIAS, null) as? SecretKey
+        val key = keys.get()
             ?: throw DeviceSecretException("clé du keystore absente")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(
@@ -73,17 +105,33 @@ class KeystoreDeviceSecret(private val file: File) : DeviceSecretStore {
 
     override fun delete() {
         file.delete()
-        deleteKey()
+        keys.delete()
     }
+
+    private companion object {
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val VERSION: Byte = 1
+        const val SECRET_LEN = 32
+        const val IV_LEN = 12
+        const val TAG_LEN = 16
+    }
+}
+
+/** Clé AES-256-GCM du keystore Android (StrongBox, sinon TEE), utilisable seulement téléphone déverrouillé. */
+object AndroidWrapKeys : WrapKeys {
+    private const val PROVIDER = "AndroidKeyStore"
+    private const val ALIAS = "pm_device_secret_wrap"
 
     private fun keyStore() = KeyStore.getInstance(PROVIDER).apply { load(null) }
 
-    private fun deleteKey() {
+    override fun get(): SecretKey? = keyStore().getKey(ALIAS, null) as? SecretKey
+
+    override fun delete() {
         val ks = keyStore()
         if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
     }
 
-    private fun generateKey(): SecretKey =
+    override fun generate(): SecretKey =
         try {
             generateKey(strongBox = true)
         } catch (e: StrongBoxUnavailableException) {
@@ -105,15 +153,5 @@ class KeystoreDeviceSecret(private val file: File) : DeviceSecretStore {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
         generator.init(spec)
         return generator.generateKey()
-    }
-
-    private companion object {
-        const val PROVIDER = "AndroidKeyStore"
-        const val ALIAS = "pm_device_secret_wrap"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val VERSION: Byte = 1
-        const val SECRET_LEN = 32
-        const val IV_LEN = 12
-        const val TAG_LEN = 16
     }
 }

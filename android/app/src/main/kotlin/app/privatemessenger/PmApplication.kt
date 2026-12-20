@@ -69,7 +69,14 @@ open class PmApplication : Application() {
 
     /** Accès au cœur Rust ; remplacé dans les tests. */
     protected open fun createFactory(courier: CourierControl): BackendFactory =
-        RustBackendFactory(noBackupFilesDir, KeystoreDeviceSecret(File(noBackupFilesDir, "device_secret")), courier)
+        RustBackendFactory(
+            noBackupFilesDir,
+            KeystoreDeviceSecret(
+                File(noBackupFilesDir, "device_secret"),
+                { getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure },
+            ),
+            courier,
+        )
 
     /** Notifications (application déverrouillée en arrière-plan). */
     protected open fun createNotifier(): Notifier = AndroidNotifier(this)

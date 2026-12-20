@@ -160,6 +160,11 @@ Pannes courantes :
 6. **Images « default » rootables.** Les scripts utilisent `adb root` pour inspecter les connexions
    réseau de chaque processus ; cela n'existe pas sur un téléphone de série.
 
+7. **Code d'écran jetable.** Les scripts définissent le code `1234` sur les deux émulateurs : jusqu'à
+   Android 14, le coffre ne peut pas être créé sans verrouillage d'écran (l'application le dit, et la
+   première étape le vérifie sur l'émulateur API 34 avant de définir le code). Après le redémarrage, le
+   script saisit ce code : le facteur ne repart qu'après le premier déverrouillage, comme sur un téléphone.
+
 ## 7. Mac à puce Apple
 
 Les images `x86_64` n'y démarrent pas. Remplacez les images par leurs versions `arm64-v8a`
