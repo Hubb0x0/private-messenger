@@ -41,7 +41,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          test -w /dev/kvm
+          # La règle udev s'applique avec un léger retard : attente bornée, puis échec explicite.
+          for _ in $(seq 1 30); do test -w /dev/kvm && exit 0; sleep 1; done
+          ls -l /dev/kvm || true
+          echo "/dev/kvm inaccessible : pas d'accélération matérielle sur cette machine" >&2
+          exit 1
       - name: Toolchain (version figée par rust-toolchain.toml) et cibles Android
         run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
       - name: protoc (requis par le build de libsignal) et tor (attente des services onion)
