@@ -34,7 +34,7 @@ sh() { "$ADB" -s "$serial" shell "$@" 2>&1 | tr -d '\r'; }
   echo
   echo "== Réseau de l'appareil"
   sh dumpsys connectivity | grep -m3 -E 'Active default network|NetworkAgentInfo.*VALIDATED' | cut -c1-160
-  echo "sortie vers Internet (port 443) : $(sh 'toybox nc -z -w 5 1.1.1.1 443 && echo oui || echo non')"
+  echo "sortie vers Internet (port 443) : $(sh 'toybox nc -w 5 1.1.1.1 443 < /dev/null > /dev/null 2>&1 && echo oui || echo non')"
   echo
   echo "== Stockage"
   sh df -h /data | tail -1
@@ -43,7 +43,7 @@ sh() { "$ADB" -s "$serial" shell "$@" 2>&1 | tr -d '\r'; }
 # Plantages et messages du système sur l'application. L'application elle-même n'écrit rien dans le
 # journal (règle 5) ; les étapes de test n'y écrivent ni message ni clé.
 "$ADB" -s "$serial" logcat -d -b crash 2>&1 | tail -n 400 | redact > "$out/plantages.txt"
-"$ADB" -s "$serial" logcat -d -v time 'AndroidRuntime:E' 'ActivityManager:I' 'TestRunner:I' 'libc:F' 'DEBUG:F' '*:S' 2>&1 \
+"$ADB" -s "$serial" logcat -d -v time 'AndroidRuntime:E' 'ActivityManager:I' 'ActivityTaskManager:W' 'TestRunner:I' 'keystore2:W' 'libc:F' 'DEBUG:F' '*:S' 2>&1 \
   | grep -E "$PKG|TestRunner|FATAL|Fatal signal" | tail -n 600 | redact > "$out/journal.txt"
 
 # Capture d'écran : l'application y apparaît en noir (FLAG_SECURE), ce qui est le comportement attendu.

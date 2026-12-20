@@ -106,11 +106,26 @@ class Steps {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
             if (condition()) return
-            if (System.nanoTime() > deadline) throw AssertionError("délai dépassé : $what")
+            if (System.nanoTime() > deadline) throw AssertionError("délai dépassé : $what ; ${state()}")
             if (present) ui { model.touch() }
             Thread.sleep(1_000)
         }
     }
+
+    /**
+     * État de l'application joint à tout échec d'attente : écran, occupation, message d'erreur affiché
+     * (un texte de l'interface : ni contenu de message, ni clé, ni adresse).
+     */
+    private fun state(): String =
+        "écran=${model.screen::class.simpleName}, occupé=${model.busy}, ouvert=${model.unlocked}, erreur=${model.error}"
+
+    /** Attend la fin d'une opération ; échoue tout de suite si elle se termine par une erreur affichée. */
+    private fun waitDone(what: String, timeoutMs: Long, done: () -> Boolean) =
+        waitFor(what, timeoutMs) {
+            if (done()) return@waitFor true
+            if (!model.busy && model.error != null) throw AssertionError("échec : $what ; ${state()}")
+            false
+        }
 
     /** Ouvre le coffre avec la phrase de passe de test, si l'application est verrouillée. */
     private fun open() {
@@ -118,7 +133,7 @@ class Steps {
         assertEquals(Screen.Unlock, model.screen)
         type("passphrase", PASS)
         click("unlock")
-        waitFor("déverrouillage", SLOW) { model.unlocked }
+        waitDone("déverrouillage", SLOW) { model.unlocked }
         // Le chargement des réglages se termine un peu après l'ouverture du coffre.
         waitFor("fin de l'ouverture", SLOW) { !model.busy && model.screen != Screen.Unlock }
     }
@@ -173,7 +188,7 @@ class Steps {
         type("confirm", PASS)
         type("relay", arg("relay"))
         click("create")
-        waitFor("création du coffre", SLOW) { model.unlocked }
+        waitDone("création du coffre", SLOW) { model.unlocked }
         waitFor("écran du rythme", SLOW) { model.screen == Screen.Rhythm(first = true) }
         click("mode-" + arg("mode"))
         waitFor("rythme enregistré", SLOW) { model.settings.mode == CourierMode.valueOf(arg("mode")) && !model.busy }
