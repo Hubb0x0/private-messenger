@@ -305,6 +305,15 @@ réessaie, avant tout nouveau message du même contact. Limite : ces dépôts pa
 déverrouillage (dépôt direct par le facteur, la nouvelle file n'étant pas encore dans sa table), hors
 du rythme des créneaux ; événement rare (changement de file avec messages en attente).
 
+**Annonce sans retour en arrière** (relecture indépendante, M6). L'annonce `file déplacée` est chiffrée,
+ajoutée aux messages à déposer (`unsent`) et l'état est enregistré (nouvelle file en place, ancienne en
+retrait) **avant** le dépôt. Si le dépôt échoue sans réponse (réponse perdue, relais injoignable), on ne
+revient pas à l'ancienne file : le relais a peut-être gardé l'annonce. Elle est redéposée à chaque
+relève, entretien ou envoi ; un doublon est écarté par libsignal. L'ancienne file n'est pas détruite tant
+qu'un message repris reste à déposer. Retour à l'ancienne file seulement si l'annonce n'a jamais pu
+partir (échec avant l'enregistrement), ou, pour une file disparue (RT-13), si le relais du contact refuse
+le dépôt (sa file a disparu aussi : perte signalée).
+
 **Renouvellement automatique décalé** (red team RT-17 ; période moyenne 1 jour par défaut, 7, 30, 90,
 365 jours ou désactivé). Par conversation établie : (1) à l'entretien, le principal ajoute à la table du
 facteur une *demande de réserve* (relais autre que celui où nous écrivons au contact si la liste de

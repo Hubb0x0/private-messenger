@@ -113,7 +113,10 @@ impl Messenger {
         };
         for id in ids {
             let expired = self.contacts.get(&id).is_some_and(|c| {
+                // M6 : tant qu'un message repris (peut-être l'annonce de la nouvelle file) n'est pas
+                // déposé, le contact écrit peut-être encore dans l'ancienne : elle n'est pas détruite.
                 !c.upkeep.retire_asked
+                    && c.upkeep.unsent.is_empty()
                     && c.upkeep
                         .retiring
                         .as_ref()

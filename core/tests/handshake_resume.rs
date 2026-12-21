@@ -502,3 +502,52 @@ fn m1_a_received_message_is_delivered_before_its_blob_is_acknowledged() {
         "« deux » remis avant son acquittement"
     );
 }
+
+/// Renouvelle les files d'Alice avec une coupure sur le dépôt de l'annonce `Move` (ou sans coupure si
+/// `cut` vaut `None`) ; rend le rang de ce dépôt parmi les requêtes du renouvellement et ce qu'Alice
+/// reçoit ensuite de Bob.
+fn renew_with_cut(cut: Option<(usize, Cut)>) -> (usize, Vec<String>) {
+    let mut net = Net::new(None);
+    let mut o = handshake(&mut net, 4);
+    assert_established(&mut net, &mut o, "avant le renouvellement");
+    let start = net.count;
+    net.fault = cut.map(|(offset, c)| (start + offset, c));
+    // L'utilisateur voit au pire une erreur réseau ; il ne relance pas forcément.
+    let _ = o.alice.renew_all_queues(&mut net, NOW);
+    let offset = net.log[start.min(net.log.len())..]
+        .iter()
+        .position(|(_, c)| matches!(c, Command::Send { .. }))
+        .unwrap_or(0);
+    net.fault = None;
+    // Chacun relève (et entretient) ; Bob applique l'annonce si le relais l'a gardée.
+    for _ in 0..2 {
+        let _ = o.alice.poll(&mut net, NOW);
+        o.alice.maintain(&mut net, NOW);
+        let _ = o.bob.poll(&mut net, NOW);
+    }
+    let _ = o.bob.send(&mut net, &o.alice_at_bob, &text("après"));
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        if let Ok(ev) = o.alice.poll(&mut net, NOW) {
+            got.extend(texts(&ev));
+        }
+    }
+    (offset, got)
+}
+
+/// Relecture indépendante, M6 : le relais du contact garde l'annonce `Move` mais la réponse se perd (ou
+/// le dépôt n'arrive pas). Alice ne doit jamais revenir à l'ancienne file en détruisant la nouvelle : le
+/// contact, qui a peut-être lu l'annonce, écrirait dans une file détruite.
+#[test]
+fn m6_an_ambiguous_failure_on_the_move_announcement_never_cuts_the_contact_off() {
+    let (offset, got) = renew_with_cut(None);
+    assert_eq!(got, ["après"], "sans coupure");
+    assert!(
+        offset > 0,
+        "le dépôt de l'annonce suit la création de la file"
+    );
+    for cut in [Cut::After, Cut::Before] {
+        let (_, got) = renew_with_cut(Some((offset, cut)));
+        assert_eq!(got, ["après"], "coupure {cut:?} sur le dépôt de l'annonce");
+    }
+}

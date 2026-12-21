@@ -1644,3 +1644,20 @@ Risques sécurité : ne jamais créer de clé moins protégée ; ne rien effacer
 retiré.
 Résultat boucle : build ✅ tests ✅ (Robolectric 97, 0 échec) clippy n.a. (aucun Rust) audit n.a. semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (émulateur et appareil)
 Notes : sort de la clé du keystore après retrait du verrouillage : à vérifier sur tablette puis Pixel.
+
+## Tout coder en local — A6 : défauts restants de la relecture indépendante (M6, M7, G6)
+Statut : M6 terminée (vérifié en local, CI et émulateur à faire) ; M7 et G6 laissés ouverts (pas simples)
+Plan : test d'abord (`m6_an_ambiguous_failure_on_the_move_announcement_never_cuts_the_contact_off`, vu
+en échec : réponse perdue sur le dépôt du `Move`, Alice ne reçoit plus rien de Bob) ; `announce_move` :
+l'annonce chiffrée entre dans `unsent` et l'état est enregistré avant le dépôt ; après cet
+enregistrement, plus de retour à l'ancienne file ; l'ancienne file est mise en retrait avant
+l'enregistrement. Fichiers : `core/src/messenger/{queue_rotation,sending}.rs`,
+`core/tests/handshake_resume.rs`.
+Risques sécurité : ne jamais détruire une file où le contact écrit peut-être ; ne pas perdre l'annonce
+(refus avant chiffrement si `unsent` est plein) ; aucun changement de format.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. (aucun format nouveau) revue ✅ démo ✅ (test sur relais en mémoire, coupure avant et après)
+Notes : M7 (créations groupées de files) demande de faire passer « renouveler tout » et le
+rétablissement RT-13 par les réserves du facteur, de préférence sur un autre relais : lié à la décision
+en attente sur les relais. G6 demande un compteur dans `Move`, `GroupBox` et l'état enregistré
+(changement de format). La clé de file d'une réserve reste tirée à l'adoption : sans danger depuis M6,
+car un nouveau tirage n'a lieu que si l'annonce précédente n'est jamais partie.

@@ -477,9 +477,9 @@ panique arrête le processus (`panic = "abort"`).
 isolé jetable du bac à sable (un par message) ; s'il s'arrête, l'application affiche « Message vocal
 illisible ». Règle semgrep `voice-decoder-only-in-sandbox`.
 **Tests conservés** : `core/tests/data/decoder-overflow.pmv` et
-`a_valid_container_can_still_upset_the_decoder_which_is_why_decoding_is_confined` ;
+`a_valid_container_can_still_upset_the_decoder_which_is_why_decoding_is_confined` (remplacé, voir « Suite ») ;
 `MediaTest.a_voice_decoder_that_fails_dies_or_lies_only_yields_an_unreadable_message`.
-**Reste ouvert** : signaler le défaut à l'auteur du crate (action extérieure : accord du propriétaire) ;
+**Reste ouvert** : le rapport à l'auteur de `opus-decoder` sera publié par le propriétaire lui-même ;
 le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
 
 ### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, corrigé)
@@ -524,10 +524,10 @@ correction ; le test reste.
 | M4 | moyenne | Un second remplacement de file pendant le délai de grâce détruit l'ancienne file encore utilisée | **corrigé** : un remplacement volontaire attend la fin du délai de grâce | `messenger::tests::m4_a_second_replacement_during_grace_keeps_the_retiring_queue` |
 | M5 | moyenne | Poignée de main inachevée : les messages authentifiés du contact sont déchiffrés puis jetés, la conversation ne s'établit jamais | **corrigé** : un message ordinaire du contact prouve l'étape manquante | `messenger::tests::m5_an_application_message_completes_an_unfinished_handshake` |
 | G4 | moyenne | Tampon des messages « en avance » rempli pour toujours par des époques lointaines | **corrigé** : fenêtre de 4 époques, le plus ancien cède la place | `group::tests::g4_far_future_messages_do_not_poison_the_early_buffer` |
-| M6 | moyenne (lien direct), basse (facteur) | Retour en arrière de `replace_recv` après un échec ambigu : le contact écrit dans une file détruite | **ouvert** | — |
-| M7 | moyenne (métadonnées) | « Renouveler toutes mes files » et le rétablissement RT-13 créent toutes les files d'un coup : un relais peut les regrouper par l'heure | **ouvert** | — |
+| M6 | moyenne (lien direct), basse (facteur) | Retour en arrière de `replace_recv` après un échec ambigu : le contact écrit dans une file détruite | **corrigé** : une fois l'annonce `Move` chiffrée et enregistrée, plus de retour en arrière ; elle reste dans les messages à redéposer jusqu'à ce que le relais l'accepte | `handshake_resume::m6_an_ambiguous_failure_on_the_move_announcement_never_cuts_the_contact_off` |
+| M7 | moyenne (métadonnées) | « Renouveler toutes mes files » et le rétablissement RT-13 créent toutes les files d'un coup : un relais peut les regrouper par l'heure | **ouvert** : la correction (faire passer ces deux chemins par les files de réserve du facteur, sur un autre relais) n'est pas simple ; elle dépend de la décision en attente sur les relais | — |
 | G5 | moyenne | Commit fusionné avant de savoir s'il est livrable | **corrigé en partie** : sérialisation et découpage vérifiés avant la fusion ; l'échec d'enregistrement après fusion reste possible | couvert par les tests de groupe existants |
-| G6 | basse-moyenne | `GroupBox` et `Move` sans fraîcheur ; une annonce de boîte perdue n'est pas réparée avant l'époque suivante | **ouvert** (demande un compteur dans le format) | — |
+| G6 | basse-moyenne | `GroupBox` et `Move` sans fraîcheur ; une annonce de boîte perdue n'est pas réparée avant l'époque suivante | **ouvert** (demande un compteur dans les formats `Move` et `GroupBox` et dans l'état enregistré : changement de format, pas une correction simple) | — |
 | G7 | basse-moyenne | Invitation de groupe acceptée même si elle ne vient pas de l'administrateur ; noms de membres non authentifiés | **corrigé** pour l'invitation ; les noms de groupe restent libres (limite documentée) | `group::tests::g7_a_welcome_from_a_non_administrator_is_refused` |
 
 **M1, ce qui est fait et ce qui reste.** Les messages qui changent l'état d'une conversation (`Move`,

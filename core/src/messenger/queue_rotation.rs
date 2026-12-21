@@ -157,26 +157,65 @@ impl Messenger {
             auth: AuthSeed::from_bytes(spare.auth.expose()),
             key,
         };
-        // La nouvelle file est en place avant l'annonce (point de reprise de `send_plain`).
+        // La nouvelle file et l'ancienne (en retrait) sont en place avant l'annonce : l'état
+        // enregistré par `announce_move` les contient déjà.
         let old = std::mem::replace(&mut c.recv, new);
-        match announce
-            .encode()
-            .and_then(|plain| self.send_plain(link, id, &plain))
-        {
+        c.upkeep.retiring = Some((old, now.saturating_add(crate::courier::RETIRE_GRACE_SECS)));
+        c.upkeep.retire_asked = false;
+        if self.announce_move(link, id, &announce).is_err() {
+            // Annonce jamais partie : retour à l'ancienne file, la réserve sera réessayée.
+            if let Some(c) = self.contacts.get_mut(id)
+                && let Some((old, _)) = c.upkeep.retiring.take()
+            {
+                c.recv = old;
+                c.upkeep.spare = Some(spare);
+            }
+        }
+    }
+
+    /// Chiffre l'annonce `Move`, l'ajoute aux messages à déposer et enregistre l'état (point de
+    /// reprise), puis tente le dépôt. Relecture indépendante, M6 : une erreur n'est rendue que si
+    /// l'annonce n'a **jamais pu partir** (rien de chiffré n'a quitté l'état enregistré) ; l'appelant
+    /// peut alors revenir à l'ancienne file. Une fois l'état enregistré, plus de retour en arrière : un
+    /// dépôt sans réponse a peut-être réussi, et le contact écrirait dans une file détruite. L'annonce
+    /// reste dans `unsent` et [`Self::flush_unsent`] la redépose à chaque relève, entretien et envoi
+    /// (un doublon est écarté par libsignal chez le contact). `Ok(false)` : le relais du contact a
+    /// **refusé** le dépôt (sa file a disparu) ; l'annonce reste à déposer.
+    fn announce_move(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &ContactId,
+        announce: &Handshake,
+    ) -> Result<bool> {
+        let plain = announce.encode()?;
+        // Les messages repris passent avant (ordre conservé au mieux) ; l'annonce ne doit jamais
+        // être écartée faute de place.
+        self.flush_unsent(link, id);
+        let full = self
+            .contacts
+            .get(id)
+            .is_none_or(|c| c.upkeep.unsent.len() >= MAX_UNSENT);
+        if full {
+            return Err(Error::NotReady);
+        }
+        let wire = self.client.encrypt(id, &plain)?;
+        if let Some(c) = self.contacts.get_mut(id) {
+            c.upkeep.unsent.push(Zeroizing::new(wire));
+        }
+        if let Err(e) = link.checkpoint(self) {
+            if let Some(c) = self.contacts.get_mut(id) {
+                c.upkeep.unsent.pop();
+            }
+            return Err(e);
+        }
+        match self.try_flush_unsent(link, id) {
             Ok(()) => {
-                if let Some(c) = self.contacts.get_mut(id) {
-                    c.upkeep.retiring =
-                        Some((old, now.saturating_add(crate::courier::RETIRE_GRACE_SECS)));
-                    c.upkeep.retire_asked = false;
-                }
+                self.wake_contact(link, id);
+                Ok(true)
             }
-            Err(_) => {
-                // Annonce impossible : retour à l'ancienne file, la réserve sera réessayée.
-                if let Some(c) = self.contacts.get_mut(id) {
-                    c.recv = old;
-                    c.upkeep.spare = Some(spare);
-                }
-            }
+            // Réponse perdue ou relais injoignable : déposée plus tard.
+            Err(Error::Network) => Ok(true),
+            Err(_) => Ok(false),
         }
     }
 
@@ -224,46 +263,64 @@ impl Messenger {
             queue_key: new.key.clone(),
             sender_seed: zeroize::Zeroizing::new(*sender.expose()),
         };
-        // La nouvelle file est en place avant l'annonce : l'état enregistré au moment du dépôt
-        // (point de reprise de `send_plain`) la contient déjà.
-        let old = match self.contacts.get_mut(id) {
-            Some(c) => std::mem::replace(&mut c.recv, new),
-            None => return Ok(false),
+        // La nouvelle file est en place avant l'annonce, et l'ancienne en retrait (renouvellement,
+        // rotation) : l'état enregistré par `announce_move` les contient déjà. Aucune file n'est déjà
+        // en retrait dans ce cas (M4, plus haut).
+        let Some(c) = self.contacts.get_mut(id) else {
+            return Ok(false);
         };
-        let sent = match keyed {
-            Ok(()) => announce
-                .encode()
-                .and_then(|plain| self.send_plain(link, id, &plain)),
-            Err(e) => Err(e),
-        };
-        match sent {
-            Ok(()) => {
-                match retire_at {
-                    // Au mieux : si le relais avait menti, l'ancienne file existe encore ; elle est
-                    // détruite.
-                    None => {
-                        let _ = delete_queue(link, &old);
-                    }
-                    Some(now) => {
-                        let until = now.saturating_add(crate::courier::RETIRE_GRACE_SECS);
-                        let previous = self.contacts.get_mut(id).and_then(|c| {
-                            c.upkeep.retire_asked = false;
-                            c.upkeep.retiring.replace((old, until))
-                        });
-                        if let Some((previous, _)) = previous {
-                            let _ = delete_queue(link, &previous);
-                        }
-                    }
+        let old = std::mem::replace(&mut c.recv, new);
+        let mut gone = None;
+        match retire_at {
+            // File disparue (RT-13) : rien à relever.
+            None => gone = Some(old),
+            Some(now) => {
+                let until = now.saturating_add(crate::courier::RETIRE_GRACE_SECS);
+                c.upkeep.retiring = Some((old, until));
+                c.upkeep.retire_asked = false;
+            }
+        }
+        match keyed.and_then(|()| self.announce_move(link, id, &announce)) {
+            Ok(true) => {
+                // Au mieux : si le relais avait menti, l'ancienne file existe encore ; elle est
+                // détruite.
+                if let Some(old) = gone {
+                    let _ = delete_queue(link, &old);
                 }
                 Ok(true)
             }
+            // Refus du relais du contact pendant un remplacement volontaire : pas de retour en
+            // arrière non plus (un relais menteur aurait pu garder l'annonce). L'ancienne file reste
+            // relevée tant que l'annonce n'est pas déposée (`maintain`).
+            Ok(false) if gone.is_none() => Ok(false),
+            // File disparue (RT-13) et refus : la file du contact a disparu elle aussi. L'ancienne
+            // file n'existe plus de toute façon : la nouvelle est détruite, l'annonce retirée, et la
+            // perte est signalée par l'appelant.
+            Ok(false) => {
+                let Some(c) = self.contacts.get_mut(id) else {
+                    return Ok(false);
+                };
+                c.upkeep.unsent.pop();
+                if let Some(old) = gone {
+                    let new = std::mem::replace(&mut c.recv, old);
+                    let _ = delete_queue(link, &new);
+                }
+                Ok(false)
+            }
+            // L'annonce n'est jamais partie : retour à l'ancienne file.
             Err(e) => {
                 let Some(c) = self.contacts.get_mut(id) else {
                     return Ok(false);
                 };
-                let new = std::mem::replace(&mut c.recv, old);
-                // Au mieux : une file restée orpheline expire d'elle-même (inactivité).
-                let _ = delete_queue(link, &new);
+                let old = match gone {
+                    Some(old) => Some(old),
+                    None => c.upkeep.retiring.take().map(|(q, _)| q),
+                };
+                if let Some(old) = old {
+                    let new = std::mem::replace(&mut c.recv, old);
+                    // Au mieux : une file restée orpheline expire d'elle-même (inactivité).
+                    let _ = delete_queue(link, &new);
+                }
                 if matches!(e, Error::Network) {
                     Err(Error::Network)
                 } else {

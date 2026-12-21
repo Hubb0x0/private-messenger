@@ -485,7 +485,7 @@ Aucune version n'est gelée. Ce qui a changé depuis l'audit de fin du plan de t
 | Sujet | Résultat |
 |---|---|
 | **RT-21** (nouveau, gravité haute, disponibilité) | 1 024 connexions muettes bloquent un relais sans aucun calcul. **Ouvert** : test d'attaque en place, étude des parades écrite, décision attendue. Devient le premier risque de disponibilité, devant RT-06. |
-| Relecture indépendante de `messenger` et `group` | 14 défauts et 8 remarques mineures. 8 corrigés (dont G1, le plus sérieux : écriture sous l'identité d'un autre membre pour un message d'une époque passée), 3 atténués, 3 ouverts (M6, M7, G6) et les remarques mineures, sans gain direct pour un attaquant. |
+| Relecture indépendante de `messenger` et `group` | 14 défauts et 8 remarques mineures. 10 corrigés (dont G1, le plus sérieux : écriture sous l'identité d'un autre membre pour un message d'une époque passée ; M1 et M6 depuis), 2 atténués ou corrigés en partie, 2 ouverts (M7, G6) et les remarques mineures, sans gain direct pour un attaquant. |
 | Découpage | `messenger/` et `group/` en modules ; comportement et tests inchangés. |
 | QR codes | Décodage déplacé dans le processus isolé. Plus aucun analyseur de données hostiles (image, son, QR) dans le processus qui détient le coffre. |
 | Décodeur Opus (RT-20) | Étude : garder confiné, essayer deux autres décodeurs Rust. Rapport de bug prêt, non envoyé. |

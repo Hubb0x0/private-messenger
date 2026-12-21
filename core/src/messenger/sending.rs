@@ -222,7 +222,7 @@ impl Messenger {
     /// Demande au relais de réveil du contact de le réveiller (s'il a partagé une adresse). Au mieux :
     /// un échec n'empêche pas l'envoi (le contact relèvera de toute façon à l'ouverture). Non signée :
     /// le relais de réveil ne sait pas qui réveille.
-    fn wake_contact(&self, link: &mut dyn RelayLink, contact: &ContactId) {
+    pub(super) fn wake_contact(&self, link: &mut dyn RelayLink, contact: &ContactId) {
         if let Some(address) = self.contacts.get(contact).and_then(|c| c.wake.as_ref()) {
             let _ = link.request(
                 address.relay(),
@@ -237,23 +237,29 @@ impl Messenger {
     /// Dépose dans la file actuelle du contact les messages repris après un changement de file, dans
     /// l'ordre ; s'arrête au premier échec (réseau coupé, sortie pleine) sans rien perdre.
     pub(super) fn flush_unsent(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        let _ = self.try_flush_unsent(link, id);
+    }
+
+    /// [`Self::flush_unsent`], en rendant l'erreur du premier dépôt qui échoue (`Network` : relais
+    /// injoignable ou réponse perdue ; `Relay` : refus).
+    pub(super) fn try_flush_unsent(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &ContactId,
+    ) -> Result<()> {
         loop {
             let Some(c) = self.contacts.get(id) else {
-                return;
+                return Ok(());
             };
             let (Some(wire), Some(send)) = (c.upkeep.unsent.first(), c.send.as_ref()) else {
-                return;
+                return Ok(());
             };
-            let Ok(blob) = seal_blob(&send.key, &send.send_id, wire) else {
-                return;
-            };
+            let blob = seal_blob(&send.key, &send.send_id, wire)?;
             let command = Command::Send {
                 send_id: send.send_id,
                 blob,
             };
-            if expect_ok(link.request(&send.relay, command, Some(send.auth.key()))).is_err() {
-                return;
-            }
+            expect_ok(link.request(&send.relay, command, Some(send.auth.key())))?;
             if let Some(c) = self.contacts.get_mut(id) {
                 c.upkeep.unsent.remove(0);
             }
