@@ -245,6 +245,48 @@ fn a_conversation_can_be_set_to_fast_through_the_binding() {
     assert!(alice.set_contact_fast("00".repeat(16), true).is_err());
 }
 
+/// B6 (RT-14) : l'époque du coffre avance à chaque effacement volontaire (contact supprimé, « renouveler
+/// toutes mes files »), survit à la fermeture, et n'est pas une préférence que l'application peut écrire.
+#[test]
+fn the_vault_epoch_advances_on_deletions_and_is_not_a_preference() {
+    let relay = InProcessRelay::new().unwrap();
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let alice = user(&dirs[0], &relay);
+    let bob = user(&dirs[1], &relay);
+    assert_eq!(alice.vault_epoch().unwrap(), 0);
+    let (b, _) = connect(&alice, &bob);
+    assert_eq!(alice.vault_epoch().unwrap(), 0);
+
+    alice.renew_all_queues().unwrap();
+    assert_eq!(alice.vault_epoch().unwrap(), 1);
+    alice.delete_contact(b).unwrap();
+    assert_eq!(alice.vault_epoch().unwrap(), 2);
+
+    // Une fois par jour au plus : vient d'avancer, donc rien.
+    assert_eq!(alice.touch_vault_epoch().unwrap(), 2);
+    // Reprise après un avertissement : au-delà de l'époque connue de l'appareil.
+    assert_eq!(alice.advance_vault_epoch(7).unwrap(), 8);
+    assert_eq!(alice.advance_vault_epoch(0).unwrap(), 9);
+
+    assert!(
+        alice
+            .set_preference("vault.epoch".into(), Some("0".into()))
+            .is_err()
+    );
+    assert!(alice.preference("vault.epoch".into()).is_err());
+    assert_eq!(alice.vault_epoch().unwrap(), 9);
+
+    drop(alice);
+    let alice = PrivateMessenger::open_in_process(
+        dirs[0].path().to_str().unwrap().to_owned(),
+        b"phrase".to_vec(),
+        DEVICE.to_vec(),
+        Arc::clone(&relay),
+    )
+    .unwrap();
+    assert_eq!(alice.vault_epoch().unwrap(), 9);
+}
+
 /// Sauvegarde chiffrée par la liaison : l'historique durable sort dans un fichier illisible sans la
 /// phrase, et se restaure ailleurs en conversation archivée, sans contact ni clé.
 #[test]

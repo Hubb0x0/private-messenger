@@ -400,4 +400,9 @@
     <string name="conversation_menu">Conversation menu</string>
     <string name="groups_menu">Group menu</string>
     <string name="conversation_record">Record a voice message</string>
+    <string name="rollback_title">This vault is not the latest one</string>
+    <string name="rollback_old_copy">This vault is an old copy: this phone has already opened a more recent state. Someone may have put an old file back in place of yours. Contacts or messages you deleted may reappear, and recent changes may be missing. If you did not restore anything yourself, assume someone had access to the phone.</string>
+    <string name="rollback_memory_lost">The phone can no longer find its record of this vault\'s last state: it was erased, altered or replaced by an old one. There is no way to tell whether this vault is the latest one. If you did not restore or reset anything yourself, assume someone had access to the phone.</string>
+    <string name="rollback_continue">Continue with this vault</string>
+    <string name="rollback_lock">Lock</string>
 </resources>

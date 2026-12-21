@@ -506,3 +506,22 @@ Ce que la sauvegarde protège et ne protège pas :
 - **Non vérifié** : aucune connexion réelle par un pont n'a été faite (ni ici, ni sur émulateur, ni sur
   téléphone) ; seuls l'analyse des lignes, la construction du client Arti hors ligne et le parcours du
   réglage sont testés.
+
+## Retour à une ancienne copie du coffre (B6, RT-14)
+
+Adversaire : quelqu'un qui a pu copier le fichier du coffre et peut le remettre plus tard (accès au
+téléphone déverrouillé ou accès système), sans pouvoir réécrire le keystore matériel.
+
+- **Ce qui est fait** : l'ouverture **annonce** qu'un coffre est plus ancien que le dernier état que le
+  téléphone a vu, ou que la trace de cet état a disparu. Détails et tableau des cas : `docs/REDTEAM.md`,
+  RT-14.
+- **Ce qui n'est pas fait** : rien n'empêche d'ouvrir l'ancienne copie (avertir, pas refuser) ; on ne
+  sait pas dire **ce qui** a changé ; une copie faite depuis la dernière avance d'époque (au plus un
+  jour, et aucun effacement depuis) est acceptée sans rien dire ; un adversaire capable de remettre
+  aussi l'ancien contenu du keystore n'est pas détecté.
+- **Nouvelle métadonnée locale** : un fichier `vault_epoch` (un compteur, pas d'horodatage) hors du
+  coffre, et une clé du keystore par époque. Le compteur dit combien de fois l'époque a avancé — donc,
+  à qui lit le stockage privé de l'application, une borne sur le nombre de jours d'usage et
+  d'effacements. Rien ne sort de l'appareil.
+- **Non vérifié sur appareil** : destruction réelle d'une clé du keystore (StrongBox, TEE), comportement
+  après une mise à jour du système, durée de création d'une clé à chaque avance.

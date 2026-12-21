@@ -93,6 +93,36 @@ import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.QueueExpiry
 
+/**
+ * Le coffre ouvert est une ancienne copie, ou l'appareil ne sait plus quel état il avait vu (RT-14).
+ * L'utilisateur choisit : continuer avec ce coffre, ou le refermer. Pas de fermeture en touchant à côté.
+ */
+@Composable
+private fun RollbackDialog(model: AppModel, verdict: app.privatemessenger.EpochVerdict) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(stringResource(R.string.rollback_title)) },
+        text = {
+            Text(
+                stringResource(
+                    if (verdict == app.privatemessenger.EpochVerdict.OLD_COPY) R.string.rollback_old_copy else R.string.rollback_memory_lost,
+                ),
+                Modifier.testTag("rollback-text"),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { model.continueAfterRollback() }, Modifier.testTag("rollback-continue")) {
+                Text(stringResource(R.string.rollback_continue))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { model.lock() }, Modifier.testTag("rollback-lock")) {
+                Text(stringResource(R.string.rollback_lock))
+            }
+        },
+    )
+}
+
 /** Racine de l'interface. */
 @Composable
 fun App(model: AppModel) {
@@ -108,6 +138,7 @@ fun App(model: AppModel) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                model.rollback?.let { RollbackDialog(model, it) }
                 model.error?.let { Banner(it, error = true) { model.dismissNotice() } }
                 model.notice?.let { Banner(it, error = false) { model.dismissNotice() } }
                 when (val s = model.screen) {

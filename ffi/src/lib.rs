@@ -523,6 +523,30 @@ impl std::fmt::Debug for PrivateMessenger {
     }
 }
 
+/// Préfixe des réglages tenus par la bibliothèque elle-même : l'application ne peut ni les lire ni les
+/// écrire par [`PrivateMessenger::set_preference`].
+const RESERVED_PREF_PREFIX: &str = "vault.";
+/// Époque du coffre (B6, RT-14) : compteur qui avance à chaque effacement volontaire.
+const EPOCH_PREF: &str = "vault.epoch";
+/// Instant (secondes) de la dernière avance de l'époque.
+const EPOCH_AT_PREF: &str = "vault.epoch_at";
+/// L'époque avance au plus une fois par jour en l'absence d'effacement.
+const EPOCH_PERIOD_SECS: u64 = 86_400;
+
+fn read_counter(store: &Store, name: &str) -> Result<u64> {
+    Ok(store.pref(name)?.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Fait avancer l'époque du coffre au-delà de `floor` et de sa valeur actuelle.
+fn bump_epoch(store: &Store, floor: u64, at: u64) -> Result<u64> {
+    let next = read_counter(store, EPOCH_PREF)?
+        .max(floor)
+        .saturating_add(1);
+    store.set_pref(EPOCH_PREF, Some(&next.to_string()))?;
+    store.set_pref(EPOCH_AT_PREF, Some(&at.to_string()))?;
+    Ok(next)
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -898,6 +922,7 @@ fn record_event(
         },
         Event::ContactExpired { contact } => {
             store.delete_conversation(&contact)?;
+            bump_epoch(store, 0, now())?;
             MessengerEvent::ContactExpired {
                 contact: hex(contact.as_bytes()),
             }
@@ -1030,6 +1055,7 @@ impl PrivateMessenger {
             let n = i
                 .messenger
                 .renew_all_queues(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
+            bump_epoch(&i.store, 0, at)?;
             Ok(u32::try_from(n).unwrap_or(u32::MAX))
         })
     }
@@ -1384,6 +1410,7 @@ impl PrivateMessenger {
                 .messenger
                 .delete_contact(&mut Durable::new(i.link.as_mut(), &i.store), &c);
             i.store.delete_conversation(&c)?;
+            bump_epoch(&i.store, 0, now())?;
             deleted.map_err(Into::into)
         })
     }
@@ -1742,6 +1769,7 @@ impl PrivateMessenger {
                 .leave_group(&mut Durable::new(i.link.as_mut(), &i.store), &g);
             if !matches!(left, Err(pm_core::Error::NotFound)) {
                 i.store.delete_group_history(&g)?;
+                bump_epoch(&i.store, 0, now())?;
             }
             left.map_err(Into::into)
         })
@@ -1779,14 +1807,49 @@ impl PrivateMessenger {
     /// Préférence de l'application (relais choisi, délai de verrouillage…), chiffrée dans le coffre.
     /// Nom : 1 à 64 octets ; valeur : au plus 1024 octets ; `None` efface.
     pub fn set_preference(&self, name: String, value: Option<String>) -> Result<()> {
+        if name.starts_with(RESERVED_PREF_PREFIX) {
+            return Err(MessengerError::InvalidInput);
+        }
         let inner = self.lock()?;
         Ok(inner.store.set_pref(&name, value.as_deref())?)
     }
 
     /// Préférence de l'application.
     pub fn preference(&self, name: String) -> Result<Option<String>> {
+        if name.starts_with(RESERVED_PREF_PREFIX) {
+            return Err(MessengerError::InvalidInput);
+        }
         let inner = self.lock()?;
         Ok(inner.store.pref(&name)?)
+    }
+
+    /// Époque du coffre (B6, RT-14) : avance à chaque effacement volontaire (contact supprimé ou
+    /// expiré, groupe quitté, « renouveler toutes mes files ») et au plus une fois par jour.
+    /// L'application en garde une copie hors du coffre : un coffre dont l'époque est plus ancienne
+    /// que cette copie est une ancienne copie remise en place.
+    pub fn vault_epoch(&self) -> Result<u64> {
+        let inner = self.lock()?;
+        read_counter(&inner.store, EPOCH_PREF)
+    }
+
+    /// Avance quotidienne : si la dernière avance date d'un jour ou plus, l'époque avance (ce qui borne
+    /// l'âge d'une ancienne copie acceptée). Renvoie l'époque courante.
+    pub fn touch_vault_epoch(&self) -> Result<u64> {
+        let inner = self.lock()?;
+        let at = now();
+        let last = read_counter(&inner.store, EPOCH_AT_PREF)?;
+        // Horloge reculée : on avance aussi (jamais d'attente indéfinie).
+        if at.saturating_sub(last) >= EPOCH_PERIOD_SECS || last > at {
+            return bump_epoch(&inner.store, 0, at);
+        }
+        read_counter(&inner.store, EPOCH_PREF)
+    }
+
+    /// Fait avancer l'époque au-delà de `floor` (l'époque retenue par l'appareil) : appelé quand
+    /// l'utilisateur, averti qu'il ouvre une ancienne copie, choisit de continuer avec elle.
+    pub fn advance_vault_epoch(&self, floor: u64) -> Result<u64> {
+        let inner = self.lock()?;
+        bump_epoch(&inner.store, floor, now())
     }
 
     /// Groupes.

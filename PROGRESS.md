@@ -1758,3 +1758,21 @@ Boucle : deux reprises depuis l'étape 4 (fmt, puis clippy `useless_vec` dans le
 Notes : tests écrits avec le code (non vus en échec avant). Étapes 2 et 3 de l'étude non codées
 (décision du propriétaire).
 
+## Tout coder en local — B6 : retour en arrière du coffre (RT-14), partie faisable sans téléphone
+Statut : terminée (vérifié en local, CI et émulateur à faire ; **keystore réel jamais exercé**)
+Plan : époque dans le coffre (réglages réservés `vault.*`, liaisons `vault_epoch`, `touch_vault_epoch`,
+`advance_vault_epoch` ; avance à la suppression ou à l'expiration d'un contact, au départ d'un groupe,
+à « renouveler toutes mes files », une fois par jour) ; Android : `VaultEpoch.kt` (`EpochGuard`, fichier
+scellé par une clé du keystore par époque, ancienne clé détruite), contrôle à l'ouverture, fenêtre
+« Continuer avec ce coffre » / « Verrouiller ». Tests : `ffi/tests/bindings.rs` (1),
+`redteam/tests/vault_attacks.rs` (rt14, modifié : DECISIONS), `UnitTest` (3), `AppTest` (2). Docs :
+REDTEAM (RT-14), THREAT_MODEL, FEATURES, DEVICE_TESTING §15, étude P4_7 (« Suite : codé »), AUDIT,
+EXTERNAL_AUDIT, DECISIONS.
+Risques sécurité : enfermer l'utilisateur dehors sur un défaut du keystore (exclu : avertir seulement,
+le secret d'appareil ne dépend pas des clés d'époque) ; époque falsifiable par l'application (préfixe
+réservé, testé) ; faux avertissements répétés si un keystore refuse les clés (à voir sur appareil).
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric 115/115, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun format reçu du réseau ; fichier d'époque de longueur fixe, testé altéré et tronqué) revue ✅ démo ⏳ (DEVICE_TESTING §15). **Vérifié en local, CI et émulateur à faire.**
+Notes : test de liaison et tests Kotlin écrits avant le code mais compilés avec lui (non vus en échec).
+Écart par rapport à l'étude : secret d'appareil non réenveloppé (DECISIONS). Reste pour les appareils :
+destruction réelle des clés, durée de création d'une clé, mises à jour du système (DEVICE_TESTING §15).
+

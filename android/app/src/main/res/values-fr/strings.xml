@@ -400,4 +400,9 @@
     <string name="conversation_menu">Menu de la conversation</string>
     <string name="groups_menu">Menu du groupe</string>
     <string name="conversation_record">Enregistrer un message vocal</string>
+    <string name="rollback_title">Ce coffre n\'est pas le plus récent</string>
+    <string name="rollback_old_copy">Ce coffre est une ancienne copie : le téléphone en a déjà ouvert un état plus récent. Quelqu\'un a pu remettre un ancien fichier à la place du vôtre. Des contacts ou des messages que vous aviez supprimés peuvent réapparaître, et des changements récents manquer. Si vous n\'avez rien restauré vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
+    <string name="rollback_memory_lost">Le téléphone ne retrouve plus la trace du dernier état de ce coffre : elle a été effacée, modifiée ou remplacée par une ancienne. Il est impossible de dire si ce coffre est le plus récent. Si vous n\'avez rien restauré ni réinitialisé vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
+    <string name="rollback_continue">Continuer avec ce coffre</string>
+    <string name="rollback_lock">Verrouiller</string>
 </resources>

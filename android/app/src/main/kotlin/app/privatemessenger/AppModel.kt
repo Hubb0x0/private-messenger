@@ -184,6 +184,8 @@ class AppModel(
     private val threats: LocalThreatSource? = null,
     /** Termine le processus principal après un verrouillage d'urgence (sa mémoire est rendue au système). */
     private val endProcess: () -> Unit = {},
+    /** Mémoire de l'époque du coffre, hors du coffre (détection d'une ancienne copie, RT-14). */
+    private val epochs: EpochGuard? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -198,6 +200,16 @@ class AppModel(
 
     var screen by mutableStateOf<Screen>(if (factory.exists()) Screen.Unlock else Screen.Onboarding)
         private set
+
+    /**
+     * Avertissement à l'ouverture : le coffre est une ancienne copie, ou l'appareil ne sait plus quel
+     * état du coffre il avait vu (RT-14). `null` : rien à signaler.
+     */
+    var rollback by mutableStateOf<EpochVerdict?>(null)
+        private set
+
+    /** Dernière époque du coffre retenue par l'appareil pendant cette ouverture. */
+    private var knownEpoch = -1L
     var busy by mutableStateOf(false)
         private set
     /** Une action attend que Tor ait fini de démarrer : « Connexion à Tor… » est affiché. */
@@ -320,6 +332,8 @@ class AppModel(
             return
         }
         openWith(passphrase, first = true) { f, p ->
+            // Nouveau compte : la mémoire d'époque d'un compte précédent ne le concerne pas.
+            epochs?.reset()
             f.create(p).also { b ->
                 b.setPreference(PREF_RELAY, relay.trim())
                 b.setRelays(listOf(relay.trim()))
@@ -374,6 +388,8 @@ class AppModel(
         // exemption de batterie). Il tourne ensuite en permanence, coffre fermé.
         courier?.start()
         screen = if (first) Screen.Rhythm(first = true) else Screen.Contacts
+        checkEpoch(b)
+        if (backend !== b) return
         // Ce qui a été relevé pendant le verrouillage est traité maintenant, puis l'entretien des files
         // (signe de vie, rotation, destruction des anciennes files) et la table du facteur.
         pollOnce()
@@ -382,6 +398,55 @@ class AppModel(
         syncCourier(b)
         refresh(b)
         startLoops(b)
+    }
+
+    /**
+     * Compare l'époque du coffre à celle que l'appareil a retenue. Tout va bien : avance quotidienne,
+     * puis l'appareil retient la nouvelle époque. Sinon : avertissement, rien n'est retenu tant que
+     * l'utilisateur n'a pas choisi. Une erreur du keystore ou du coffre ne bloque jamais l'ouverture.
+     */
+    private suspend fun checkEpoch(b: Backend) {
+        val guard = epochs ?: return
+        knownEpoch = -1L
+        val verdict = runCatching {
+            withContext(io) {
+                val verdict = guard.check(b.vaultEpoch().toLong())
+                if (verdict == EpochVerdict.OK) {
+                    val epoch = b.touchVaultEpoch().toLong()
+                    if (guard.record(epoch)) knownEpoch = epoch
+                }
+                verdict
+            }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return
+        if (backend === b && verdict != EpochVerdict.OK) rollback = verdict
+    }
+
+    /** L'appareil retient l'époque du coffre si elle a avancé (contact supprimé, groupe quitté, files renouvelées). */
+    private suspend fun syncEpoch(b: Backend) {
+        val guard = epochs ?: return
+        if (rollback != null) return
+        runCatching {
+            withContext(io) {
+                val epoch = b.vaultEpoch().toLong()
+                if (epoch > knownEpoch && guard.record(epoch)) knownEpoch = epoch
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    /**
+     * L'utilisateur, averti, continue avec le coffre ouvert : son époque passe au-delà de celle que
+     * l'appareil avait retenue, et l'appareil retient la nouvelle. L'avertissement ne reviendra que
+     * pour une copie plus ancienne que cet instant.
+     */
+    fun continueAfterRollback() {
+        val guard = epochs ?: return
+        act({ b ->
+            val floor = guard.deviceEpoch()
+            val epoch = b.advanceVaultEpoch((floor ?: 0L).toULong()).toLong()
+            // Mémoire illisible : on repart d'un fichier et d'une clé neufs.
+            if (floor == null) guard.reset()
+            if (guard.record(epoch)) knownEpoch = epoch
+        }) { rollback = null }
     }
 
     /** Table du facteur à jour (files, rythme). Sans effet visible ; erreur ignorée (réessayée plus tard). */
@@ -432,6 +497,7 @@ class AppModel(
     private fun autoLock() = lock()
 
     private fun hideState() {
+        rollback = null
         threatsRead = ""
         stopVoice()
         viewOnce = false
@@ -1510,6 +1576,7 @@ class AppModel(
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let { if (backend === b) archives = it }
+        syncEpoch(b)
         if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()
         }

@@ -42,6 +42,7 @@ open class PmApplication : Application() {
             createVoice(media),
             createThreats(),
             { endMainProcess() },
+            createEpochs(),
         )
     }
 
@@ -90,6 +91,10 @@ open class PmApplication : Application() {
             ),
             courier,
         )
+
+    /** Mémoire de l'époque du coffre (détection d'une ancienne copie, RT-14) ; remplacée dans les tests. */
+    protected open fun createEpochs(): EpochGuard =
+        EpochGuard(File(noBackupFilesDir, "vault_epoch"), AndroidEpochKeys)
 
     /** Notifications (application déverrouillée en arrière-plan). */
     protected open fun createNotifier(): Notifier = AndroidNotifier(this)

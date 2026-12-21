@@ -311,12 +311,14 @@ fn tampered_or_truncated_vault_never_yields_a_different_state() {
     assert_eq!(observe().unwrap(), expected);
 }
 
-/// Retour arrière du coffre (copie ancienne remise en place) : **accepté** — aucune protection contre le
-/// retour arrière (pas de compteur monotone matériel). Constat documenté (REDTEAM.md, RT-14, basse) :
-/// l'attaquant doit pouvoir écrire dans le dossier privé de l'application (root) et l'effet se limite
-/// à faire réapparaître un état ancien chiffré par les mêmes clés ; ce test fixe le comportement actuel.
+/// RT-14 — Retour arrière du coffre (copie ancienne remise en place). Le coffre s'ouvre toujours (état
+/// légitime, simplement ancien) et le contact supprimé y réapparaît ; mais la suppression a fait avancer
+/// l'**époque** du coffre, que l'appareil retient de son côté : l'ancienne copie porte une époque plus
+/// petite que celle que l'appareil a vue. C'est ce que l'application compare à l'ouverture pour avertir
+/// (`EpochGuard`, tests Robolectric). Ce test affirmait jusqu'ici que l'attaque passait inaperçue
+/// (`rt14_open_finding_*`) : changement noté dans DECISIONS.md (règle 6).
 #[test]
-fn rt14_open_finding_vault_rollback_is_not_detected() {
+fn rt14_a_rolled_back_vault_carries_an_older_epoch() {
     let relay = InProcessRelay::new().unwrap();
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
@@ -326,13 +328,15 @@ fn rt14_open_finding_vault_rollback_is_not_detected() {
     let old = std::fs::read(&path).unwrap();
     let a = reopen(da.path(), &relay);
     a.delete_contact(bob).unwrap();
+    // Ce que l'appareil retient, hors du coffre.
+    let seen_by_device = a.vault_epoch().unwrap();
     drop(a);
     std::fs::write(&path, &old).unwrap();
     let a = reopen(da.path(), &relay);
-    assert_eq!(
-        a.contacts().unwrap().len(),
-        1,
-        "le contact supprimé réapparaît"
+    assert_eq!(a.contacts().unwrap().len(), 1, "l'ancien état revient");
+    assert!(
+        a.vault_epoch().unwrap() < seen_by_device,
+        "retour arrière indétectable : même époque"
     );
 }
 

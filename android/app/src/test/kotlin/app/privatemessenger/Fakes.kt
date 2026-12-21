@@ -24,6 +24,8 @@ import uniffi.pm_ffi.ScannedQr
 
 /** État persistant du faux cœur (survit au verrouillage, comme le coffre). */
 class FakeState {
+    /** Époque du coffre (B6). */
+    var epoch = 0uL
     val contacts = mutableListOf<ContactView>()
     val histories = mutableMapOf<String, MutableList<MessageView>>()
     val prefs = mutableMapOf<String, String>()
@@ -149,6 +151,7 @@ class FakeBackend(private val s: FakeState) : Backend {
     override fun deleteContact(contact: String) {
         open().contacts.removeAll { it.id == contact }
         s.histories.remove(contact)
+        s.epoch += 1uL
     }
 
     override fun deleteForEveryone(contact: String, target: String) {
@@ -368,6 +371,20 @@ class FakeBackend(private val s: FakeState) : Backend {
     }
 
     override fun decoyPauses(): UByte = open().decoys
+
+    override fun vaultEpoch(): ULong = open().epoch
+
+    override fun touchVaultEpoch(): ULong {
+        // Comme le cœur : la première ouverture fait toujours avancer l'époque.
+        if (open().epoch == 0uL) open().epoch = 1uL
+        return open().epoch
+    }
+
+    override fun advanceVaultEpoch(floor: ULong): ULong {
+        open().epoch = maxOf(open().epoch, floor) + 1uL
+        open().calls += "advanceVaultEpoch:$floor"
+        return open().epoch
+    }
 
     override fun preference(name: String): String? = open().prefs[name]
 
@@ -664,8 +681,29 @@ class FakePlayer : VoicePlayer {
 }
 
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
+/** Keystore de test pour les clés d'époque : clés AES en mémoire. */
+class FakeEpochKeys : EpochKeys {
+    val keys = mutableMapOf<Long, javax.crypto.SecretKey>()
+    var refuse = false
+
+    override fun generate(epoch: Long): javax.crypto.SecretKey {
+        if (refuse) throw java.security.ProviderException("refus")
+        val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        return javax.crypto.spec.SecretKeySpec(raw, "AES").also { keys[epoch] = it }
+    }
+
+    override fun get(epoch: Long) = keys[epoch]
+
+    override fun retainOnly(epoch: Long) {
+        keys.keys.retainAll(setOf(epoch))
+    }
+
+    override fun deleteAll() = keys.clear()
+}
+
 class TestApplication : PmApplication() {
     val factory = FakeFactory()
+    val epochs = EpochGuard(java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }, FakeEpochKeys())
     val distributors = FakeDistributors()
     val courier = FakeCourier()
     val battery = FakeBattery()
@@ -693,6 +731,7 @@ class TestApplication : PmApplication() {
     }
 
     override fun createCourier(): CourierControl = courier
+    override fun createEpochs(): EpochGuard = epochs
     override fun createThreats(): LocalThreatSource = LocalThreatSource { threats }
     override fun createMedia(): MediaSandbox = media
     override fun createVoice(media: MediaSandbox): VoiceKit = VoiceKit(voiceCodec, recorder, player) { microphoneGivenBack++ }

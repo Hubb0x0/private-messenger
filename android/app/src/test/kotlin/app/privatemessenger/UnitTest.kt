@@ -406,4 +406,61 @@ class UnitTest {
         assertFalse(VoiceCapture(codec, unused, encoder, available = false).start())
         assertEquals(0, unused.opened)
     }
+
+    private fun guard(keys: FakeEpochKeys = FakeEpochKeys()) =
+        EpochGuard(java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }, keys)
+
+    /** B6 (RT-14) : ancien coffre remis seul — son époque est plus ancienne que celle de l'appareil. */
+    @Test
+    fun an_old_vault_alone_is_detected_by_its_epoch() {
+        val g = guard()
+        assertEquals("première ouverture : rien à comparer", EpochVerdict.OK, g.check(0))
+        g.record(3)
+        assertEquals(EpochVerdict.OK, g.check(3))
+        assertEquals("arrêt brutal après l'avance du coffre : accepté", EpochVerdict.OK, g.check(4))
+        assertEquals(EpochVerdict.OLD_COPY, g.check(2))
+        assertEquals(3L, g.deviceEpoch())
+        // L'époque de l'appareil ne recule jamais.
+        g.record(1)
+        assertEquals(3L, g.deviceEpoch())
+    }
+
+    /**
+     * B6 : ancien coffre **et** ancien fichier d'époque remis ensemble — la clé du keystore de cette
+     * époque a été détruite à l'avance suivante, le fichier ne se lit plus : avertissement.
+     */
+    @Test
+    fun an_old_vault_with_its_old_epoch_file_is_detected_because_the_key_is_gone() {
+        val keys = FakeEpochKeys()
+        val file = java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }
+        val g = EpochGuard(file, keys)
+        g.record(1)
+        val old = file.readBytes()
+        g.record(2)
+        assertEquals("une seule clé à la fois", setOf(2L), keys.keys.keys)
+        file.writeBytes(old)
+        assertNull(g.deviceEpoch())
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(1))
+        // Fichier supprimé, altéré ou tronqué : même avertissement dès que le coffre a déjà une époque.
+        file.delete()
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(1))
+        g.record(2)
+        val good = file.readBytes()
+        file.writeBytes(good.copyOf(good.size - 1))
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(2))
+        file.writeBytes(good.also { it[5] = (it[5] + 1).toByte() })
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(2))
+    }
+
+    /** B6 : un keystore qui refuse de créer la clé ne bloque rien et ne laisse aucun fichier à moitié écrit. */
+    @Test
+    fun a_keystore_refusal_leaves_the_epoch_memory_unchanged() {
+        val keys = FakeEpochKeys()
+        val g = guard(keys)
+        g.record(1)
+        keys.refuse = true
+        assertFalse(g.record(2))
+        assertEquals(1L, g.deviceEpoch())
+        assertEquals(setOf(1L), keys.keys.keys)
+    }
 }

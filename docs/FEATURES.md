@@ -515,6 +515,16 @@ Tor), dans son propre processus.
   le **nombre** de ponts en service, jamais leurs adresses. **Refusés par construction** : tout
   transport enfichable (obfs4, Snowflake, webtunnel) — aucun exécutable auxiliaire, aucune
   bibliothèque WebRTC (règles 11 et D12 intactes ; l'option `pt-client` d'Arti n'est pas compilée).
+- **Ancienne copie du coffre annoncée à l'ouverture** (B6, RT-14 ; `VaultEpoch.kt`, liaisons
+  `vault_epoch`, `touch_vault_epoch`, `advance_vault_epoch`) : le coffre porte une époque qui avance à
+  chaque effacement volontaire (contact supprimé ou expiré, groupe quitté, « renouveler toutes mes
+  files ») et au plus une fois par jour ; l'application en garde une copie hors du coffre
+  (`noBackupFilesDir/vault_epoch`, scellée par une clé du keystore propre à l'époque, l'ancienne clé
+  étant détruite à chaque avance). À l'ouverture, si le coffre est plus ancien que cette copie, ou si
+  la copie a disparu ou ne se lit plus, une fenêtre le dit et propose « Continuer avec ce coffre » ou
+  « Verrouiller ». Rien n'est effacé, l'ouverture n'est jamais refusée, rien n'est envoyé. L'époque
+  n'est pas une préférence : l'application ne peut ni la lire ni l'écrire par `set_preference`
+  (préfixe `vault.` réservé).
 - Pas encore dans l'application : choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.

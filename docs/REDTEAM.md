@@ -30,7 +30,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-11 | Arrêt brutal après un envoi → réutilisation d'une clé de message au redémarrage | moyenne | corrigé | `vault_attacks::rt11_*` |
 | RT-12 | Groupe : un membre retiré garde la clé d'envoi des boîtes des autres (dépôts parasites) | moyenne | **corrigé** (clé d'envoi par époque MLS) | `core/src/group/tests/mod.rs::rt12_a_removed_member_can_no_longer_deposit_in_the_inboxes` |
 | RT-13 | Relais redémarré : files perdues, client silencieux (la relève « refusée » passait pour une file vide) | moyenne | corrigé (signalement, puis rétablissement automatique si l’autre sens a tenu) | `restart_attacks::rt13_*` |
-| RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **ouvert** (limite documentée) | `vault_attacks::rt14_*` |
+| RT-14 | Coffre : retour à une ancienne copie (contact supprimé qui réapparaît) non détecté | basse | **atténué** : détecté et annoncé à l'ouverture (époque du coffre) ; jamais essayé sur un vrai keystore | `vault_attacks::rt14_*`, `UnitTest` (`EpochGuard`), `AppTest` |
 | RT-15 | Métadonnées : un relais qui héberge les deux files relie une conversation par l'heure des dépôts, malgré le bruit, en une semaine | haute | **corrigé** en Discret et Équilibré (facteur) ; Rapide et groupes : risque accepté, signalé | `metadata_correlation::rt15_*` |
 | RT-16 | Relais de réveil : nombre de pushs envoyés en même temps non borné (des milliers de connexions HTTPS sortantes d'un coup) | moyenne | corrigé | `wake/tests/server.rs::concurrent_pushes_are_capped` |
 | RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **atténué** (sens séparés, renouvellement quotidien décalé, relance au démarrage ; leurres en option) | `outage_correlation::rt17_*`, `courier::spares_*`, `courier::a_retired_queue_*`, `courier::decoy_pauses_*`, `core/tests/courier.rs` |
@@ -243,21 +243,36 @@ de poignée de main (cible `handshake`) avec le nouveau type.
 invitation nécessaire (d'où la recommandation de relais différents par sens). Les messages déposés
 pendant la panne sont perdus. Boîtes de groupe : ni signalement ni rétablissement.
 
-### RT-14 — Retour en arrière du coffre (basse, ouvert)
+### RT-14 — Retour en arrière du coffre (basse, atténué : détecté et annoncé)
 
-**Scénario.** Un attaquant qui a copié le fichier du coffre (sauvegarde de l'appareil, accès physique
-déverrouillé) le remet plus tard à la place du fichier courant. Le coffre chiffré et authentifié par
-SQLCipher s'ouvre : c'est un état légitime, simplement ancien.
-**Résultat.** Un contact supprimé réapparaît, avec son historique (test `rt14_open_finding_*`, qui
-affirme que l'attaque réussit aujourd'hui). Modifier ou tronquer le fichier, en revanche, ne donne
-jamais un état différent : erreur, ou état identique quand l'octet touché est dans une page libre
-(test `tampered_or_truncated_vault_never_yields_a_different_state`, toutes les pages, troncatures).
-**Pourquoi c'est bas et ouvert.** Il faut déjà le fichier **et** la phrase de passe **et** le secret du
-keystore matériel de l'appareil (clé du coffre = Argon2id + secret du keystore) ; le ratchet libsignal
-d'une ancienne copie est désynchronisé (les messages chiffrés avec d'anciennes clés sont refusés par les
-contacts, pas de réutilisation de clé côté pair) ; la copie automatique est désactivée
-(`allowBackup=false`). Une protection réelle exige un compteur monotone matériel (pas d'API Android
-portable sans Play Services) : noté pour l'audit externe.
+**Scénario.** Un attaquant qui a copié le fichier du coffre (accès physique déverrouillé, accès système)
+le remet plus tard à la place du fichier courant. Le coffre chiffré et authentifié par SQLCipher
+s'ouvre : c'est un état légitime, simplement ancien. Un contact supprimé réapparaît avec son historique.
+Modifier ou tronquer le fichier, en revanche, ne donne jamais un état différent (test
+`tampered_or_truncated_vault_never_yields_a_different_state`).
+**Avant.** Rien ne le signalait (ancien test `rt14_open_finding_*`, qui affirmait que l'attaque passait
+inaperçue).
+**Parade (B6, étude `docs/studies/P4_7_RETOUR_ARRIERE_COFFRE.md`).** Le coffre porte une **époque** qui
+avance à chaque effacement volontaire (contact supprimé ou expiré, groupe quitté, « renouveler toutes
+mes files ») et au plus une fois par jour. L'application en garde une copie **hors du coffre**, dans un
+fichier scellé par une clé du keystore propre à cette époque ; à chaque avance, la clé précédente est
+détruite. À l'ouverture :
+
+| L'attaquant remet… | Résultat | Test |
+|---|---|---|
+| l'ancien coffre seul | **annoncé** : époque du coffre plus ancienne que celle de l'appareil | `rt14_a_rolled_back_vault_carries_an_older_epoch` (cœur), `an_old_vault_alone_is_detected_by_its_epoch`, `an_old_copy_of_the_vault_is_announced_at_unlock` |
+| l'ancien coffre et l'ancien fichier d'époque | **annoncé** : la clé de cette époque n'existe plus, le fichier ne se lit pas | `an_old_vault_with_its_old_epoch_file_is_detected_because_the_key_is_gone` (keystore simulé) |
+| le coffre, après avoir supprimé le fichier d'époque | **annoncé** (« le téléphone ne retrouve plus la trace ») | même test, `a_lost_epoch_memory_is_announced_at_unlock` |
+| l'ancien coffre, l'ancien fichier **et** l'ancien contenu du keystore | **non couvert** | — |
+
+L'application **avertit** et laisse choisir (continuer avec ce coffre, ou le refermer) ; elle ne refuse
+jamais d'ouvrir, pour qu'un défaut du keystore n'enferme personne dehors.
+**Limites.** Une copie faite depuis la dernière avance d'époque est acceptée (au plus un jour, et rien
+d'effacé depuis ne peut réapparaître). La destruction d'une clé n'a été exercée que sur un keystore
+simulé : sur un téléphone, elle dépend du matériel (StrongBox ou TEE) — `docs/DEVICE_TESTING.md` §15.
+Écart par rapport à l'étude : le secret d'appareil n'est **pas** réenveloppé à chaque époque (un défaut
+du keystore à ce moment rendrait le coffre illisible) ; conséquence, la deuxième ligne du tableau
+donne un avertissement et non un coffre qui ne s'ouvre pas.
 
 ### RT-15 — Corrélation des dépôts par l'heure (haute, corrigé en Discret et Équilibré)
 

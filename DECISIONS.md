@@ -2115,3 +2115,27 @@ ajouts se suivent ligne à ligne. La boucle a tourné sur l'arbre combiné. Les 
 produit deux commits intermédiaires jamais compilés ni testés. Choix : **un commit pour les trois**,
 dont le message détaille chaque tâche. B2, B3, B6, B7 et l'étude C ont chacun le leur.
 
+## Tout coder en local — B6 : retour en arrière du coffre (RT-14)
+
+- **Époque du coffre** : deux réglages réservés (`vault.epoch`, `vault.epoch_at`) dans la table des
+  préférences du coffre ; le préfixe `vault.` est refusé par `set_preference` / `preference`
+  (l'application ne peut pas fausser l'époque). Pas de nouvelle table ni de changement de schéma.
+- L'époque avance dans la liaison (`ffi/src/lib.rs`) : contact supprimé, contact expiré, groupe quitté,
+  « renouveler toutes mes files », et au plus une fois par jour à l'ouverture (`touch_vault_epoch`).
+  Horloge reculée : on avance aussi.
+- **Écart assumé par rapport à l'étude P4_7** : le secret d'appareil n'est pas réenveloppé à chaque
+  époque. Un fichier séparé (`vault_epoch`) est scellé par une clé du keystore propre à l'époque
+  (AES-256-GCM du fournisseur Android, époque en données associées) ; la clé précédente est détruite à
+  chaque avance. Raison : un défaut du keystore pendant un changement de clé du secret d'appareil
+  rendrait le coffre illisible, et rien de cela n'est vérifiable sans téléphone. Conséquence : ancien
+  coffre + ancien fichier = avertissement, pas refus d'ouvrir.
+- **Avertir, jamais refuser** (réponse du propriétaire à l'étude) : fenêtre « Continuer avec ce coffre »
+  / « Verrouiller ». « Continuer » fait passer l'époque du coffre au-delà de celle de l'appareil.
+- Clé d'époque **sans** `setUnlockedDeviceRequired` : le contrôle a lieu application ouverte, téléphone
+  déverrouillé ; cette contrainte n'ajouterait qu'un risque de refus. StrongBox si disponible, sinon TEE.
+- Aucune cryptographie maison : AES-GCM du keystore Android, comme pour le secret d'appareil.
+- **Test modifié (règle 6)** : `rt14_open_finding_vault_rollback_is_not_detected` affirmait que le
+  retour en arrière passait inaperçu. Il devient `rt14_a_rolled_back_vault_carries_an_older_epoch`, qui
+  affirme que l'ancienne copie porte une époque plus petite que celle vue par l'appareil. Le fait de
+  départ reste vérifié dans le test (le contact supprimé réapparaît).
+

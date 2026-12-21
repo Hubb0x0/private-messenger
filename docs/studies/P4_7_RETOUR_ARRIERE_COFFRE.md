@@ -75,3 +75,19 @@ devient un test qui affirme qu'elle est détectée (changement de test à noter 
 1. Faire cette détection maintenant, ou laisser RT-14 ouvert et documenté (gravité basse) ?
 2. En cas de détection : avertir (recommandé) ou refuser d'ouvrir ?
 3. Changement d'époque aussi une fois par jour (recommandé) ou seulement aux suppressions ?
+
+## Suite : codé (B6, « tout coder en local »)
+
+Réponses du propriétaire : faire la détection (ce qui est faisable sans téléphone), avertir, avance
+quotidienne. Codé : époque dans le coffre (`vault_epoch`, `touch_vault_epoch`, `advance_vault_epoch`),
+`EpochGuard` côté Android, fenêtre d'avertissement. Écarts par rapport à la conception ci-dessus :
+
+| Étude | Codé | Pourquoi |
+|---|---|---|
+| le **secret d'appareil** est réenveloppé par une clé propre à l'époque | le secret d'appareil ne bouge pas ; un **fichier d'époque séparé** est scellé par la clé de l'époque | un défaut du keystore pendant le changement de clé aurait rendu le coffre illisible ; non vérifiable sans téléphone |
+| ancien coffre + ancien fichier : le coffre **ne s'ouvre pas** | **avertissement** (« ne retrouve plus la trace ») | conséquence de la ligne précédente |
+| choix « continuer » ou « effacer ce coffre » | « continuer » ou « verrouiller » | pas de nouveau bouton d'effacement sans demande |
+| changement d'époque à l'expiration d'un contact inactif | fait dans le coffre ; l'appareil le retient au rafraîchissement suivant | — |
+
+Reste pour les tests sur appareil : `docs/DEVICE_TESTING.md` §15 (destruction réelle des clés, durée,
+mises à jour du système).

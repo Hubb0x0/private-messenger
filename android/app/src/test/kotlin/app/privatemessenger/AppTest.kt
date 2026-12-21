@@ -1711,4 +1711,58 @@ class AppTest {
         const val OTHER_RELAY = "234567abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.onion:5223"
         const val WAKE_RELAY = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba765432.onion:5224"
     }
+
+    /**
+     * B6 (RT-14) : une suppression fait avancer l'époque du coffre, que l'appareil retient. Si une
+     * ancienne copie du coffre est remise, l'ouverture l'annonce ; « continuer » fait passer le coffre
+     * au-delà de l'époque connue, et l'avertissement ne revient pas.
+     */
+    @Test
+    fun an_old_copy_of_the_vault_is_announced_at_unlock() {
+        onboard()
+        assertNull(model.rollback)
+        val first = app.epochs.deviceEpoch()!!
+        assertEquals(app.factory.state.epoch.toLong(), first)
+        val contact = addContact()
+        rule.runOnUiThread { model.deleteContact(contact) }
+        rule.waitForIdle()
+        val seen = app.epochs.deviceEpoch()!!
+        assertTrue("la suppression fait avancer l'époque retenue", seen > first)
+        click("lock")
+
+        // Ancienne copie du coffre remise à la place.
+        app.factory.state.epoch = first.toULong()
+        type("passphrase", PASS)
+        click("unlock")
+        rule.onNodeWithTag("rollback-text").assertTextContains("ancienne copie", substring = true)
+        assertEquals("rien n'est retenu avant le choix", seen, app.epochs.deviceEpoch())
+        // Refermer est proposé, et l'avertissement revient à l'ouverture suivante.
+        click("rollback-lock")
+        assertFalse(model.unlocked)
+        type("passphrase", PASS)
+        click("unlock")
+        click("rollback-continue")
+        rule.onNodeWithTag("rollback-text").assertDoesNotExist()
+        assertTrue(app.factory.state.epoch.toLong() > seen)
+        assertEquals(app.factory.state.epoch.toLong(), app.epochs.deviceEpoch())
+        click("lock")
+        type("passphrase", PASS)
+        click("unlock")
+        assertNull(model.rollback)
+        rule.onNodeWithTag("rollback-text").assertDoesNotExist()
+    }
+
+    /** B6 : la trace de l'appareil a disparu alors que le coffre a déjà une époque — autre avertissement. */
+    @Test
+    fun a_lost_epoch_memory_is_announced_at_unlock() {
+        onboard()
+        click("lock")
+        app.epochs.reset()
+        type("passphrase", PASS)
+        click("unlock")
+        rule.onNodeWithTag("rollback-text").assertTextContains("ne retrouve plus la trace", substring = true)
+        click("rollback-continue")
+        assertNull(model.rollback)
+        assertEquals(app.factory.state.epoch.toLong(), app.epochs.deviceEpoch())
+    }
 }

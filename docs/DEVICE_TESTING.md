@@ -273,3 +273,26 @@ Jamais exécuté sur appareil, et **jamais connecté à un vrai pont**. À véri
    dans la capture ; « Retirer les ponts » rétablit la connexion ordinaire.
 4. Redémarrage du téléphone avec des ponts enregistrés : la première connexion passe déjà par le pont.
 5. Ligne obfs4 collée : refus avec message clair, rien ne change.
+
+## 15. Ancienne copie du coffre (tout coder en local, B6)
+
+Jamais exécuté sur appareil : la logique est testée avec un keystore simulé. Sur un téléphone (noter
+modèle, version d'Android, StrongBox ou TEE) ; les étapes 3 à 5 demandent un accès au stockage privé de
+l'application (appareil de test débogable ou rooté) :
+
+1. Créer un compte, ouvrir, verrouiller, rouvrir plusieurs fois : aucun avertissement. Mesurer le temps
+   ajouté à la première ouverture du jour (création d'une clé ; StrongBox peut prendre plusieurs
+   secondes).
+2. Supprimer un contact, verrouiller, rouvrir : aucun avertissement.
+3. Copier `no_backup/vault/` ; supprimer un contact ; verrouiller ; remettre la copie ; rouvrir :
+   la fenêtre « Ce coffre n'est pas le plus récent » (« ancienne copie ») apparaît ; « Verrouiller »
+   referme ; à la réouverture, « Continuer avec ce coffre » : le contact supprimé est revenu, et
+   l'avertissement ne revient pas aux ouvertures suivantes.
+4. Même essai en copiant et remettant aussi `no_backup/vault_epoch` : la fenêtre apparaît avec le texte
+   « ne retrouve plus la trace » (la clé de l'ancienne époque a été détruite). **Si aucune fenêtre
+   n'apparaît, la clé n'a pas été détruite par ce keystore : à signaler.**
+5. Supprimer seulement `no_backup/vault_epoch` : même fenêtre.
+6. Mise à jour du système, redémarrage, changement de code d'écran : aucun avertissement injustifié
+   (un avertissement à chaque ouverture signifierait que ce keystore refuse ou perd les clés d'époque).
+7. Coffre créé par une version d'avant B6, puis mise à jour de l'application : aucune fenêtre à la
+   première ouverture.
