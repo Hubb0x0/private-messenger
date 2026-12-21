@@ -24,6 +24,22 @@ impl Messenger {
         relay: &RelayAddress,
         now: u64,
     ) -> Result<Invitation> {
+        Ok(self.invite_as(link, relay, now, "", None)?.1)
+    }
+
+    /// Invitation dont le futur contact reçoit d'avance un nom et, pour une présentation (B1), le nom
+    /// de la personne qui présente.
+    pub(super) fn invite_as(
+        &mut self,
+        link: &mut dyn RelayLink,
+        relay: &RelayAddress,
+        now: u64,
+        name: &str,
+        introduced_by: Option<String>,
+    ) -> Result<(ContactId, Invitation)> {
+        if name.len() > MAX_NAME_LEN {
+            return Err(Error::Malformed);
+        }
         let recv = create_queue(link, relay, self.queue_lifetime)?;
         let expires_at = now.saturating_add(INVITATION_TTL_SECS);
         let bundle = self.client.prekey_bundle()?;
@@ -34,10 +50,11 @@ impl Messenger {
             recv.key.clone(),
             bundle.clone(),
         )?;
+        let contact = ContactId::random()?;
         self.contacts.insert(
-            ContactId::random()?,
+            contact.clone(),
             Contact {
-                name: String::new(),
+                name: name.to_owned(),
                 bundle: Some(bundle),
                 stage: Stage::Invited { expires_at },
                 recv,
@@ -51,10 +68,11 @@ impl Messenger {
                 wake_told: None,
                 upkeep: Upkeep::new(now),
                 fast: false,
+                introduced_by,
                 step: None,
             },
         );
-        Ok(invitation)
+        Ok((contact, invitation))
     }
 
     /// Accepte une invitation : crée la file de réponse sur `my_relay` et envoie la demande. Si
@@ -124,6 +142,7 @@ impl Messenger {
                         upkeep: Upkeep::new(now),
                         step,
                         fast: false,
+                        introduced_by: None,
                     },
                 );
                 Ok(contact)

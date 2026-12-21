@@ -80,6 +80,19 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   matériel limite les attaques hors ligne mais pas les attaques sur l'appareil lui-même si le keystore est
   contourné).
 
+### Présentation de contacts par un tiers (B1)
+
+- **Scénario** : A présente B à C. A est honnête, ou non.
+- **Garanti** : rien ne se passe sans le geste de chacun ; aucun message reçu ne crée de file ni
+  n'envoie quoi que ce soit ; un contact présenté n'est jamais « vérifié » sans QR ; A ne lit pas une
+  conversation née d'une présentation honnête ; un relais ne voit qu'une invitation ordinaire.
+- **Non garanti, par principe** : A peut se placer entre B et C au moment de la présentation (il est
+  leur seul canal) et relayer leurs messages. Parade : la comparaison des numéros de sécurité par QR,
+  en personne, échoue alors. L'application l'affiche avant l'acceptation et par un bandeau permanent.
+- **Métadonnées** : A apprend qui a accepté ; B et C apprennent le nom que A donne à chacun.
+- Détails : `docs/PROTOCOL.md` §6.1, `docs/studies/C1_PRESENTATIONS.md`, tests
+  `core/tests/introductions.rs`.
+
 ### A4 — Contact qui devient inactif (clés laissées à l'abandon)
 - **Capacités** : l'appareil d'un contact inactif est perdu/compromis plus tard ; ses clés anciennes
   permettraient de lire ou d'injecter des messages.
@@ -298,7 +311,7 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
-- **Fonctions absentes** : export de sauvegarde ; dans les groupes, pièces jointes, messages vocaux et
+- **Fonctions absentes** : dans les groupes, pièces jointes, messages vocaux et
   messages éphémères.
 - **Composants ajoutés par les bibliothèques** : `ProfileInstallReceiver` (androidx, protégé par la
   permission système `DUMP`) et fournisseur d'initialisation androidx ; aucun ne reçoit de données du
@@ -438,3 +451,58 @@ Risques et atténuations :
   appareils à la durée choisie par son expéditeur. Un contact peut toujours changer la durée de la
   conversation (réglage visible dans l'historique) : la durée éphémère ne protège pas d'un contact qui
   garde les messages.
+
+## Sauvegarde chiffrée manuelle (B4)
+
+Ce que la sauvegarde protège et ne protège pas :
+
+- **Qui a le fichier sans les six mots ne lit rien** : clé dérivée par Argon2id (128 Mio, 3 passes) d'une
+  phrase tirée au hasard parmi 7 776⁶ ≈ 2⁷⁷ ; chiffrement authentifié XChaCha20-Poly1305 ; tout octet
+  modifié est refusé. La taille est arrondie par paliers : elle ne donne qu'un ordre de grandeur du
+  volume.
+- **Qui a le fichier et les six mots lit tout l'historique sauvegardé**, sans le téléphone, sans la
+  phrase du coffre, sans le keystore. C'est le prix d'une sauvegarde : elle sort du périmètre protégé par
+  le matériel. D'où : désactivée par défaut, phrase générée (pas choisie), affichée une seule fois.
+- **Le fichier est reconnaissable** (en-tête « PMBK ») : il prouve l'usage de l'application.
+- **Aucune clé n'y figure** : un fichier volé ne permet ni de lire les messages futurs, ni de se faire
+  passer pour l'utilisateur, ni de relire le trafic enregistré (règles A1, A2, B5 intactes).
+- **Les messages éphémères et les contenus à vue unique n'y entrent jamais** : un fichier exporté ne doit
+  pas leur survivre. Un fichier forgé qui en contiendrait est filtré à la restauration.
+- **Une sauvegarde fige ce que l'utilisateur ou ses contacts effaceront plus tard** : un message
+  « supprimé pour tous » après l'export reste dans le fichier. Limite inhérente, affichée nulle part
+  ailleurs qu'ici : à ajouter à l'écran si le propriétaire le souhaite.
+- **La restauration ne crée ni contact ni clé** : une archive ne peut rien envoyer ; un fichier forgé par
+  quelqu'un qui connaît la phrase ne peut qu'ajouter des conversations en lecture seule, marquées comme
+  archives.
+- Limites de cette première version : la phrase du coffre n'est **pas redemandée** avant un export
+  (quelqu'un qui tient le téléphone déverrouillé et l'application ouverte peut exporter ; il peut aussi
+  tout lire à l'écran) ; la phrase de six mots traverse la mémoire de l'interface (chaîne Kotlin non
+  effaçable) le temps de l'affichage ; le fichier complet est en mémoire pendant l'export (32 Mio au
+  plus). Non vérifié sur appareil : le sélecteur de fichiers du système et ce que le fournisseur de
+  documents choisi fait du fichier (un nuage, par exemple — le texte de l'écran ne le déconseille pas
+  encore explicitement).
+
+## Ponts Tor simples (B5, étape 1)
+
+- **Ce que cela apporte** : le téléphone ne se connecte plus à une entrée de Tor de la liste publique.
+  Un observateur qui se contente de comparer les adresses jointes à cette liste ne voit plus « Tor » ;
+  un blocage par liste d'adresses est contourné.
+- **Ce que cela n'apporte pas** : le trafic vers un pont simple **n'est pas déguisé** ; une inspection
+  du trafic (forme de la poignée de main TLS de Tor, taille des cellules) le reconnaît. Seuls les
+  transports enfichables (obfs4…) y répondent ; ils ne sont pas pris en charge (décision du
+  propriétaire : étape 1 seulement).
+- **Le pont connaît l'adresse IP de l'utilisateur**, comme toute entrée de Tor ; il ne voit ni les
+  relais de messagerie joints ni le contenu. Un pont tenu par l'adversaire sait donc que cette adresse
+  utilise Tor, et quand.
+- **Pas de repli** : si aucun pont ne répond, Tor ne démarre pas (l'application affiche « connexion à
+  Tor… ») ; elle ne retombe jamais sur une connexion directe sans que l'utilisateur retire les ponts.
+- **Provenance des ponts** : à la charge de l'utilisateur. Une ligne de pont donnée par l'adversaire
+  le fait passer par un pont de l'adversaire (qui voit son IP et l'heure, rien d'autre) ; l'écran le dit
+  (« un pont connaît votre adresse IP »).
+- **Sur l'appareil** : les lignes sont dans un fichier du facteur scellé par le keystore (même clé que
+  son état) ; elles ne sont ni journalisées ni réaffichées. Qui lit ce fichier avec les droits de
+  l'application apprend quels ponts sont utilisés.
+- Ne change rien à ce que voient les relais de messagerie (règle F18, RT-15, RT-17 inchangés).
+- **Non vérifié** : aucune connexion réelle par un pont n'a été faite (ni ici, ni sur émulateur, ni sur
+  téléphone) ; seuls l'analyse des lignes, la construction du client Arti hors ligne et le parcours du
+  réglage sont testés.

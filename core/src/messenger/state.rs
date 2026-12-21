@@ -315,6 +315,9 @@ pub(super) struct Contact {
     /// Conversation réglée sur Rapide par l'utilisateur (rythme par conversation) : ses files suivent
     /// le rythme Rapide du facteur, quel que soit le rythme général. Réglage local, jamais transmis.
     pub(super) fast: bool,
+    /// Contact né d'une présentation (B1) : nom de la personne qui l'a présenté, tel qu'il était à ce
+    /// moment. Sert à la mention « présenté par …, non vérifié en personne » ; ne vaut jamais vérification.
+    pub(super) introduced_by: Option<String>,
 }
 
 impl Stage {
@@ -416,6 +419,13 @@ impl Contact {
         self.upkeep.write(w)?;
         Step::write_opt(self.step.as_ref(), w)?;
         w.bool(self.fast);
+        match &self.introduced_by {
+            None => w.u8(0),
+            Some(name) => {
+                w.u8(1);
+                w.str(name)?;
+            }
+        }
         Ok(())
     }
 
@@ -464,6 +474,17 @@ impl Contact {
             upkeep: Upkeep::read(r)?,
             step: Step::read_opt(r)?,
             fast: r.bool()?,
+            introduced_by: match r.u8()? {
+                0 => None,
+                1 => {
+                    let by = r.str()?;
+                    if by.len() > MAX_NAME_LEN {
+                        return Err(Error::Corrupted);
+                    }
+                    Some(by.to_owned())
+                }
+                _ => return Err(Error::Corrupted),
+            },
         };
         // Une étape en attente n'existe que dans les états de reprise, et inversement.
         let resuming = matches!(

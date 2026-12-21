@@ -17,11 +17,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pm_core::backup::{self, Backup, BackupPhrase};
 use pm_core::group::{GROUP_ID_LEN, GroupId};
 use pm_core::invitation::Invitation;
 use pm_core::keys::KdfParams;
-use pm_core::message::{AppMessage, AttachmentKind, Body, MessageId};
-use pm_core::messenger::{Event, Messenger, OutgoingAttachment, RelayAddress, RelayLink};
+use pm_core::message::{AppMessage, AttachmentKind, Body, IntroId, MessageId};
+use pm_core::messenger::{
+    Event, Introduction, Messenger, OutgoingAttachment, ReceivedState, RelayAddress, RelayLink,
+};
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
 use pm_core::store::{Store, StoredGroupMessage, StoredMessage};
@@ -267,6 +270,61 @@ pub struct ContactView {
     pub ephemeral_secs: u32,
     /// Conversation réglée sur Rapide (rythme par conversation) : dépôt immédiat, aucun message factice.
     pub fast: bool,
+    /// Contact né d'une présentation : nom de la personne qui l'a présenté (`None` : ajouté
+    /// directement). L'application affiche « présenté par …, non vérifié en personne » tant que
+    /// `verified` est faux ; ce champ ne vaut jamais vérification.
+    pub introduced_by: Option<String>,
+}
+
+/// Étape d'une présentation de contacts, vue de cet appareil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum IntroductionState {
+    /// Lancée ici : on attend l'accord des deux personnes.
+    Sent,
+    /// Lancée ici : les deux ont accepté, il reste à transmettre l'invitation
+    /// ([`PrivateMessenger::forward_introduction`]).
+    ReadyToForward,
+    /// Reçue : l'utilisateur doit accepter ou refuser.
+    Proposed,
+    /// Reçue et acceptée : l'invitation n'est pas encore arrivée.
+    Waiting,
+    /// Reçue : l'invitation est arrivée, il reste à l'utiliser
+    /// ([`PrivateMessenger::finish_introduction`]).
+    ReadyToFinish,
+}
+
+/// Présentation de contacts en cours.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IntroductionView {
+    /// Identifiant de la présentation (hex).
+    pub id: String,
+    /// Étape.
+    pub state: IntroductionState,
+    /// Présentation reçue : le contact qui présente. Présentation lancée ici : le premier contact.
+    pub contact: String,
+    /// Présentation lancée ici : le second contact.
+    pub other: Option<String>,
+    /// Présentation reçue : nom que le contact donne à la personne présentée (vide sinon).
+    pub name: String,
+}
+
+/// Sauvegarde chiffrée qui vient d'être produite.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BackupExport {
+    /// Phrase de six mots, tirée au hasard : à montrer **une seule fois** à l'utilisateur, jamais
+    /// enregistrée. Sans elle, le fichier est illisible.
+    pub phrase: String,
+    /// Fichier chiffré, à écrire là où l'utilisateur le choisit.
+    pub file: Vec<u8>,
+}
+
+/// Conversation archivée (restaurée d'une sauvegarde) : lecture seule, sans clé ni file.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ArchiveView {
+    /// Identifiant local (hex) ; sert à lire l'historique ([`PrivateMessenger::history`]).
+    pub id: String,
+    /// Nom que portait le contact au moment de la sauvegarde.
+    pub name: String,
 }
 
 /// Taille maximale du contenu d'un QR transmis au cœur (= longueur maximale d'un lien d'invitation) ;
@@ -439,6 +497,12 @@ pub enum MessengerEvent {
     },
     /// Le relais de réveil a oublié l'inscription : réveils désactivés (à réactiver si souhaité).
     WakeLost,
+    /// Une présentation de contacts attend un geste de l'utilisateur
+    /// ([`PrivateMessenger::introductions`]).
+    Introduction {
+        /// Contact dont vient le message.
+        contact: String,
+    },
 }
 
 /// Messagerie d'un utilisateur : coffre chiffré, état, lien vers les relais.
@@ -497,6 +561,10 @@ fn contact_id(s: &str) -> Result<ContactId> {
 
 fn group_id(s: &str) -> Result<GroupId> {
     Ok(GroupId::from_bytes(unhex::<GROUP_ID_LEN>(s)?))
+}
+
+fn intro_id(s: &str) -> Result<IntroId> {
+    Ok(IntroId::from_bytes(unhex(s)?))
 }
 
 fn message_id(s: &str) -> Result<MessageId> {
@@ -887,6 +955,9 @@ fn record_event(
             }
         }
         Event::WakeLost => MessengerEvent::WakeLost,
+        Event::Introduction { contact } => MessengerEvent::Introduction {
+            contact: hex(contact.as_bytes()),
+        },
         // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
         #[allow(unreachable_patterns)]
         _ => return Ok(None),
@@ -1267,6 +1338,7 @@ impl PrivateMessenger {
             let name = inner.messenger.name(&c)?.to_owned();
             let ephemeral_secs = inner.messenger.ephemeral(&c)?;
             let fast = inner.messenger.is_fast(&c)?;
+            let introduced_by = inner.messenger.introduced_by(&c)?.map(str::to_owned);
             let client = inner.messenger.client_mut();
             let (verified, identity_changed) = if connected {
                 (
@@ -1284,6 +1356,7 @@ impl PrivateMessenger {
                 identity_changed,
                 ephemeral_secs,
                 fast,
+                introduced_by,
             });
         }
         Ok(out)
@@ -1392,6 +1465,168 @@ impl PrivateMessenger {
     pub fn set_contact_fast(&self, contact: String, fast: bool) -> Result<()> {
         let c = contact_id(&contact)?;
         self.run(|i| Ok(i.messenger.set_fast(&c, fast)?))
+    }
+
+    /// Produit une sauvegarde chiffrée **manuelle** de l'historique durable des conversations 1-à-1
+    /// (texte, et pièces jointes si `with_attachments`). Jamais de clé, de message éphémère, de pièce
+    /// jointe à vue unique ni d'historique de groupe. La phrase est tirée au hasard à chaque export.
+    /// `InvalidInput` si la sauvegarde dépasse la taille maximale (exporter alors sans pièces jointes).
+    pub fn export_backup(&self, with_attachments: bool) -> Result<BackupExport> {
+        let inner = self.lock()?;
+        let mut conversations = Vec::new();
+        for c in inner.messenger.contacts() {
+            let name = inner.messenger.name(&c)?.to_owned();
+            conversations.push((c, name));
+        }
+        let content = backup::collect(&inner.store, &conversations, with_attachments, now())?;
+        let phrase = BackupPhrase::generate()?;
+        let file = content.seal(&phrase, backup::export_params()?)?;
+        Ok(BackupExport {
+            phrase: phrase.expose().to_owned(),
+            file,
+        })
+    }
+
+    /// Restaure une sauvegarde sous forme de conversations archivées, en lecture seule : aucun contact,
+    /// aucune clé, aucune file n'est créé. Renvoie le nombre de conversations restaurées.
+    /// `WrongCredentials` si la phrase ne convient pas (ou si le fichier a été altéré) ; `InvalidInput`
+    /// si ce n'est pas une sauvegarde ou si la phrase n'est pas faite de six mots de la liste.
+    pub fn import_backup(&self, file: Vec<u8>, phrase: String) -> Result<u32> {
+        let phrase = Zeroizing::new(phrase);
+        let phrase = BackupPhrase::parse(&phrase)?;
+        let content = Backup::open(&file, &phrase).map_err(|e| match e {
+            pm_core::Error::Decryption => MessengerError::WrongCredentials,
+            e => e.into(),
+        })?;
+        let inner = self.lock()?;
+        let restored = backup::restore(&inner.store, &content)?;
+        u32::try_from(restored).map_err(|_| MessengerError::Internal)
+    }
+
+    /// Conversations archivées.
+    pub fn archives(&self) -> Result<Vec<ArchiveView>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .store
+            .archives()?
+            .into_iter()
+            .map(|(id, name)| ArchiveView {
+                id: hex(id.as_bytes()),
+                name,
+            })
+            .collect())
+    }
+
+    /// Efface définitivement une conversation archivée.
+    pub fn delete_archive(&self, archive: String) -> Result<()> {
+        let id = contact_id(&archive)?;
+        let inner = self.lock()?;
+        Ok(inner.store.delete_archive(&id)?)
+    }
+
+    /// Présentations de contacts en cours (lancées ici, puis reçues).
+    pub fn introductions(&self) -> Result<Vec<IntroductionView>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .messenger
+            .introductions(now())
+            .into_iter()
+            .map(|i| match i {
+                Introduction::Made {
+                    id,
+                    first,
+                    second,
+                    ready,
+                } => IntroductionView {
+                    id: hex(id.as_bytes()),
+                    state: if ready {
+                        IntroductionState::ReadyToForward
+                    } else {
+                        IntroductionState::Sent
+                    },
+                    contact: hex(first.as_bytes()),
+                    other: Some(hex(second.as_bytes())),
+                    name: String::new(),
+                },
+                Introduction::Received {
+                    id,
+                    from,
+                    name,
+                    state,
+                } => IntroductionView {
+                    id: hex(id.as_bytes()),
+                    state: match state {
+                        ReceivedState::Proposed => IntroductionState::Proposed,
+                        ReceivedState::Waiting => IntroductionState::Waiting,
+                        ReceivedState::Ready => IntroductionState::ReadyToFinish,
+                    },
+                    contact: hex(from.as_bytes()),
+                    other: None,
+                    name,
+                },
+            })
+            .collect())
+    }
+
+    /// Propose à deux contacts connectés d'entrer en contact (geste de l'utilisateur). Chacun reçoit
+    /// le nom local de l'autre ; `first` créera l'invitation s'il accepte. Renvoie l'identifiant de
+    /// la présentation. Limite à connaître : celui qui présente pourrait s'interposer ; seule la
+    /// vérification par QR entre les deux personnes l'exclut.
+    pub fn introduce(&self, first: String, second: String) -> Result<String> {
+        let (a, b) = (contact_id(&first)?, contact_id(&second)?);
+        self.run(|i| {
+            let id = i.messenger.introduce(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &a,
+                &b,
+                now(),
+            )?;
+            Ok(hex(id.as_bytes()))
+        })
+    }
+
+    /// Accepte une présentation reçue (geste de l'utilisateur) ; `my_relay` héberge l'invitation ou
+    /// la file de réponse.
+    pub fn accept_introduction(&self, id: String, my_relay: String) -> Result<()> {
+        let (id, relay) = (intro_id(&id)?, relay(&my_relay)?);
+        self.run(|i| {
+            Ok(i.messenger.accept_introduction(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &id,
+                &relay,
+                now(),
+            )?)
+        })
+    }
+
+    /// Refuse une présentation reçue, ou annule une présentation lancée : effacement local, rien
+    /// n'est envoyé.
+    pub fn decline_introduction(&self, id: String) -> Result<()> {
+        let id = intro_id(&id)?;
+        self.run(|i| Ok(i.messenger.decline_introduction(&id)?))
+    }
+
+    /// Transmet l'invitation au second contact (geste de l'utilisateur), quand les deux ont accepté.
+    pub fn forward_introduction(&self, id: String) -> Result<()> {
+        let id = intro_id(&id)?;
+        self.run(|i| {
+            Ok(i.messenger
+                .forward_introduction(&mut Durable::new(i.link.as_mut(), &i.store), &id)?)
+        })
+    }
+
+    /// Utilise l'invitation transmise (geste de l'utilisateur) : renvoie le nouveau contact, marqué
+    /// « présenté par » et non vérifié.
+    pub fn finish_introduction(&self, id: String) -> Result<String> {
+        let id = intro_id(&id)?;
+        self.run(|i| {
+            let c = i.messenger.finish_introduction(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &id,
+                now(),
+            )?;
+            Ok(hex(c.as_bytes()))
+        })
     }
 
     /// Expiration des contacts inactifs, en jours (`None` = désactivée).

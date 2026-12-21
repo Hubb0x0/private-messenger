@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use pm_ffi::{
     AttachmentType, Content, CourierChannel, CourierMode, CourierService, InProcessRelay,
-    MessengerError, MessengerEvent, PrivateMessenger, QueueExpiry,
+    IntroductionState, IntroductionView, MessengerError, MessengerEvent, PrivateMessenger,
+    QueueExpiry,
 };
 
 const RELAY: &str = "relais.test:5223";
@@ -242,6 +243,176 @@ fn a_conversation_can_be_set_to_fast_through_the_binding() {
     alice.set_contact_fast(b, false).unwrap();
     assert!(!alice.contacts().unwrap()[0].fast);
     assert!(alice.set_contact_fast("00".repeat(16), true).is_err());
+}
+
+/// Sauvegarde chiffrée par la liaison : l'historique durable sort dans un fichier illisible sans la
+/// phrase, et se restaure ailleurs en conversation archivée, sans contact ni clé.
+#[test]
+fn a_backup_goes_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let dirs = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let alice = user(&dirs[0], &relay);
+    let bob = user(&dirs[1], &relay);
+    let (b, a) = connect(&alice, &bob);
+    alice.rename(b.clone(), "Bob".into()).unwrap();
+    alice.send_text(b.clone(), "à garder".into(), None).unwrap();
+    bob.poll().unwrap();
+    bob.send_text(a, "réponse".into(), None).unwrap();
+    alice.poll().unwrap();
+
+    let export = alice.export_backup(true).unwrap();
+    assert_eq!(export.phrase.split(' ').count(), 6);
+    for needle in ["à garder".as_bytes(), b"Bob"] {
+        assert!(!export.file.windows(needle.len()).any(|w| w == needle));
+    }
+    // Chaque export a sa propre phrase.
+    assert_ne!(alice.export_backup(false).unwrap().phrase, export.phrase);
+
+    // Restauration dans une installation neuve.
+    let fresh = user(&dirs[2], &relay);
+    assert!(matches!(
+        fresh.import_backup(
+            export.file.clone(),
+            "abacus zoom abacus zoom abacus zoom".into()
+        ),
+        Err(MessengerError::WrongCredentials)
+    ));
+    assert!(matches!(
+        fresh.import_backup(export.file.clone(), "pas une phrase".into()),
+        Err(MessengerError::InvalidInput)
+    ));
+    assert!(matches!(
+        fresh.import_backup(b"pas une sauvegarde".to_vec(), export.phrase.clone()),
+        Err(MessengerError::InvalidInput)
+    ));
+    assert!(fresh.archives().unwrap().is_empty());
+    assert_eq!(fresh.import_backup(export.file, export.phrase).unwrap(), 1);
+    let archives = fresh.archives().unwrap();
+    assert_eq!(archives.len(), 1);
+    assert_eq!(archives[0].name, "Bob");
+    let history = fresh.history(archives[0].id.clone()).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(text(&history[0].content), "à garder");
+    assert!(history[0].outgoing);
+    assert_eq!(text(&history[1].content), "réponse");
+    // Aucun contact n'est créé, et l'archive ne sert pas à écrire.
+    assert!(fresh.contacts().unwrap().is_empty());
+    assert!(
+        fresh
+            .send_text(archives[0].id.clone(), "x".into(), None)
+            .is_err()
+    );
+    fresh.delete_archive(archives[0].id.clone()).unwrap();
+    assert!(fresh.archives().unwrap().is_empty());
+    assert!(fresh.history(archives[0].id.clone()).unwrap().is_empty());
+    // Un contact ne s'efface pas par ce chemin.
+    assert!(matches!(
+        alice.delete_archive(b),
+        Err(MessengerError::NotFound)
+    ));
+}
+
+/// Présentation de contacts par la liaison : gestes explicites à chaque étape, contact final marqué
+/// « présenté par », non vérifié, conversation directe.
+#[test]
+fn an_introduction_goes_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let dirs = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let alice = user(&dirs[0], &relay);
+    let bob = user(&dirs[1], &relay);
+    let carol = user(&dirs[2], &relay);
+    let (b, a_b) = connect(&alice, &bob);
+    let (c, _a_c) = connect(&alice, &carol);
+    // Un contact sans nom ne peut pas être présenté.
+    assert!(alice.introduce(b.clone(), c.clone()).is_err());
+    alice.rename(b.clone(), "Bob".into()).unwrap();
+    alice.rename(c.clone(), "Carol".into()).unwrap();
+    let id = alice.introduce(b.clone(), c.clone()).unwrap();
+    assert_eq!(
+        alice.introductions().unwrap(),
+        vec![IntroductionView {
+            id: id.clone(),
+            state: IntroductionState::Sent,
+            contact: b.clone(),
+            other: Some(c.clone()),
+            name: String::new(),
+        }]
+    );
+
+    assert_eq!(
+        bob.poll().unwrap(),
+        vec![MessengerEvent::Introduction {
+            contact: a_b.clone()
+        }]
+    );
+    let seen = bob.introductions().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (
+            seen[0].state,
+            seen[0].name.as_str(),
+            seen[0].contact.clone()
+        ),
+        (IntroductionState::Proposed, "Carol", a_b.clone())
+    );
+    carol.poll().unwrap();
+    bob.accept_introduction(id.clone(), RELAY.into()).unwrap();
+    carol.accept_introduction(id.clone(), RELAY.into()).unwrap();
+    assert_eq!(
+        carol.introductions().unwrap()[0].state,
+        IntroductionState::Waiting
+    );
+    alice.poll().unwrap();
+    assert_eq!(
+        alice.introductions().unwrap()[0].state,
+        IntroductionState::ReadyToForward
+    );
+    alice.forward_introduction(id.clone()).unwrap();
+    assert!(alice.introductions().unwrap().is_empty());
+    carol.poll().unwrap();
+    assert_eq!(
+        carol.introductions().unwrap()[0].state,
+        IntroductionState::ReadyToFinish
+    );
+    let bob_at_carol = carol.finish_introduction(id.clone()).unwrap();
+    bob.poll().unwrap();
+    carol.poll().unwrap();
+    bob.poll().unwrap();
+
+    let view = |m: &PrivateMessenger, name: &str| {
+        m.contacts()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap()
+    };
+    let (at_bob, at_carol) = (view(&bob, "Carol"), view(&carol, "Bob"));
+    assert_eq!(at_carol.id, bob_at_carol);
+    for contact in [&at_bob, &at_carol] {
+        assert!(contact.connected && !contact.verified);
+        assert_eq!(contact.introduced_by.as_deref(), Some("Alice"));
+    }
+    assert_eq!(view(&bob, "Alice").introduced_by, None);
+    // Conversation directe ; la vérification par QR fonctionne comme pour tout contact.
+    bob.send_text(at_bob.id.clone(), "bonjour".into(), None)
+        .unwrap();
+    assert!(alice.poll().unwrap().is_empty());
+    assert_eq!(carol.poll().unwrap().len(), 1);
+    let qr = bob.safety_number(at_bob.id.clone()).unwrap().qr;
+    assert!(carol.verify_scanned(bob_at_carol, qr).unwrap());
+    assert!(view(&carol, "Bob").verified);
+    // Refus et identifiants inconnus.
+    assert!(bob.decline_introduction(id.clone()).is_err());
+    assert!(carol.finish_introduction(id).is_err());
+    assert!(alice.forward_introduction("zz".into()).is_err());
 }
 
 #[test]

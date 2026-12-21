@@ -52,6 +52,17 @@ class FacteurTest {
             calls += "token $token"
         }
 
+        var bridges = 0
+
+        override fun setBridges(text: String): Int {
+            calls += "bridges ${text.length}"
+            if ("obfs4" in text) return -1
+            bridges = text.lines().count { it.isNotBlank() }
+            return bridges
+        }
+
+        override fun bridgeCount(): Int = bridges
+
         var ready = true
 
         override fun networkReady(): Boolean {
@@ -108,6 +119,44 @@ class FacteurTest {
         assertEquals(0, info.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS)
     }
 
+    /** Transaction BRIDGES : renvoie (acceptée, entier de la réponse). */
+    private fun bridges(binder: FacteurBinder, text: String?): Pair<Boolean, Int?> {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeString(text)
+            data.setDataPosition(0)
+            val ok = binder.transact(FacteurBinder.BRIDGES, data, reply, 0)
+            reply.setDataPosition(0)
+            return ok to if (ok) reply.readInt() else null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    @Test
+    fun tor_bridges_reach_the_courier_bounded_and_a_refusal_is_reported() {
+        val handler = Recorder()
+        ShadowBinder.setCallingUid(Process.myUid())
+        try {
+            val binder = FacteurBinder(Process.myUid(), handler)
+            assertEquals(true to 0, bridges(binder, null))
+            assertEquals(true to 2, bridges(binder, "192.0.2.1:443 A\n192.0.2.2:443 B"))
+            assertEquals(true to 2, bridges(binder, null))
+            // Refus du facteur (transport enfichable) : -1, rien ne change.
+            assertEquals(true to -1, bridges(binder, "obfs4 192.0.2.1:443 A"))
+            assertEquals(true to 2, bridges(binder, null))
+            // Texte trop long : la transaction est refusée avant d'atteindre le facteur.
+            val before = handler.calls.size
+            assertEquals(false to null, bridges(binder, "x".repeat(FacteurBinder.MAX_BRIDGES_TEXT + 1)))
+            assertEquals(before, handler.calls.size)
+            assertEquals(true to 0, bridges(binder, ""))
+        } finally {
+            ShadowBinder.reset()
+        }
+    }
+
     @Test
     fun a_third_party_app_can_neither_bind_nor_command_the_courier() {
         val handler = Recorder()
@@ -117,6 +166,7 @@ class FacteurTest {
             FacteurBinder.CALL to request(byteArrayOf(1, 7, 7)),
             FacteurBinder.WAKE to { p -> p.writeString("jeton") },
             FacteurBinder.TOKEN to { p -> p.writeString("jeton-de-l-attaquant") },
+            FacteurBinder.BRIDGES to { p -> p.writeString("192.0.2.9:443 8C00000DFE0046ABCDFAD191144399CB520C29E8") },
         )) {
             ShadowBinder.setCallingUid(stranger)
             try {

@@ -568,6 +568,23 @@ Ce que le relecteur juge sain : machine à états de la poignée de main, authen
 la feuille dans l'époque courante, commits du seul administrateur, absence de destinataire caché, bornes
 et absence de panique sur données externes.
 
+### Présentations de contacts (tout coder en local, B1) : limite documentée, pas de faille
+
+Module neuf, attaqué avant d'être livré (`core/tests/introductions.rs`).
+
+| Tentative | Résultat |
+|---|---|
+| Celui qui présente s'interpose (chaque victime aboutit chez une identité qu'il tient) | **Réussit**, comme prévu par l'étude : aucun second canal. Le test `an_introducer_who_interposes_is_revealed_by_qr_and_never_looks_verified` vérifie ce qui borne l'attaque : mention « présenté par » sur les deux contacts, aucun « vérifié », numéros de sécurité différents, QR refusé dans les deux sens. |
+| Transmission d'invitation sans proposition, avant l'acceptation, ou venant d'un autre contact | Ignorée, aucun événement. |
+| Réponse venant du mauvais côté, ou pour une présentation inconnue | Ignorée. |
+| Faire créer une file ou un contact par un simple message | Impossible : aucune écriture réseau à la réception (journal du relais vérifié aux trois étapes). |
+| Remplir la liste de propositions | Bornée : 4 par contact, 16 en tout ; un doublon ne remplace pas le nom déjà affiché. |
+| Invitation transmise illisible | La présentation s'arrête ; ni file ni contact. |
+| Formats | Rôle hors 0/1, nom vide ou trop long, invitation trop longue : rejet. Fuzzés (`app_message`, `app_message_structured`). |
+
+Non couvert : ce qu'un observateur du réseau déduit de la suite de messages d'une présentation (cinq
+messages de taille fixe, noyés dans le rythme du facteur en Discret) ; non simulé.
+
 ## Scénarios essayés sans faille trouvée
 
 | Scénario | Ce qui a été tenté | Résultat | Test |

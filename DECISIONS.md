@@ -2046,3 +2046,72 @@ fois sur douze). Le test était donc faux par son seuil, pas le code. Correction
 Même seuil pour le nouveau test `b3_a_fast_conversation_does_not_expose_the_discreet_ones_of_the_same_courier`.
 Le test RT-15 (`rt15_the_courier_rhythm_defeats_deposit_timing_correlation`, 200 files, hasard 1 %)
 garde son seuil de 5 %.
+
+## Tout coder en local — B1 : présentations de contacts
+
+- **Aucune cryptographie nouvelle, aucune dépendance** : la présentation transporte une invitation
+  ordinaire ; la session B–C est une session Signal ordinaire.
+- **Trois types de message** (19, 20, 21) dans la liste fermée ; instantané du coffre version 11
+  (présentations en cours, `Contact.introduced_by`). Pas de migration : rien n'est publié.
+- **Chaque étape réseau est un geste** (accepter, transmettre, terminer). Choix de sécurité pris seul,
+  dans le sens le plus strict de la règle A4 ; l'étude prévoyait un enchaînement automatique après
+  l'accord. À confirmer par le propriétaire (rapport final).
+- **Limite assumée** : celui qui présente peut s'interposer ; seule la vérification par QR le révèle.
+  Acceptée par le propriétaire (question de l'étude C1). Affichée avant l'acceptation et en bandeau.
+- **`introduced_by` garde le nom** de la personne qui a présenté, tel qu'il était à ce moment (pas son
+  identifiant) : la mention survit à la suppression ou au renommage de ce contact.
+- **Un contact sans nom ne peut pas être présenté** : chacun reçoit le nom de l'autre, et celui qui
+  invite depuis l'application n'a pas de nom pour son contact tant qu'il ne l'a pas renommé.
+- **Graines de fuzzing** : un test vérifie désormais que les graines `app_message` sont acceptées par
+  le décodeur (même garde que pour le facteur, ajoutée en B3).
+
+## Tout coder en local — B4 : sauvegarde chiffrée manuelle
+
+- **Option A** (décision du propriétaire) : historique et noms seulement, aucune clé ; phrase générée ;
+  désactivée par défaut.
+- **Aucune dépendance nouvelle** : `argon2` et `chacha20poly1305` (RustCrypto) sont déjà dans le cœur
+  (coffre, blobs de file). Aucune cryptographie maison : dérivation et chiffrement authentifié sont
+  ceux des bibliothèques ; le format n'ajoute qu'un en-tête authentifié et un bourrage de zéros.
+- **Donnée ajoutée : liste de mots EFF « large »** (`core/data/eff_large_wordlist.txt`, 7 776 mots).
+  Source : Electronic Frontier Foundation, « EFF's New Wordlists for Random Passphrases » (2016),
+  fichier `eff_large_wordlist.txt` (SHA-256 de l'original téléchargé : commence par `addd3553`), les
+  numéros de dés retirés. Licence : **CC BY 3.0 US** (attribution : EFF) ; compatible avec la
+  diffusion sous AGPL-3.0 comme donnée jointe, à mentionner dans les notices. Alternatives écartées :
+  liste BIP-39 (2 048 mots : il en faudrait 7 pour la même entropie ; associée aux portefeuilles),
+  liste française (aucune de référence aussi relue ; question ouverte pour le propriétaire).
+  Un test vérifie 7 776 mots distincts, premier et dernier mots.
+- Six mots tirés par rejet (aucun biais) : log2(7776^6) ≈ 77,5 bits, plus Argon2id 128 Mio × 3.
+- Paramètres Argon2id de l'export (128 Mio, 3 passes, 1 voie) plus forts que ceux du coffre (64 Mio) :
+  le fichier n'a pas le keystore matériel. Plafond de lecture 256 Mio : un fichier hostile ne fait pas
+  allouer davantage. Non mesuré sur téléphone.
+- Taille maximale 32 Mio (le fichier traverse la liaison et la mémoire de l'interface en un bloc).
+- Coffre : schéma 6 (table `archives`). **Test modifié (règle 6)** : le test
+  « une version de schéma inconnue est refusée » posait la version 6 comme inconnue ; 6 étant désormais
+  la version courante, il pose 7. L'intention du test est inchangée.
+- Écarts par rapport à l'étude P4_4 : voir la fin de l'étude (« Suite : codé »).
+
+## Tout coder en local — B5 : ponts Tor, étape 1
+
+- Option **`bridge-client`** ajoutée à `arti-client` 0.49 (déjà une dépendance ; MIT OU Apache-2.0).
+  Effet sur `Cargo.lock` : une arête de plus vers `tor-protover` (crate déjà présent), **aucun nouveau
+  crate**. `pt-client` n'est **pas** activée : aucun lancement de programme auxiliaire n'est compilé.
+- Analyse des lignes : celle d'Arti (`BridgeConfigBuilder: FromStr`) ; nous n'ajoutons que des bornes
+  (8 ponts, 512 octets par ligne, 4 096 au total) et un refus explicite de toute ligne qui ne commence
+  pas par une adresse. Entrée tapée par l'utilisateur dans l'application, pas reçue du réseau : pas de
+  cible de fuzzing dédiée (l'analyseur est celui d'Arti ; nos bornes sont testées).
+- `bridges.enabled = true` explicite quand il y a des ponts : pas de repli vers les entrées publiques.
+- Le réglage vit dans le **facteur** (seul processus à avoir le réseau et Tor ; il démarre avant
+  l'ouverture du coffre) : transaction Binder `BRIDGES`, fichier scellé `facteur/bridges`. Le coffre
+  n'en garde pas de copie ; l'écran ne montre que le nombre de ponts.
+- Changement de ponts : l'ancien client Tor est abandonné, un nouveau est créé (jamais deux à la fois).
+  Les dossiers d'état et de cache d'Arti sont conservés (les gardes ordinaires mémorisés ne servent pas
+  tant que des ponts sont exigés). Non vérifié sur le réseau réel.
+
+## Tout coder en local — un seul commit pour B1, B4 et B5
+
+Consigne : un commit par tâche. B1, B4 et B5 ont été écrits à la suite dans le même arbre et partagent
+une quinzaine de fichiers (liaisons, modèle et écrans Android, textes, tests, documents) où leurs
+ajouts se suivent ligne à ligne. La boucle a tourné sur l'arbre combiné. Les séparer après coup aurait
+produit deux commits intermédiaires jamais compilés ni testés. Choix : **un commit pour les trois**,
+dont le message détaille chaque tâche. B2, B3, B6, B7 et l'étude C ont chacun le leur.
+

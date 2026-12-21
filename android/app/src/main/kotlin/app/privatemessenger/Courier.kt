@@ -43,6 +43,15 @@ interface CourierControl {
      * facteur injoignable : vrai (rien à annoncer, l'opération dira l'erreur).
      */
     fun torReady(): Boolean = true
+
+    /**
+     * Fixe les ponts Tor simples du facteur (texte vide : aucun). Renvoie le nombre de ponts retenus,
+     * ou `null` si le texte est refusé ou le facteur injoignable. Bloquant : jamais sur le fil principal.
+     */
+    fun setBridges(text: String): Int? = null
+
+    /** Nombre de ponts en vigueur ; `null` si le facteur est injoignable. Bloquant. */
+    fun bridgeCount(): Int? = null
 }
 
 /** Canal IPC par Binder : une transaction par requête, réponse bornée. */
@@ -74,6 +83,22 @@ class BinderChannel(private val binder: IBinder) : CourierChannel {
             !binder.transact(FacteurBinder.READY, data, reply, 0) || reply.readInt() != 0
         } catch (e: android.os.RemoteException) {
             true
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /** Ponts Tor : fixe ([text]) ou lit (`null`) ; nombre de ponts, `null` si refusé ou injoignable. */
+    fun bridges(text: String?): Int? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeString(text)
+            if (!binder.transact(FacteurBinder.BRIDGES, data, reply, 0)) return null
+            reply.readInt().takeIf { it >= 0 }
+        } catch (e: android.os.RemoteException) {
+            null
         } finally {
             data.recycle()
             reply.recycle()
@@ -139,6 +164,12 @@ class AndroidCourier(context: Context) : CourierControl {
 
     override fun torReady(): Boolean =
         runCatching { (channel() as BinderChannel).ready() }.getOrDefault(true)
+
+    override fun setBridges(text: String): Int? =
+        runCatching { (channel() as BinderChannel).bridges(text) }.getOrNull()
+
+    override fun bridgeCount(): Int? =
+        runCatching { (channel() as BinderChannel).bridges(null) }.getOrNull()
 
     @Synchronized
     override fun release() {

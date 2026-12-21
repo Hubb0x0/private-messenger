@@ -1705,3 +1705,56 @@ Notes : tests écrits avec le code (non vus en échec avant). Seuil du test d'é
 DECISIONS : le hasard y vaut 2 %, le test échouait par hasard une fois sur vingt). La notification
 « Nouveau message possible » n'est pas étendue aux conversations Rapides (question au propriétaire).
 Batterie non mesurée.
+
+## Tout coder en local — B1 : présentations de contacts
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : trois types de message (proposition, réponse, transmission) ; module
+`core/src/messenger/introductions.rs` (liste locale, gestes `introduce`, `accept_introduction`,
+`decline_introduction`, `forward_introduction`, `finish_introduction`, réception sans effet réseau) ;
+`Contact.introduced_by` ; instantané 11 ; liaisons ; Android (menu « Présenter », lignes de
+présentation dans la liste, bandeau « présenté par, non vérifié » jusqu'au QR). Tests :
+`core/tests/introductions.rs` (9, dont l'attaque par interposition), `core/tests/message.rs` (formats,
+graines), `ffi/tests/bindings.rs`, `AppTest` (4). Docs : PROTOCOL §6.1, THREAT_MODEL, REDTEAM, FEATURES,
+DEVICE_TESTING §12, DECISIONS, étude C1.
+Risques sécurité : interposition de celui qui présente (limite acceptée, bornée par le QR et testée) ;
+nouveaux formats analysés (stricts, fuzzés) ; règle A4 (aucun envoi à la réception, testé sur le journal
+du relais) ; liste bornée contre le remplissage.
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (310 s chacun, aucun crash : app_message 4 258 559 exécutions, app_message_structured 7 415 733, snapshot 20 676 324) revue ✅ démo ⏳ (DEVICE_TESTING §12). **Vérifié en local, CI et émulateur à faire.**
+Notes : tests du cœur écrits juste après le code (non vus en échec avant ; ils sont passés du premier
+coup). Transmission et fin de mise en relation rendues explicites (un bouton chacune), plus strict que
+l'étude : à confirmer. Non mesuré : durée réelle d'une présentation en Discret (cinq messages, chacun à
+un créneau).
+
+## Tout coder en local — B4 : sauvegarde chiffrée manuelle
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : `core/src/backup.rs` (phrase de six mots EFF, format « PMBK », Argon2id + XChaCha20-Poly1305,
+paliers de taille, lecture stricte, `collect` / `restore`) ; coffre schéma 6 (table `archives`) ;
+liaisons `export_backup`, `import_backup`, `archives`, `delete_archive` ; Android (section des réglages
+désactivée par défaut, phrase montrée une fois, archives en lecture seule). Tests :
+`core/tests/backup.rs` (11), `ffi/tests/bindings.rs` (1), `AppTest` (2), cible de fuzzing `backup`.
+Docs : FEATURES, PROTOCOL §12 bis, THREAT_MODEL, DEVICE_TESTING §13, DECISIONS, étude P4_4.
+Risques sécurité : le fichier sort du périmètre du keystore (phrase générée, Argon2id fort) ; nouveau
+format analysé (strict, borné, fuzzé) ; ne jamais exporter de clé, d'éphémère ni de vue unique (testé) ;
+restauration sans effet sur les contacts et les clés (testé).
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (cible `backup`, 310 s, 120 411 exécutions, aucun crash) revue ✅ démo ⏳ (DEVICE_TESTING §13). **Vérifié en local, CI et émulateur à faire.**
+Notes : tests écrits avec le code (non vus en échec avant, sauf le test des graines de fuzzing). Écarts
+par rapport à l'étude (éphémères exclus, restauration à tout moment en archives, phrase du coffre non
+redemandée, ni réglages ni groupes) : à confirmer par le propriétaire. Durée d'Argon2id et mémoire non
+mesurées sur téléphone.
+
+## Tout coder en local — B5 : ponts Tor, étape 1 (ponts simples)
+Statut : terminée (vérifié en local, CI et émulateur à faire ; **aucune connexion réelle par un pont**)
+Plan : `pm_transport::tor::Bridges` (analyse d'Arti, bornes, refus des transports enfichables),
+`TorDirs::with_bridges`, client Arti avec ponts exigés ; `CourierService::set_bridges` / `bridge_count`
+(tout ou rien, client Tor recréé) ; Android : transaction Binder `BRIDGES` bornée, fichier scellé du
+facteur, section « Ponts Tor » des réglages. Tests : `transport/src/tor.rs` (3), `transport/tests/tor.rs`
+(1), `ffi/tests/bridges.rs` (1), `FacteurTest` (1 + UID étranger), `AppTest` (1). Docs : FEATURES,
+THREAT_MODEL, DEVICE_TESTING §14, DECISIONS, étude P4_6.
+Risques sécurité : repli silencieux vers une connexion directe (exclu : `enabled = true`, à vérifier par
+capture réseau) ; adresse de pont dans un journal (`Debug` ne montre que le nombre, testé) ; transport
+enfichable = second exécutable ou WebRTC (refusé, testé) ; texte venu d'un autre UID (refusé, testé).
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric 110/110 à ce stade, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (analyse des lignes par Arti ; nos bornes sont testées) revue ✅ démo ⏳ (DEVICE_TESTING §14, **pont réel jamais joint**). **Vérifié en local, CI et émulateur à faire.**
+Boucle : deux reprises depuis l'étape 4 (fmt, puis clippy `useless_vec` dans les tests des ponts) ; B1, B4 et B5 sont dans un seul commit (DECISIONS).
+Notes : tests écrits avec le code (non vus en échec avant). Étapes 2 et 3 de l'étude non codées
+(décision du propriétaire).
+

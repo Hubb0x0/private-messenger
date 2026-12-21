@@ -414,7 +414,7 @@ tolérant). Entiers big-endian.
 | octets | champ |
 |---|---|
 | 0 | version (= 1) |
-| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe (§8), 13 adresse de réveil, 14 oubli de l'adresse de réveil (§11), 17 proposition de durée éphémère (8 à 10, 15 et 16 : poignée de main, §4.2 ; les deux familles de codes ne se recouvrent jamais, vérifié par fuzzing) |
+| 1 | type : 1 texte, 2 en-tête de pièce jointe, 3 modification, 4 suppression pour tous, 5 accusé de réception, 6 réglage éphémère, 7 factice, 11 bloc de pièce jointe, 12 clé de groupe (§8), 13 adresse de réveil, 14 oubli de l'adresse de réveil (§11), 17 proposition de durée éphémère, 18 boîte de groupe déplacée (§8), 19 à 21 présentation de contacts (§6.1) (8 à 10, 15 et 16 : poignée de main, §4.2 ; les deux familles de codes ne se recouvrent jamais, vérifié par fuzzing) |
 | 2 | drapeaux : bit 0 = `reply_to` présent ; autres bits nuls |
 | 3 | réservé (zéro) |
 | 4..20 | identifiant aléatoire du message |
@@ -459,6 +459,54 @@ padding entièrement nul. Tout message accepté se ré-encode à l'identique (v�
   **aucun envoi** (règle A4) ; si elle se perd, les durées peuvent différer entre les deux côtés, mais
   chaque message porte sa propre durée et s'efface donc bien des deux appareils. Un changement dû à une
   proposition apparaît dans l'historique comme un réglage ordinaire.
+
+### 6.1 Présentations de contacts (B1 : `pm_core::messenger::introductions`)
+
+A connaît B et C et propose de les mettre en contact. Aucun échange de clés nouveau : la présentation
+transporte une **invitation ordinaire à usage unique** (§4.1), et la poignée de main habituelle (§4.2)
+se fait ensuite directement entre B et C.
+
+| type | nom | charge utile | sens |
+|---|---|---|---|
+| 19 | proposition | identifiant de présentation 16 \| rôle u8 (1 : le destinataire créera l'invitation ; 0 : il la recevra) \| nom donné à l'autre personne (UTF-8, 1 à 256 octets) | A → B (rôle 1), A → C (rôle 0) |
+| 20 | réponse | identifiant 16 \| invitation encodée (0 à 3 072 octets ; vide = accord sans invitation) | B → A (avec invitation), C → A (vide) |
+| 21 | transmission | identifiant 16 \| invitation encodée (1 à 3 072 octets) | A → C |
+
+Les trois sont des étapes de protocole : jamais éphémères, jamais en réponse à un message. Un rôle autre
+que 0 ou 1, un nom vide, trop long ou mal encodé, une invitation trop longue (ou vide dans une
+transmission) : message rejeté sans réponse.
+
+Déroulé, **chaque étape réseau étant un geste de l'utilisateur** (règle A4 : recevoir un message de
+présentation ne modifie que la liste locale des présentations, ne crée ni file ni contact et n'envoie
+rien ; test `a_received_introduction_message_never_triggers_a_network_write`) :
+
+1. A choisit deux contacts connectés et nommés : deux propositions partent (`introduce`).
+2. B et C voient la proposition et acceptent ou refusent. Refuser n'envoie rien.
+3. B accepte (`accept_introduction`) : son application crée une invitation sur son relais et l'envoie
+   à A (type 20). Le contact en attente porte déjà le nom donné par A et la mention « présenté par A ».
+   Si l'envoi échoue, l'invitation est retirée.
+4. C accepte : un accord vide part chez A (type 20).
+5. Quand A a les deux réponses, il transmet l'invitation à C (`forward_introduction`, type 21).
+6. C l'utilise (`finish_introduction`) comme un lien collé à la main : file de réponse, demande de
+   contact, puis poignée de main directe avec B.
+
+Règles de réception : une proposition n'est retenue que si son identifiant est inconnu, s'il reste de la
+place (16 présentations reçues au plus, 4 par contact) ; une réponse ne compte que venant du contact
+attendu dans le rôle attendu (invitation du premier, accord vide du second), une seule fois ; une
+transmission ne compte que venant du contact qui a fait la proposition, pour une présentation déjà
+acceptée dans le rôle 0. Tout le reste est ignoré sans bruit. Une présentation expire avec la durée de
+vie d'une invitation ; supprimer un contact efface les présentations qui le concernent.
+
+**Limite, non corrigeable** : A est le seul canal entre B et C. Il peut donc s'interposer (transmettre
+une invitation à lui, ou faire aboutir chaque côté chez une identité qu'il tient) et relayer. Aucune
+cryptographie ne l'empêche sans second canal. Ce qui est garanti : un contact présenté n'est **jamais**
+marqué vérifié par la présentation ; l'application affiche « présenté par A, non vérifié en personne »
+jusqu'à la comparaison des numéros de sécurité par QR ; et cette comparaison échoue si A s'est
+interposé (test `an_introducer_who_interposes_is_revealed_by_qr_and_never_looks_verified`). A ne peut
+ni lire une conversation née d'une présentation honnête, ni forcer la mise en relation sans l'accord
+des deux.
+
+Ce que voit un relais : rien de plus qu'une invitation ordinaire. Ce qu'apprend A : qui a accepté.
 
 ## 7. Pièces jointes (implémenté, tâche 15 : `Messenger::send_attachment`, `pm_core::media`)
 
@@ -776,6 +824,28 @@ Réponses
 Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui
 vérifie en plus l'UID appelant ; deux autres transactions (hors format IPC) portent le jeton UnifiedPush
 (≤ 100 caractères) et le réveil.
+
+## 12 bis. Fichier de sauvegarde (B4 : `pm_core::backup`)
+
+Hors réseau : ce fichier n'est jamais transmis par l'application. Entiers big-endian.
+
+```
+fichier  = "PMBK" | version u8 (= 1) | mémoire Argon2id u32 (Kio) | passes u32 | voies u8
+         | sel [16] | nonce [24] | XChaCha20-Poly1305(clé, nonce, clair, AAD = les 30 premiers octets)
+clé      = Argon2id(phrase de six mots séparés par une espace, sel) -> 32 octets
+clair    = longueur u32 | contenu | zéros          (taille totale : 64 Kio × 2^k, au plus 32 Mio)
+contenu  = créé_le u64 | n u16 (≤ 1024) | n × conversation
+conversation = longueur u16 (≤ 256) | nom UTF-8 | m u32 | m × message
+message  = sortant u8 (0/1) | instant u64 | longueur u16 | message applicatif (§6) sans ses zéros de fin
+         | pièce u8 (0/1) [ | longueur u32 (≤ 1 Mio) | octets ]
+```
+
+Lecture stricte : magie, version, paliers de taille, mémoire Argon2id ≤ 256 Mio (refus **avant** tout
+calcul), drapeaux 0 ou 1, aucun octet en trop, bourrage nul, message applicatif valide et sans zéro de
+fin (forme canonique : tout contenu accepté se ré-encode à l'identique, vérifié par fuzzing). À
+l'export comme à la restauration, seuls les textes et pièces jointes durables sont gardés (durée
+éphémère nulle, pas de vue unique). La phrase : six mots de la liste EFF « large » (7 776 mots), tirés
+par rejet sur l'aléa du système ; à la saisie, casse et espaces superflus ignorés.
 
 ## 13. Questions ouvertes (à trancher avant implémentation)
 

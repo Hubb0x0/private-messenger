@@ -82,8 +82,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import uniffi.pm_ffi.ArchiveView
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.IntroductionView
+import uniffi.pm_ffi.IntroductionState
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.CourierMode
@@ -122,6 +125,7 @@ fun App(model: AppModel) {
                     Screen.Wake -> WakeScreen(model)
                     is Screen.Rhythm -> RhythmScreen(model, s.first)
                     Screen.Measures -> MeasuresScreen(model)
+                    is Screen.Archive -> ArchiveScreen(model, s.archive)
                 }
             }
         }
@@ -276,11 +280,220 @@ private fun ContactsScreen(model: AppModel) {
             )
         }
         LazyColumn(Modifier.fillMaxSize()) {
+            items(model.introductions, key = { "intro-" + it.id }) { intro ->
+                IntroductionRow(model, intro)
+                HorizontalDivider()
+            }
             items(model.contacts, key = { it.id }) { contact ->
                 ContactRow(contact) { model.show(Screen.Conversation(contact.id)) }
                 HorizontalDivider()
             }
+            items(model.archives, key = { "archive-" + it.id }) { archive ->
+                ArchiveRow(archive) { model.show(Screen.Archive(archive.id)) }
+                HorizontalDivider()
+            }
         }
+    }
+}
+
+/**
+ * Présentation de contacts en cours. Chaque étape demande un geste : accepter ou refuser, transmettre,
+ * terminer. La proposition dit d'emblée que le contact ne sera pas vérifié.
+ */
+@Composable
+private fun IntroductionRow(model: AppModel, intro: IntroductionView) {
+    val unknown = stringResource(R.string.intro_unknown_contact)
+    fun nameOf(id: String?) = model.contacts.firstOrNull { it.id == id }?.name?.ifBlank { null } ?: unknown
+    val who = nameOf(intro.contact)
+    Column(Modifier.fillMaxWidth().padding(16.dp).testTag("intro")) {
+        Text(
+            when (intro.state) {
+                IntroductionState.PROPOSED -> stringResource(R.string.intro_proposed, who, intro.name)
+                IntroductionState.WAITING -> stringResource(R.string.intro_waiting, intro.name, who)
+                IntroductionState.READY_TO_FINISH -> stringResource(R.string.intro_ready_to_finish, intro.name, who)
+                IntroductionState.SENT -> stringResource(R.string.intro_sent, who, nameOf(intro.other))
+                IntroductionState.READY_TO_FORWARD -> stringResource(R.string.intro_ready_to_forward, who, nameOf(intro.other))
+            },
+            modifier = Modifier.testTag("intro-text"),
+        )
+        if (intro.state == IntroductionState.PROPOSED) {
+            Text(
+                stringResource(R.string.intro_limit, who),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("intro-limit"),
+            )
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (intro.state) {
+                IntroductionState.PROPOSED ->
+                    Button(onClick = { model.acceptIntroduction(intro.id) }, enabled = !model.busy, modifier = Modifier.testTag("intro-accept")) {
+                        Text(stringResource(R.string.intro_accept))
+                    }
+                IntroductionState.READY_TO_FINISH ->
+                    Button(onClick = { model.finishIntroduction(intro.id) }, enabled = !model.busy, modifier = Modifier.testTag("intro-finish")) {
+                        Text(stringResource(R.string.intro_finish))
+                    }
+                IntroductionState.READY_TO_FORWARD ->
+                    Button(onClick = { model.forwardIntroduction(intro.id) }, enabled = !model.busy, modifier = Modifier.testTag("intro-forward")) {
+                        Text(stringResource(R.string.intro_forward))
+                    }
+                IntroductionState.WAITING, IntroductionState.SENT -> Unit
+            }
+            OutlinedButton(onClick = { model.declineIntroduction(intro.id) }, modifier = Modifier.testTag("intro-decline")) {
+                Text(
+                    stringResource(
+                        if (intro.state == IntroductionState.PROPOSED) R.string.intro_decline else R.string.intro_cancel,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** Conversation restaurée d'une sauvegarde : jamais confondue avec un contact joignable. */
+@Composable
+private fun ArchiveRow(archive: ArchiveView, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp).testTag("archive-${archive.name}")) {
+        Text(archive.name, fontWeight = FontWeight.Bold)
+        Text(
+            stringResource(R.string.archive_state),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Historique d'une conversation archivée : lecture seule, aucun champ de saisie, aucun envoi. */
+@Composable
+private fun ArchiveScreen(model: AppModel, archiveId: String) {
+    val archive = model.archives.firstOrNull { it.id == archiveId }
+    var deleting by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Header(archive?.name ?: stringResource(R.string.archive_title), onBack = { model.back() }) {
+            TextButton(onClick = { deleting = true }, Modifier.testTag("archive-delete")) { Text(stringResource(R.string.common_delete)) }
+        }
+        Text(
+            stringResource(R.string.archive_banner),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("archive-banner"),
+        )
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(model.history, key = { it.id }) { message ->
+                val body = when (val c = message.content) {
+                    is Content.Text -> c.text
+                    is Content.Attachment -> stringResource(R.string.archive_attachment, c.name ?: c.mime)
+                    else -> ""
+                }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("archive-message")) {
+                    Text(
+                        stringResource(if (message.outgoing) R.string.archive_from_me else R.string.archive_from_them, time(message.at.toLong())),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(body)
+                }
+            }
+        }
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text(stringResource(R.string.archive_delete_title)) },
+            text = { Text(stringResource(R.string.archive_delete_text)) },
+            confirmButton = {
+                TextButton(onClick = { deleting = false; model.deleteArchive(archiveId) }, Modifier.testTag("archive-delete-confirm")) {
+                    Text(stringResource(R.string.common_delete))
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+}
+
+/**
+ * Sauvegarde chiffrée manuelle : désactivée tant que l'utilisateur ne l'a pas demandée sur cet écran,
+ * jamais automatique. L'export montre une phrase de six mots une seule fois ; le fichier est écrit là où
+ * l'utilisateur le choisit.
+ */
+@Composable
+private fun BackupSection(model: AppModel) {
+    var enabled by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    val phrase = remember { FieldHandle() }
+    var typed by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val filename = stringResource(R.string.backup_filename)
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val data = model.backup?.file
+        if (uri != null && data != null) {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+            model.backupDone()
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val words = typed
+        typed = ""
+        if (uri == null) return@rememberLauncherForActivityResult
+        val data = context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_BACKUP_BYTES + 1) }
+        if (data != null) model.importBackup(data, words)
+    }
+    Text(stringResource(R.string.backup_title), fontWeight = FontWeight.Bold)
+    Text(stringResource(R.string.backup_text), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("backup-text"))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = enabled, onCheckedChange = { enabled = it }, modifier = Modifier.testTag("backup-enable"))
+        Text(stringResource(R.string.backup_enable), Modifier.padding(start = 8.dp))
+    }
+    if (enabled) {
+        OutlinedButton(onClick = { model.exportBackup(false) }, enabled = !model.busy, modifier = Modifier.testTag("backup-export")) {
+            Text(stringResource(R.string.backup_export))
+        }
+        OutlinedButton(onClick = { model.exportBackup(true) }, enabled = !model.busy, modifier = Modifier.testTag("backup-export-full")) {
+            Text(stringResource(R.string.backup_export_full))
+        }
+        OutlinedButton(onClick = { restoring = true }, enabled = !model.busy, modifier = Modifier.testTag("backup-restore")) {
+            Text(stringResource(R.string.backup_restore))
+        }
+    }
+    model.backup?.let { made ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.backup_phrase_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(made.phrase, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("backup-phrase"))
+                    Text(stringResource(R.string.backup_phrase_text), modifier = Modifier.testTag("backup-phrase-text"))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { save.launch(filename) }, Modifier.testTag("backup-save")) { Text(stringResource(R.string.backup_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { model.backupDone() }, Modifier.testTag("backup-discard")) { Text(stringResource(R.string.backup_discard)) }
+            },
+        )
+    }
+    if (restoring) {
+        AlertDialog(
+            onDismissRequest = { restoring = false },
+            title = { Text(stringResource(R.string.backup_restore_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.backup_restore_text), modifier = Modifier.testTag("backup-restore-text"))
+                    IncognitoField(phrase, stringResource(R.string.backup_phrase_hint), "backup-phrase-input")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        typed = phrase.takeText()
+                        restoring = false
+                        pick.launch(arrayOf("*/*"))
+                    },
+                    Modifier.testTag("backup-pick"),
+                ) { Text(stringResource(R.string.backup_pick)) }
+            },
+            dismissButton = { TextButton(onClick = { restoring = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
     }
 }
 
@@ -292,6 +505,8 @@ private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
         val trust = when {
             contact.identityChanged -> stringResource(R.string.contacts_state_key_changed)
             contact.verified -> stringResource(R.string.contacts_state_verified)
+            // Présenté par un tiers : jamais un état rassurant tant que le QR n'a pas été comparé.
+            contact.introducedBy != null -> stringResource(R.string.contacts_state_introduced, contact.introducedBy.orEmpty())
             else -> stringResource(R.string.contacts_state_unverified)
         }
         val ephemeral = stringResource(R.string.contacts_state_ephemeral, duration(contact.ephemeralSecs.toLong()))
@@ -415,6 +630,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var deleting by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var confirmingFast by remember { mutableStateOf(false) }
+    var introducing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     val attachmentName = stringResource(R.string.conversation_attachment_filename)
@@ -477,6 +693,11 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         onClick = { menu = false; sharing = true },
                         modifier = Modifier.testTag("share-group-key"),
                     )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.conversation_introduce)) },
+                        onClick = { menu = false; introducing = true },
+                        modifier = Modifier.testTag("introduce"),
+                    )
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_postpone_expiry)) }, onClick = {
                         menu = false
                         model.postponeExpiry(contactId)
@@ -492,6 +713,14 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("fast-mark"),
+            )
+        }
+        if (contact != null && contact.introducedBy != null && !contact.verified) {
+            // Bandeau permanent jusqu'à la vérification par QR : mène à l'écran du numéro de sécurité.
+            Text(
+                stringResource(R.string.conversation_introduced, contact.introducedBy.orEmpty()),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp).clickable { model.show(Screen.Safety(contactId)) }.testTag("introduced-banner"),
             )
         }
         if (contact?.identityChanged == true) {
@@ -626,6 +855,34 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 ) { Text(stringResource(R.string.conversation_share_confirm)) }
             },
             dismissButton = { TextButton(onClick = { sharing = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+    if (introducing) {
+        val others = model.contacts.filter { it.id != contactId && it.connected && it.name.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { introducing = false },
+            title = { Text(stringResource(R.string.introduce_title, contact?.name.orEmpty())) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    when {
+                        contact == null || !contact.connected || contact.name.isBlank() ->
+                            Text(stringResource(R.string.introduce_needs_name), modifier = Modifier.testTag("introduce-impossible"))
+                        others.isEmpty() ->
+                            Text(stringResource(R.string.introduce_nobody), modifier = Modifier.testTag("introduce-impossible"))
+                        else -> {
+                            Text(stringResource(R.string.introduce_text), modifier = Modifier.testTag("introduce-text"))
+                            others.forEach { other ->
+                                TextButton(
+                                    onClick = { introducing = false; model.introduce(contactId, other.id) },
+                                    modifier = Modifier.testTag("introduce-${other.name}"),
+                                ) { Text(other.name) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { introducing = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     if (confirmingFast) {
@@ -1229,10 +1486,27 @@ private fun SettingsScreen(model: AppModel) {
                     Text(stringResource(R.string.measures_title))
                 }
             }
+            val bridges = remember { FieldHandle() }
+            Text(stringResource(R.string.bridges_title), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.bridges_text), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("bridges-text"))
             Text(
-                stringResource(R.string.settings_not_yet),
+                when (val n = model.bridgeCount) {
+                    null -> stringResource(R.string.bridges_state_unknown)
+                    0 -> stringResource(R.string.bridges_state_off)
+                    else -> stringResource(R.string.bridges_state_on, n)
+                },
                 style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("bridges-state"),
             )
+            IncognitoField(bridges, stringResource(R.string.bridges_hint), "bridges-input", multiLine = true)
+            OutlinedButton(onClick = { model.setBridges(bridges.takeText()) }, Modifier.testTag("bridges-save")) {
+                Text(stringResource(R.string.bridges_save))
+            }
+            OutlinedButton(onClick = { model.setBridges("") }, Modifier.testTag("bridges-clear")) {
+                Text(stringResource(R.string.bridges_clear))
+            }
+
+            BackupSection(model)
         }
     }
 }

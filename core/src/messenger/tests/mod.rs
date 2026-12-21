@@ -99,6 +99,7 @@ fn ready_contact(n: u8) -> Contact {
         upkeep: Upkeep::new(0),
         step: None,
         fast: false,
+        introduced_by: None,
     }
 }
 

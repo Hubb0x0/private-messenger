@@ -39,6 +39,15 @@ interface CourierEngine {
 
     /** Lance le démarrage de Tor s'il n'est pas prêt, sans attendre. */
     fun warmUp() = Unit
+
+    /**
+     * Fixe les ponts Tor simples (texte vide : aucun). Renvoie le nombre de ponts retenus, ou `null`
+     * si le texte est refusé (rien ne change alors).
+     */
+    fun setBridges(text: String): Int? = null
+
+    /** Nombre de ponts en vigueur (0 : connexion ordinaire à Tor). */
+    fun bridgeCount(): Int = 0
 }
 
 /**
@@ -96,7 +105,8 @@ fun shouldNotify(fast: Boolean, received: Int, appBound: Boolean): Boolean = fas
 /**
  * Point d'entrée du processus principal (service lié **non exporté**). Défense en profondeur : chaque
  * transaction vérifie l'UID appelant ; un autre UID est refusé sans que rien ne soit lu ni exécuté.
- * Formats bornés : requête IPC ≤ [MAX_FRAME] octets, jeton UnifiedPush ≤ [MAX_TOKEN] caractères.
+ * Formats bornés : requête IPC ≤ [MAX_FRAME] octets, jeton UnifiedPush ≤ [MAX_TOKEN] caractères, ponts
+ * Tor ≤ [MAX_BRIDGES_TEXT] caractères.
  */
 class FacteurBinder(
     private val ownUid: Int,
@@ -120,6 +130,12 @@ class FacteurBinder(
 
         /** Vrai quand Tor peut transporter du trafic (aucune donnée de l'utilisateur). */
         fun networkReady(): Boolean = true
+
+        /** Fixe les ponts Tor ; renvoie leur nombre, ou -1 si le texte est refusé (rien ne change). */
+        fun setBridges(text: String): Int = -1
+
+        /** Nombre de ponts en vigueur. */
+        fun bridgeCount(): Int = 0
     }
 
     /** Vrai si l'appelant est notre application ; à appeler en tête de chaque transaction. */
@@ -163,6 +179,13 @@ class FacteurBinder(
                 if (reply == null) return false
                 reply.writeInt(if (handler.networkReady()) 1 else 0)
             }
+            BRIDGES -> {
+                if (reply == null) return false
+                // Texte absent : simple lecture du nombre de ponts.
+                val text = data.readString()
+                if (text != null && text.length > MAX_BRIDGES_TEXT) return false
+                reply.writeInt(if (text == null) handler.bridgeCount() else handler.setBridges(text))
+            }
             else -> return false
         }
         return true
@@ -183,6 +206,12 @@ class FacteurBinder(
 
         /** Mesures du facteur (APK de debug seulement ; refusé sinon). */
         const val STATS = FIRST_CALL_TRANSACTION + 3
+
+        /** Ponts Tor : fixe (texte) ou lit (texte absent) ; réponse : nombre de ponts, -1 si refusé. */
+        const val BRIDGES = FIRST_CALL_TRANSACTION + 5
+
+        /** Taille maximale du texte des ponts (`pm_transport::tor::MAX_BRIDGES_TEXT`). */
+        const val MAX_BRIDGES_TEXT = 4096
 
         /** Taille maximale d'une requête IPC (`pm_courier::ipc::MAX_FRAME`). */
         const val MAX_FRAME = 512 * 1024

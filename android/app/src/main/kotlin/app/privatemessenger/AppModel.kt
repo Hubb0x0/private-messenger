@@ -19,7 +19,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.graphics.Bitmap
+import uniffi.pm_ffi.ArchiveView
 import uniffi.pm_ffi.AttachmentType
+import uniffi.pm_ffi.BackupExport
 import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.CourierMode
@@ -27,6 +29,7 @@ import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.GroupMessageView
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.IntroductionView
 import uniffi.pm_ffi.MessengerEvent
 import uniffi.pm_ffi.MessengerException
 import uniffi.pm_ffi.PushService
@@ -92,6 +95,9 @@ sealed interface Screen {
      * temps de la preuve de travail (docs/DEVICE_TESTING.md). Rien n'est écrit ni envoyé.
      */
     data object Measures : Screen
+
+    /** Conversation archivée, restaurée d'une sauvegarde : lecture seule. */
+    data class Archive(val archive: String) : Screen
 }
 
 /** Groupe tel qu'affiché : son nom est local à cet appareil, jamais envoyé. */
@@ -220,6 +226,18 @@ class AppModel(
      * et au verrouillage.
      */
     var openedImages by mutableStateOf<Map<String, Bitmap>>(emptyMap())
+        private set
+
+    /** Présentations de contacts en cours (lancées ici, puis reçues). */
+    var introductions by mutableStateOf<List<IntroductionView>>(emptyList())
+        private set
+
+    /** Conversations archivées (restaurées d'une sauvegarde). */
+    var archives by mutableStateOf<List<ArchiveView>>(emptyList())
+        private set
+
+    /** Sauvegarde qui vient d'être produite : phrase à montrer une seule fois, fichier à enregistrer. */
+    var backup by mutableStateOf<BackupExport?>(null)
         private set
 
     /** Groupes de l'utilisateur. */
@@ -420,6 +438,8 @@ class AppModel(
         groups = emptyList()
         clearGroup()
         contacts = emptyList()
+        archives = emptyList()
+        backup = null
         history = emptyList()
         openedImages = emptyMap()
         safety = null
@@ -470,6 +490,7 @@ class AppModel(
         notice = null
         stopVoice()
         viewOnce = false
+        backup = null
         history = emptyList()
         openedImages = emptyMap()
         clearGroup()
@@ -479,6 +500,7 @@ class AppModel(
             // État des contacts à jour sur chaque écran (alerte de changement de clé, vérification).
             refresh(b)
             when (target) {
+                Screen.Settings -> refreshBridges()
                 is Screen.Safety -> runCatching { withContext(io) { b.safetyNumber(target.contact) } }
                     .onSuccess { if (backend === b) safety = it }
                     .onFailure { if (it is CancellationException) throw it else error = describe(it) }
@@ -492,7 +514,7 @@ class AppModel(
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
         is Screen.Group -> show(Screen.Groups).let { true }
         Screen.Groups -> show(Screen.Contacts).let { true }
-        is Screen.Invite, Screen.Accept, is Screen.Conversation, Screen.Settings -> show(Screen.Contacts).let { true }
+        is Screen.Invite, Screen.Accept, is Screen.Conversation, is Screen.Archive, Screen.Settings -> show(Screen.Contacts).let { true }
         is Screen.ConfirmInvitation -> show(Screen.Accept).let { true }
         Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
         is Screen.Rhythm -> show(if (s.first) Screen.Contacts else Screen.Settings).let { true }
@@ -949,6 +971,59 @@ class AppModel(
      */
     fun setContactFast(contact: String, fast: Boolean) = act({ it.setContactFast(contact, fast) })
 
+    // --- Sauvegarde chiffrée manuelle ---
+    // Rien n'est écrit hors du coffre sans un geste : l'export ne produit qu'un fichier en mémoire, que
+    // l'utilisateur enregistre lui-même où il veut. La phrase n'est jamais gardée.
+
+    /** Produit une sauvegarde chiffrée ; l'écran montre ensuite la phrase et propose d'enregistrer. */
+    fun exportBackup(withAttachments: Boolean) = act({ it.exportBackup(withAttachments) }) { backup = it }
+
+    /** La sauvegarde a été enregistrée ou abandonnée : la phrase et le fichier quittent la mémoire de l'écran. */
+    fun backupDone() {
+        backup?.file?.fill(0)
+        backup = null
+    }
+
+    /** Restaure une sauvegarde en conversations archivées (lecture seule). */
+    fun importBackup(file: ByteArray, phrase: String) = act({
+        try {
+            it.importBackup(file, phrase).toInt()
+        } catch (e: MessengerException.WrongCredentials) {
+            null
+        }
+    }) { restored ->
+        if (restored == null) error = t(R.string.error_backup_phrase) else notice = t(R.string.notice_backup_restored, restored)
+    }
+
+    /** Efface définitivement une conversation archivée. */
+    fun deleteArchive(archive: String) = act({ it.deleteArchive(archive) }) {
+        if ((screen as? Screen.Archive)?.archive == archive) {
+            history = emptyList()
+            screen = Screen.Contacts
+        }
+    }
+
+    // --- Présentations de contacts ---
+    // Chaque étape réseau est un geste de l'utilisateur : rien ne part à la réception d'un message.
+
+    /** Propose à deux contacts d'entrer en contact ; [first] créera l'invitation s'il accepte. */
+    fun introduce(first: String, second: String) =
+        act({ it.introduce(first, second) }) { notice = t(R.string.notice_introduction_sent) }
+
+    /** Accepte une présentation reçue (invitation ou file de réponse sur le relais des réglages). */
+    fun acceptIntroduction(id: String) = act({ it.acceptIntroduction(id, settings.relay) })
+
+    /** Refuse une présentation reçue ou annule une présentation lancée : rien n'est envoyé. */
+    fun declineIntroduction(id: String) = act({ it.declineIntroduction(id) })
+
+    /** Transmet l'invitation au second contact, quand les deux ont accepté. */
+    fun forwardIntroduction(id: String) =
+        act({ it.forwardIntroduction(id) }) { notice = t(R.string.notice_introduction_forwarded) }
+
+    /** Utilise l'invitation transmise : ouvre la conversation avec le contact présenté. */
+    fun finishIntroduction(id: String) =
+        act({ it.finishIntroduction(id) }) { contact -> screen = Screen.Conversation(contact) }
+
     // --- Réglages ---
 
     /** Relais utilisé pour les nouvelles invitations. */
@@ -1034,6 +1109,38 @@ class AppModel(
     /** Ouvre l'écran « Mesures (debug) » (sans effet hors APK de debug). */
     fun openMeasures() {
         if (debugTools) show(Screen.Measures)
+    }
+
+    // --- Ponts Tor (étape 1 : ponts simples) ---
+
+    /** Nombre de ponts en vigueur dans le facteur ; `null` tant qu'il n'a pas répondu. */
+    var bridgeCount by mutableStateOf<Int?>(null)
+        private set
+
+    /** Relit le nombre de ponts (écran des réglages). */
+    fun refreshBridges() {
+        val c = courier ?: return
+        scope.launch { bridgeCount = withContext(io) { runCatching { c.bridgeCount() }.getOrNull() } }
+    }
+
+    /**
+     * Fixe les ponts Tor du facteur (texte vide : retour à la connexion ordinaire). Le texte n'est
+     * gardé que par le facteur (fichier scellé par le keystore) ; il n'est pas réaffiché.
+     */
+    fun setBridges(text: String) {
+        val c = courier ?: return
+        touch()
+        error = null
+        notice = null
+        scope.launch {
+            val count = withContext(io) { runCatching { c.setBridges(text) }.getOrNull() }
+            if (count == null) {
+                error = t(R.string.error_bridges)
+            } else {
+                bridgeCount = count
+                notice = if (count == 0) t(R.string.notice_bridges_off) else t(R.string.notice_bridges_on, count)
+            }
+        }
     }
 
     /** Relit les compteurs du facteur (en mémoire dans son processus). */
@@ -1284,6 +1391,7 @@ class AppModel(
                 }
                 is MessengerEvent.QueueRestored ->
                     notice = t(R.string.notice_queue_restored)
+                is MessengerEvent.Introduction -> notice = t(R.string.notice_introduction)
                 else -> Unit
             }
         }
@@ -1367,8 +1475,15 @@ class AppModel(
         }
     }
 
+    /** Conversation ou archive dont l'historique est à l'écran. */
+    private fun shownHistory(): String? = when (val s = screen) {
+        is Screen.Conversation -> s.contact
+        is Screen.Archive -> s.archive
+        else -> null
+    }
+
     private suspend fun refresh(b: Backend) {
-        val current = (screen as? Screen.Conversation)?.contact
+        val current = shownHistory()
         val loaded = try {
             withContext(io) {
                 Triple(b.contacts(), b.pendingInvitations().toInt(), current?.let { b.history(it) })
@@ -1387,7 +1502,15 @@ class AppModel(
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let { if (backend === b) settings = settings.copy(relayWarning = it) }
-        if (current != null && (screen as? Screen.Conversation)?.contact == current) {
+        runCatching { withContext(io) { b.introductions() } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?.let { if (backend === b) introductions = it }
+        runCatching { withContext(io) { b.archives() } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?.let { if (backend === b) archives = it }
+        if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()
         }
         refreshGroups(b)
@@ -1481,6 +1604,9 @@ class AppModel(
         const val MAX_ATTACHMENT_BYTES = 1 shl 20
 
         /** Taille maximale d'une photo choisie pour l'envoi (elle est réencodée sous 1 Mio). */
+        /** Taille maximale d'un fichier de sauvegarde lu pour une restauration (celle du cœur, arrondie). */
+        const val MAX_BACKUP_BYTES = 33 * 1024 * 1024
+
         const val MAX_IMAGE_SOURCE_BYTES = app.privatemessenger.sandbox.ImageSandbox.MAX_INPUT
 
         private const val PREF_RELAY = "relay"

@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
+import uniffi.pm_ffi.IntroductionView
+import uniffi.pm_ffi.IntroductionState
 import uniffi.pm_ffi.CourierChannel
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
@@ -66,6 +68,12 @@ class FakeState {
     /** Appels au cœur qui touchent au réseau, dans l'ordre. */
     val calls = mutableListOf<String>()
 
+    /** Présentations de contacts en cours. */
+    val introductions = mutableListOf<IntroductionView>()
+
+    /** Conversations archivées (restaurées d'une sauvegarde). */
+    val archives = mutableListOf<uniffi.pm_ffi.ArchiveView>()
+
     fun nextId() = "%016x".format(++counter)
 
     fun update(contact: String, change: (ContactView) -> ContactView) {
@@ -90,6 +98,9 @@ class FakeGroup {
 }
 
 /** Faux cœur : mêmes signatures et mêmes erreurs que la liaison Rust, en mémoire. */
+/** Phrase de la fausse sauvegarde des tests. */
+const val BACKUP_PHRASE = "abacus abdomen abdominal abide abiding ability"
+
 class FakeBackend(private val s: FakeState) : Backend {
     var closed = false
 
@@ -126,7 +137,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         open().calls += "accept"
         if (!link.startsWith("pm://invite/")) throw MessengerException.Expired()
         val id = open().nextId()
-        s.contacts += ContactView(id, name, true, false, false, 0u, false)
+        s.contacts += ContactView(id, name, true, false, false, 0u, false, null)
         return id
     }
 
@@ -237,6 +248,65 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun setEphemeral(contact: String, seconds: UInt) =
         open().update(contact) { it.copy(ephemeralSecs = seconds) }
+
+    override fun exportBackup(withAttachments: Boolean): uniffi.pm_ffi.BackupExport {
+        open().calls += "exportBackup:$withAttachments"
+        return uniffi.pm_ffi.BackupExport(BACKUP_PHRASE, byteArrayOf(1, 2, 3))
+    }
+
+    override fun importBackup(file: ByteArray, phrase: String): UInt {
+        open().calls += "importBackup"
+        if (phrase != BACKUP_PHRASE) throw MessengerException.WrongCredentials()
+        val id = s.nextId()
+        s.archives += uniffi.pm_ffi.ArchiveView(id, "Alice")
+        s.histories[id] = mutableListOf(MessageView(s.nextId(), false, 1_700_000_000uL, null, null, Content.Text("ancien message")))
+        return 1u
+    }
+
+    override fun archives(): List<uniffi.pm_ffi.ArchiveView> = open().archives.toList()
+
+    override fun deleteArchive(archive: String) {
+        if (!open().archives.removeAll { it.id == archive }) throw MessengerException.NotFound()
+        s.histories.remove(archive)
+    }
+
+    override fun introductions(): List<IntroductionView> = open().introductions.toList()
+
+    override fun introduce(first: String, second: String): String {
+        open().calls += "introduce:$first:$second"
+        val id = s.nextId()
+        s.introductions += IntroductionView(id, IntroductionState.SENT, first, second, "")
+        return id
+    }
+
+    private fun intro(id: String): IntroductionView =
+        open().introductions.firstOrNull { it.id == id } ?: throw MessengerException.NotFound()
+
+    override fun acceptIntroduction(id: String, myRelay: String) {
+        val i = intro(id)
+        s.calls += "acceptIntroduction:$myRelay"
+        s.introductions[s.introductions.indexOf(i)] = i.copy(state = IntroductionState.WAITING)
+    }
+
+    override fun declineIntroduction(id: String) {
+        s.introductions.remove(intro(id))
+        s.calls += "declineIntroduction"
+    }
+
+    override fun forwardIntroduction(id: String) {
+        s.introductions.remove(intro(id))
+        s.calls += "forwardIntroduction"
+    }
+
+    override fun finishIntroduction(id: String): String {
+        val i = intro(id)
+        s.calls += "finishIntroduction"
+        s.introductions.remove(i)
+        val by = s.contacts.firstOrNull { it.id == i.contact }?.name
+        val contact = s.nextId()
+        s.contacts += ContactView(contact, i.name, true, false, false, 0u, false, by)
+        return contact
+    }
 
     override fun setContactFast(contact: String, fast: Boolean) {
         open().calls.add("setContactFast:$fast")
@@ -423,6 +493,19 @@ class FakeCourier : CourierControl {
     @Volatile var torReady = true
 
     override fun torReady() = torReady
+
+    /** Ponts reçus par le faux facteur ; un texte contenant « obfs4 » est refusé, comme le vrai. */
+    val bridges = mutableListOf<String>()
+    var bridgeCount = 0
+
+    override fun setBridges(text: String): Int? {
+        if ("obfs4" in text) return null
+        bridges += text
+        bridgeCount = text.lines().count { it.isNotBlank() }
+        return bridgeCount
+    }
+
+    override fun bridgeCount(): Int? = bridgeCount
 
     override fun stats() = stats
 

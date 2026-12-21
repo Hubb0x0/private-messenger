@@ -317,6 +317,10 @@ impl Messenger {
                 Body::GroupKey(bytes) => self.groups.on_key_package(id, bytes),
                 // N'a de sens que dans un groupe : ignorée dans une conversation.
                 Body::GroupBox { .. } => None,
+                // Présentation (B1) : liste locale seulement, aucun envoi ni création de file (A4).
+                Body::IntroPropose { .. } | Body::IntroReply { .. } | Body::IntroForward { .. } => {
+                    self.on_introduction(id, message.body(), now)
+                }
                 Body::Attachment(_) | Body::Chunk { .. } => self.on_attachment_part(id, message),
                 // Étape de protocole prévue (PROTOCOL §6) : ne modifie que le réglage local de cette
                 // conversation, toujours visible par l'utilisateur dans l'historique.

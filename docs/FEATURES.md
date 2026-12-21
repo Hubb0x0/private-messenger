@@ -446,6 +446,18 @@ Tor), dans son propre processus.
   Équilibré, Rapide, chacun expliqué avec son délai, ses données (calculées) et sa batterie (« estimée »
   jusqu'aux mesures) ; groupes signalés moins discrets ; demande directe d'exemption d'optimisation de la
   batterie, obligatoire en Discret et Équilibré.
+- **Présentations de contacts** (menu de la conversation, « Présenter à un autre contact… ») : A
+  présente deux de ses contacts ; chacun voit la proposition dans la liste des contacts, avec le nom que
+  A donne à l'autre et l'avertissement « ce contact ne sera pas vérifié », et accepte ou refuse ; quand
+  les deux ont accepté, A touche « Transmettre l'invitation » ; le second touche « Terminer la mise en
+  relation ». Chaque étape est un geste : rien ne part à la réception d'un message. Le contact obtenu
+  porte « présenté par A, non vérifié » dans la liste et un bandeau rouge dans la conversation, qui
+  mène au numéro de sécurité, jusqu'à la vérification par QR. Refuser ou annuler n'envoie rien.
+  Liaisons : `introduce`, `introductions`, `accept_introduction`, `decline_introduction`,
+  `forward_introduction`, `finish_introduction`, `ContactView.introduced_by`, événement
+  `Introduction`. Cœur : `Messenger::introduce` et suivantes, `introduced_by` ; format : PROTOCOL
+  §6.1. Limite connue et affichée : celui qui présente peut s'interposer, ce que seule la
+  vérification par QR révèle.
 - **Rythme par conversation** (menu de la conversation, « Rythme Rapide pour cette conversation… ») :
   confirmation obligatoire qui reprend l'avertissement du mode Rapide et précise la portée (cette
   conversation seulement, contact non prévenu, groupes au rythme général) ; marque permanente
@@ -481,8 +493,29 @@ Tor), dans son propre processus.
   discrets… » : les messages de groupe partent tout de suite, sans le rythme du facteur, donc le relais
   voit à quels moments un membre écrit (jamais le contenu ni la liste des membres). Dans un groupe :
   texte seulement (ni pièce jointe, ni message vocal, ni éphémère).
-- Pas encore dans l'application : export de sauvegarde
-  chiffrée (§5.6, désactivé par défaut de toute façon), choix de plusieurs relais par conversation.
+- **Sauvegarde chiffrée manuelle** (B4, `pm_core::backup`, §5.6) : Réglages → « Sauvegarde chiffrée
+  (manuelle) », **désactivée par défaut** (un interrupteur à actionner à chaque visite de l'écran ; rien
+  d'automatique, rien de programmé, aucun message réseau ne peut la déclencher). « Créer une sauvegarde »
+  (texte seul, ou avec pièces jointes) produit un fichier chiffré et affiche **une seule fois** une
+  phrase de six mots tirée au hasard (liste EFF, ≈ 77 bits) ; l'utilisateur enregistre le fichier où il
+  veut par le sélecteur du système (aucune permission de stockage). Contenu : texte et pièces jointes
+  **durables** des conversations à deux, nom local des contacts. Jamais : clés, files, adresses de
+  relais, messages éphémères, contenus à vue unique, groupes, réglages. « Restaurer une sauvegarde »
+  (six mots + fichier) recrée les conversations en **archives en lecture seule**, listées sous les
+  contacts avec la mention « archive · lecture seule » ; on ne peut que les lire ou les effacer ; pour
+  écrire de nouveau à la personne, il faut la réinviter. Chiffrement : Argon2id (128 Mio, 3 passes) puis
+  XChaCha20-Poly1305, taille arrondie par paliers (64 Kio, puis doublement, 32 Mio au plus).
+- **Ponts Tor simples** (B5, étape 1 de l'étude `P4_6_PONTS_TOR.md` ; `pm_transport::tor::Bridges`) :
+  Réglages → « Ponts Tor ». L'utilisateur colle une ligne par pont (`adresse:port empreinte`, 8 au
+  plus), obtenue par ses propres moyens (aucune demande automatique de ponts : ce serait une connexion
+  hors de Tor vers un tiers). Le texte va au facteur par une transaction Binder bornée (4 096
+  caractères, UID vérifié) ; le facteur le valide (analyse d'Arti), le garde dans un fichier scellé par
+  le keystore et recrée son client Tor. Avec des ponts, Tor n'est **jamais** joint directement
+  (`bridges.enabled = true` : pas de repli). Un texte refusé ne change rien. L'écran affiche seulement
+  le **nombre** de ponts en service, jamais leurs adresses. **Refusés par construction** : tout
+  transport enfichable (obfs4, Snowflake, webtunnel) — aucun exécutable auxiliaire, aucune
+  bibliothèque WebRTC (règles 11 et D12 intactes ; l'option `pt-client` d'Arti n'est pas compilée).
+- Pas encore dans l'application : choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
 

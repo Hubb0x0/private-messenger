@@ -4,6 +4,7 @@
 //! réception, pièces jointes, messages éphémères, expiration et groupes (OpenMLS). Voir
 //! `docs/FEATURES.md` et `docs/PROTOCOL.md`.
 
+pub mod backup;
 pub mod bundle;
 pub mod error;
 pub mod keys;

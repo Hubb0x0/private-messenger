@@ -100,6 +100,10 @@ struct TorNet {
     ready: Arc<AtomicBool>,
     /// Vrai pendant une tentative de démarrage.
     starting: Arc<AtomicBool>,
+    /// Ponts en vigueur pour le client Tor courant.
+    bridges: pm_transport::tor::Bridges,
+    /// Nouveaux ponts déposés par [`CourierService::set_bridges`], à appliquer avant le prochain usage.
+    pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
 }
 
 impl TorNet {
@@ -107,8 +111,18 @@ impl TorNet {
         &mut self,
     ) -> std::result::Result<&mut pm_transport::Link<pm_transport::tor::TorConnector>, Unreachable>
     {
+        // Changement de ponts : l'ancien client Tor est abandonné (ses circuits avec lui) ; le suivant
+        // est créé avec la nouvelle liste. Jamais deux clients à la fois.
+        let pending = self.pending_bridges.lock().map_err(|_| Unreachable)?.take();
+        if let Some(bridges) = pending {
+            self.bridges = bridges;
+            self.link = None;
+            self.ready.store(false, Ordering::SeqCst);
+            self.starting.store(false, Ordering::SeqCst);
+        }
         if self.link.is_none() {
-            let dirs = pm_transport::tor::TorDirs::under(Path::new(&self.tor_dir));
+            let dirs = pm_transport::tor::TorDirs::under(Path::new(&self.tor_dir))
+                .with_bridges(self.bridges.clone());
             self.link = Some(pm_transport::tor::tor_link(&dirs).map_err(|_| Unreachable)?);
         }
         let link = self.link.as_mut().ok_or(Unreachable)?;
@@ -176,6 +190,10 @@ pub struct CourierService {
     /// Réseau prêt (Tor démarré). Lu sans prendre le verrou : l'application l'interroge pendant
     /// qu'une opération attend.
     ready: Arc<AtomicBool>,
+    /// Ponts à appliquer au prochain usage du réseau (voir [`TorNet`]).
+    pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
+    /// Nombre de ponts demandés en dernier.
+    bridge_count: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -192,7 +210,13 @@ impl CourierService {
         now_ms: u64,
         net: Box<dyn Network + Send>,
     ) -> Arc<Self> {
-        Self::with_readiness(saved, now_ms, net, Arc::new(AtomicBool::new(true)))
+        Self::with_readiness(
+            saved,
+            now_ms,
+            net,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(None)),
+        )
     }
 
     fn with_readiness(
@@ -200,6 +224,7 @@ impl CourierService {
         now_ms: u64,
         net: Box<dyn Network + Send>,
         ready: Arc<AtomicBool>,
+        pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
     ) -> Arc<Self> {
         let saved = saved.map(zeroize::Zeroizing::new);
         // État illisible : facteur vide ; le processus principal renverra la table au déverrouillage.
@@ -210,6 +235,8 @@ impl CourierService {
         Arc::new(Self {
             inner: Mutex::new(ServiceInner { courier, net }),
             ready,
+            pending_bridges,
+            bridge_count: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -227,6 +254,7 @@ impl CourierService {
     #[uniffi::constructor]
     pub fn new(tor_dir: String, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<Self> {
         let ready = Arc::new(AtomicBool::new(false));
+        let pending_bridges = Arc::new(Mutex::new(None));
         Self::with_readiness(
             saved,
             now_ms,
@@ -235,9 +263,36 @@ impl CourierService {
                 link: None,
                 ready: Arc::clone(&ready),
                 starting: Arc::new(AtomicBool::new(false)),
+                bridges: pm_transport::tor::Bridges::default(),
+                pending_bridges: Arc::clone(&pending_bridges),
             }),
             ready,
+            pending_bridges,
         )
+    }
+
+    /// Fixe les ponts Tor **simples** (une ligne `adresse:port empreinte` par pont ; texte vide : plus
+    /// de pont). Tout ou rien : un texte refusé (`InvalidInput` : ligne invalide, transport enfichable,
+    /// trop de ponts) ne change rien. Le client Tor est recréé avec ces ponts au prochain usage du
+    /// réseau ([`CourierService::warm_up`] ou une commande) ; avec des ponts, Tor n'est **jamais** joint
+    /// directement. Renvoie le nombre de ponts retenus. À appeler au démarrage du service (ponts
+    /// enregistrés) avant `warm_up`, puis à chaque changement de réglage.
+    pub fn set_bridges(&self, lines: String) -> Result<u32> {
+        let bridges =
+            pm_transport::tor::Bridges::parse(&lines).map_err(|_| MessengerError::InvalidInput)?;
+        let count = u32::try_from(bridges.len()).map_err(|_| MessengerError::Internal)?;
+        *self
+            .pending_bridges
+            .lock()
+            .map_err(|_| MessengerError::Internal)? = Some(bridges);
+        self.ready.store(false, Ordering::SeqCst);
+        self.bridge_count.store(count, Ordering::SeqCst);
+        Ok(count)
+    }
+
+    /// Nombre de ponts demandés en dernier (0 : connexion ordinaire à Tor).
+    pub fn bridge_count(&self) -> u32 {
+        self.bridge_count.load(Ordering::SeqCst)
     }
 
     /// Lance le démarrage de Tor s'il n'est pas prêt, sans attendre (à appeler au démarrage du service,

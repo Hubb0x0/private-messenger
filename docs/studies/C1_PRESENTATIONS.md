@@ -79,3 +79,12 @@ de messages de plus à auditer ; un écran de proposition ; une mention sur le c
 2. Pour un contact présenté et non vérifié, faut-il un rappel plus insistant que la simple mention
    (par exemple un bandeau dans la conversation tant que le QR n'a pas été scanné) ? (Recommandation :
    oui, un bandeau.)
+
+## Suite : codé (tout coder en local, B1)
+
+Réponses du propriétaire : limite acceptée ; bandeau dans la conversation jusqu'au QR. Codé comme
+décrit, avec une différence assumée : **la transmission par A et l'utilisation de l'invitation par C
+sont des gestes explicites** (un bouton chacun), au lieu de s'enchaîner seules à la réception d'un
+message. Raison : la règle A4 (aucun message réseau ne déclenche d'action). C'est un geste de plus pour
+A et pour C ; l'automatiser est possible si le propriétaire le décide. Le test d'attaque réalise
+l'interposition avec deux identités de paille et vérifie ce qui la borne. Vérifié en local seulement.

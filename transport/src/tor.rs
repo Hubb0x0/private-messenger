@@ -13,20 +13,83 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
+use arti_client::config::{BoolOrAuto, BridgeConfigBuilder, TorClientConfigBuilder};
 use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
 use pm_proto::RelayAddress;
 use tor_rtcompat::PreferredRuntime;
 
 use crate::{Connector, IsolationKey, Link, NetError, NetResult};
 
-/// Dossiers d'état et de cache d'Arti.
+/// Nombre maximal de ponts configurés.
+pub const MAX_BRIDGES: usize = 8;
+/// Longueur maximale d'une ligne de pont (octets).
+pub const MAX_BRIDGE_LINE: usize = 512;
+/// Longueur maximale du texte des ponts (toutes lignes comprises).
+pub const MAX_BRIDGES_TEXT: usize = 4096;
+
+/// Ponts Tor **simples** (étape 1 de `docs/studies/P4_6_PONTS_TOR.md`) : des entrées de Tor absentes
+/// de la liste publique, jointes directement, sans transport enfichable (ni obfs4, ni Snowflake :
+/// aucun programme auxiliaire, aucune bibliothèque WebRTC). Liste vide : pas de pont.
+///
+/// L'analyse des lignes est celle d'Arti (`BridgeConfigBuilder`) ; ce type n'ajoute que des bornes.
+/// `Debug` ne montre que le nombre de ponts (une adresse de pont ne va jamais dans un journal).
+#[derive(Clone, Default)]
+pub struct Bridges(Vec<BridgeConfigBuilder>);
+
+impl std::fmt::Debug for Bridges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Bridges({})", self.0.len())
+    }
+}
+
+impl Bridges {
+    /// Lit des lignes de pont (`adresse:port empreinte`, une par ligne ; lignes vides ignorées ; le mot
+    /// `Bridge` en tête est toléré). Refuse : texte ou ligne trop longs, plus de [`MAX_BRIDGES`] ponts,
+    /// ligne qu'Arti n'accepte pas, **tout transport enfichable** (`obfs4 …`, `snowflake …`).
+    pub fn parse(text: &str) -> NetResult<Self> {
+        if text.len() > MAX_BRIDGES_TEXT {
+            return Err(NetError);
+        }
+        let mut out = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line.len() > MAX_BRIDGE_LINE || out.len() >= MAX_BRIDGES {
+                return Err(NetError);
+            }
+            let line = line
+                .strip_prefix("Bridge ")
+                .or_else(|| line.strip_prefix("bridge "))
+                .unwrap_or(line)
+                .trim_start();
+            // Étape 1 : la ligne commence par une adresse (un chiffre, ou `[` pour IPv6), jamais par
+            // un nom de transport. Sans l'option `pt-client`, Arti les refuserait aussi.
+            if !line.starts_with(|c: char| c.is_ascii_digit() || c == '[') {
+                return Err(NetError);
+            }
+            out.push(line.parse::<BridgeConfigBuilder>().map_err(|_| NetError)?);
+        }
+        Ok(Self(out))
+    }
+
+    /// Nombre de ponts.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Vrai s'il n'y a aucun pont (connexion ordinaire à Tor).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Dossiers d'état et de cache d'Arti, et ponts éventuels.
 #[derive(Clone, Debug)]
 pub struct TorDirs {
     /// État persistant (gardes, clés).
     pub state: PathBuf,
     /// Cache d'annuaire (consensus public).
     pub cache: PathBuf,
+    /// Ponts ; vide par défaut.
+    pub bridges: Bridges,
 }
 
 impl TorDirs {
@@ -35,7 +98,15 @@ impl TorDirs {
         Self {
             state: base.join("tor-state"),
             cache: base.join("tor-cache"),
+            bridges: Bridges::default(),
         }
+    }
+
+    /// Les mêmes dossiers, avec ces ponts.
+    #[must_use]
+    pub fn with_bridges(mut self, bridges: Bridges) -> Self {
+        self.bridges = bridges;
+        self
     }
 }
 
@@ -60,9 +131,16 @@ impl TorConnector {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let _guard = runtime.enter();
-        let config = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache)
-            .build()
-            .map_err(|_| NetError)?;
+        let mut builder = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache);
+        if !dirs.bridges.is_empty() {
+            // Ponts exigés : jamais de repli silencieux vers une connexion directe à Tor (c'est
+            // justement ce que l'utilisateur veut cacher ou ce qui est bloqué).
+            builder.bridges().enabled(BoolOrAuto::Explicit(true));
+            for bridge in &dirs.bridges.0 {
+                builder.bridges().bridges().push(bridge.clone());
+            }
+        }
+        let config = builder.build().map_err(|_| NetError)?;
         let client = TorClient::builder()
             .config(config)
             .bootstrap_behavior(BootstrapBehavior::OnDemand)
@@ -148,4 +226,55 @@ pub fn tor_link(dirs: &TorDirs) -> NetResult<Link<TorConnector>> {
         .map_err(|_| NetError)?;
     let connector = TorConnector::new(&runtime, dirs)?;
     Ok(Link::with_runtime(runtime, connector))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    const A: &str = "192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8";
+    const B: &str = "[2001:db8::42]:9001 7DD62766BF2052432051D7B7E08A22F7E34A4543";
+
+    #[test]
+    fn plain_bridge_lines_are_accepted_within_bounds() {
+        assert!(Bridges::parse("").unwrap().is_empty());
+        assert!(Bridges::parse("\n  \n").unwrap().is_empty());
+        assert_eq!(Bridges::parse(A).unwrap().len(), 1);
+        let text = format!("Bridge {A}\n\n  {B}  \n");
+        assert_eq!(Bridges::parse(&text).unwrap().len(), 2);
+        let eight = [A; MAX_BRIDGES].join("\n");
+        assert_eq!(Bridges::parse(&eight).unwrap().len(), MAX_BRIDGES);
+    }
+
+    #[test]
+    fn pluggable_transports_garbage_and_excess_are_refused() {
+        for bad in [
+            // Transports enfichables : hors périmètre (étape 1 seulement ; Snowflake = WebRTC, règle 11).
+            "obfs4 192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8 cert=abc iat-mode=0",
+            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72",
+            "Bridge obfs4 192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8",
+            "webtunnel [2001:db8::1]:443 8C00000DFE0046ABCDFAD191144399CB520C29E8 url=https://x.example/",
+            // Pas une ligne de pont.
+            "192.0.2.66",
+            "192.0.2.66:443 pas-une-empreinte",
+            "exemple.onion:443",
+            "192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8\nn'importe quoi",
+        ] {
+            assert!(Bridges::parse(bad).is_err(), "{bad}");
+        }
+        let nine = [A; MAX_BRIDGES + 1].join("\n");
+        assert!(Bridges::parse(&nine).is_err());
+        let long = format!("{A}{}", " ".repeat(MAX_BRIDGE_LINE));
+        assert!(Bridges::parse(&format!("x{long}")).is_err());
+        assert!(Bridges::parse(&"\n".repeat(MAX_BRIDGES_TEXT + 1)).is_err());
+    }
+
+    #[test]
+    fn debug_never_shows_a_bridge_address() {
+        let b = Bridges::parse(A).unwrap();
+        assert_eq!(format!("{b:?}"), "Bridges(1)");
+        let dirs = TorDirs::under(Path::new("/x")).with_bridges(b);
+        assert!(!format!("{dirs:?}").contains("192.0.2.66"));
+    }
 }

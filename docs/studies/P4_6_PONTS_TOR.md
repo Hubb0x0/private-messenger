@@ -68,3 +68,11 @@ s'il est fourni par le même programme que obfs4 (à vérifier) : même coût, m
 2. Étape 2 : acceptez-vous un second exécutable dans l'APK, construit depuis les sources, comme conforme
    à D12 ?
 3. Snowflake : confirmer le refus, ou amender la règle 11 ?
+
+## Suite : étape 1 codée (tout coder en local, B5)
+
+Décision du propriétaire : **étape 1 seulement**. Codé : `pm_transport::tor::Bridges`, option
+`bridge-client` d'Arti (sans `pt-client`), réglage dans le facteur, section des réglages. Vérifié dans
+les sources d'Arti 0.49 : sans `pt-client`, l'analyseur de lignes refuse lui-même tout transport
+enfichable ; notre code les refuse en plus avant de l'appeler. Aucune connexion réelle par un pont n'a
+été faite : voir DEVICE_TESTING §14. Étapes 2 (obfs4) et Snowflake : non codées, inchangées.

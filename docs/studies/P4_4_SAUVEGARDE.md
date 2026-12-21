@@ -72,3 +72,19 @@ changement de clé et doivent revérifier. Plus sûr, moins confortable.
 3. Phrase de sauvegarde générée (recommandé) ou choisie par l'utilisateur ?
 4. Les messages éphémères encore en vie entrent-ils dans la sauvegarde (proposé : oui, avec leur
    échéance) ou jamais ?
+
+## Suite : codé (tout coder en local, B4)
+
+Décision du propriétaire : **option A, phrase générée, désactivée par défaut**. Codé dans
+`core/src/backup.rs`, les liaisons et l'application ; voir FEATURES, PROTOCOL §12 bis, THREAT_MODEL.
+
+Écarts par rapport à cette étude, pris seul et **à confirmer** :
+
+| Étude | Codé | Raison |
+|---|---|---|
+| Éphémères encore en vie exportés avec leur échéance | **jamais exportés** | un fichier hors du coffre ne se purge pas : l'échéance n'y serait pas tenue |
+| Restauration seulement au premier lancement | à tout moment, en **archives en lecture seule** | rien n'est remplacé ni fusionné ; pas d'écran de premier lancement en plus |
+| Phrase du coffre redemandée avant l'export | **non** | l'application n'a pas de vérification de la phrase hors ouverture du coffre ; à ajouter si souhaité |
+| Réglages dans la sauvegarde | **non** | ils contiennent des adresses de relais ; l'étude dit aussi « aucune adresse de relais » |
+| Groupes | **non** (non tranché par l'étude) | historique de groupe sans le groupe : à décider |
+| Mise en garde « pas dans un nuage ni une messagerie » à l'écran | **pas encore** | texte à ajouter |

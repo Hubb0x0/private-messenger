@@ -67,6 +67,7 @@ impl Messenger {
         }
         w.u8(self.decoy_pauses);
         w.u32(self.default_ephemeral);
+        self.intros.write(&mut w)?;
         w.finish()
     }
 
@@ -148,6 +149,7 @@ impl Messenger {
         if !valid_timer(default_ephemeral) {
             return Err(Error::Corrupted);
         }
+        let intros = super::introductions::Introductions::read(&mut r)?;
         r.end()?;
         let mut messenger = Self {
             client,
@@ -162,6 +164,7 @@ impl Messenger {
             relays,
             decoy_pauses,
             default_ephemeral,
+            intros,
         };
         messenger.sweep_prekeys();
         Ok(messenger)

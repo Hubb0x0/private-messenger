@@ -102,6 +102,7 @@ impl Messenger {
     /// quotidien. Au mieux : une erreur arrête l'entretien jusqu'à l'appel suivant.
     pub fn maintain(&mut self, link: &mut dyn RelayLink, now: u64) {
         self.flush_all_unsent(link);
+        self.expire_introductions(now);
         self.maintain_groups(link, now);
         let ids: Vec<ContactId> = self
             .contacts

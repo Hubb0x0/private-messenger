@@ -39,6 +39,7 @@
 
 mod handshake_flow;
 mod inbox;
+mod introductions;
 mod maintenance;
 mod persistence;
 mod queue_rotation;
@@ -63,6 +64,10 @@ use crate::wake::WakeRegistration;
 pub(crate) use relay_ops::{acknowledge, create_queue, delete_queue, expect_ok};
 pub(crate) use state::RecvQueue;
 use state::{Contact, Stage};
+
+pub use introductions::{
+    Introduction, MAX_INTRODUCTIONS, MAX_PROPOSALS_PER_CONTACT, ReceivedState,
+};
 
 pub use pm_proto::{MAX_RELAY_ADDRESS_LEN, RelayAddress};
 /// Nombre maximal de blobs relevés par file et par appel à [`Messenger::poll`].
@@ -170,6 +175,12 @@ pub enum Event {
     /// l'historique de la conversation (`Store::delete_conversation`).
     ContactExpired {
         /// Contact (désormais inconnu).
+        contact: ContactId,
+    },
+    /// Une présentation de contacts attend un geste de l'utilisateur : proposition reçue, invitation
+    /// arrivée, ou accord des deux personnes présentées ([`Messenger::introductions`]).
+    Introduction {
+        /// Contact dont vient le message.
         contact: ContactId,
     },
     /// Notre file de réception pour ce contact n'existe plus sur le relais (relais redémarré, file
@@ -311,6 +322,8 @@ pub struct Messenger {
     decoy_pauses: u8,
     /// Durée éphémère appliquée à toute nouvelle conversation (0 = aucune).
     default_ephemeral: u32,
+    /// Présentations de contacts en cours (B1).
+    intros: introductions::Introductions,
 }
 
 /// Nombre maximal de relais dans la liste de l'utilisateur.
@@ -338,6 +351,7 @@ impl Messenger {
             relays: Vec::new(),
             decoy_pauses: 0,
             default_ephemeral: 0,
+            intros: introductions::Introductions::default(),
         })
     }
 
@@ -558,6 +572,7 @@ impl Messenger {
     pub fn delete_contact(&mut self, link: &mut dyn RelayLink, contact: &ContactId) -> Result<()> {
         let c = self.contacts.remove(contact).ok_or(Error::NotFound)?;
         self.groups.forget_contact(contact);
+        self.intros.forget_contact(contact);
         if let Some(bundle) = &c.bundle {
             self.client.discard_bundle(bundle)?;
         }

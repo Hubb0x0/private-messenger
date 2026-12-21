@@ -1214,6 +1214,89 @@ class AppTest {
     }
 
     @Test
+    fun tor_bridges_are_set_in_the_courier_and_a_refused_text_changes_nothing() {
+        onboard()
+        click("settings")
+        rule.onNodeWithTag("bridges-text").assertTextContains("jamais joint directement", substring = true)
+        rule.onNodeWithTag("bridges-state").assertTextContains("Aucun pont", substring = true)
+
+        // Transport enfichable : refusé, rien ne change.
+        type("bridges-input", "obfs4 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 cert=x")
+        click("bridges-save")
+        assertTrue(model.error.orEmpty().startsWith("Ponts refusés"))
+        assertTrue(app.courier.bridges.isEmpty())
+        rule.onNodeWithTag("bridges-state").assertTextContains("Aucun pont", substring = true)
+
+        type("bridges-input", "192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8")
+        click("bridges-save")
+        assertEquals(listOf("192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8"), app.courier.bridges)
+        rule.onNodeWithTag("bridges-state").assertTextContains("Ponts en service : 1", substring = true)
+        assertEquals("Ponts enregistrés : 1. Tor redémarre avec eux.", model.notice)
+
+        click("bridges-clear")
+        assertEquals("", app.courier.bridges.last())
+        rule.onNodeWithTag("bridges-state").assertTextContains("Aucun pont", substring = true)
+    }
+
+    @Test
+    fun backup_is_off_by_default_and_its_phrase_is_shown_only_once() {
+        onboard()
+        click("settings")
+        rule.onNodeWithTag("backup-text").assertTextContains("aucune clé", substring = true)
+        // Désactivée par défaut : aucun bouton d'export ni de restauration.
+        rule.onNodeWithTag("backup-export").assertDoesNotExist()
+        rule.onNodeWithTag("backup-restore").assertDoesNotExist()
+        assertFalse(state.calls.any { it.startsWith("exportBackup") })
+
+        click("backup-enable")
+        click("backup-export")
+        assertEquals(listOf("exportBackup:false"), state.calls.filter { it.startsWith("exportBackup") })
+        rule.onNodeWithTag("backup-phrase").assertTextEquals(BACKUP_PHRASE)
+        rule.onNodeWithTag("backup-phrase-text").assertTextContains("plus jamais affichés", substring = true)
+
+        // Abandon : la phrase et le fichier quittent l'écran ; quitter l'écran les efface aussi.
+        click("backup-discard")
+        rule.onNodeWithTag("backup-phrase").assertDoesNotExist()
+        assertEquals(null, model.backup)
+        click("backup-export-full")
+        assertTrue(model.backup != null)
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        assertEquals(null, model.backup)
+    }
+
+    @Test
+    fun a_restored_backup_is_a_read_only_archive_that_can_only_be_read_or_deleted() {
+        onboard()
+        // Mauvaise phrase : message clair, rien de restauré.
+        rule.runOnUiThread { model.importBackup(byteArrayOf(1, 2, 3), "abacus abacus abacus abacus abacus abacus") }
+        rule.waitForIdle()
+        assertEquals("Ces six mots n'ouvrent pas ce fichier (ou le fichier a été modifié).", model.error)
+        assertTrue(model.archives.isEmpty())
+
+        rule.runOnUiThread { model.importBackup(byteArrayOf(1, 2, 3), BACKUP_PHRASE) }
+        rule.waitForIdle()
+        assertEquals("Conversations restaurées : 1.", model.notice)
+        assertTrue("aucun contact créé", state.contacts.isEmpty())
+
+        // L'archive est dans la liste, marquée comme telle ; elle s'ouvre sans champ de saisie.
+        click("archive-Alice")
+        rule.onNodeWithTag("archive-banner").assertTextContains("lecture seule", substring = true)
+        rule.onNodeWithTag("archive-message").assertIsDisplayed()
+        rule.onNodeWithText("ancien message").assertIsDisplayed()
+        rule.onNodeWithTag("send").assertDoesNotExist()
+        rule.onNodeWithTag("message-input").assertDoesNotExist()
+
+        // Effacement : seulement après confirmation.
+        click("archive-delete")
+        assertEquals(1, state.archives.size)
+        click("archive-delete-confirm")
+        assertTrue(state.archives.isEmpty())
+        assertEquals(Screen.Contacts, model.screen)
+        rule.onNodeWithTag("archive-Alice").assertDoesNotExist()
+    }
+
+    @Test
     fun a_conversation_goes_fast_only_after_a_confirmation_and_keeps_a_permanent_mark() {
         onboard()
         val alice = addContact()
@@ -1254,6 +1337,123 @@ class AppTest {
         assertFalse(state.contacts.single().fast)
         assertEquals("setContactFast:false", state.calls.last { it.startsWith("setContactFast") })
         rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_received_introduction_needs_a_gesture_at_each_step_and_ends_unverified_with_a_banner() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        state.introductions += uniffi.pm_ffi.IntroductionView(
+            "aa", uniffi.pm_ffi.IntroductionState.PROPOSED, alice, null, "Bob",
+        )
+        state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("poll")
+
+        // La proposition est montrée, avec sa limite ; rien n'a été accepté ni envoyé.
+        assertEquals("Une présentation vous attend dans la liste des contacts.", model.notice)
+        // Le bandeau d'information refermé, la liste a toute la place (petit écran de test).
+        rule.runOnUiThread { model.dismissNotice() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("intro-text").assertTextEquals("Alice vous propose d'entrer en contact avec « Bob ».")
+        rule.onNodeWithTag("intro-text").assertIsDisplayed()
+        rule.onNodeWithTag("intro-limit").assertIsDisplayed()
+        assertFalse(state.calls.any { it.startsWith("acceptIntroduction") })
+
+        // Accepter : sur le relais des réglages ; puis attente, sans bouton « terminer ».
+        click("intro-accept")
+        assertTrue("acceptIntroduction:$RELAY" in state.calls)
+        rule.onNodeWithText("acceptée, en attente", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("intro-finish").assertDoesNotExist()
+
+        // L'invitation arrive : rien ne se termine sans un nouveau geste.
+        state.introductions[0] = state.introductions[0].copy(state = uniffi.pm_ffi.IntroductionState.READY_TO_FINISH)
+        state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("poll")
+        assertFalse("finishIntroduction" in state.calls)
+        assertEquals(1, state.contacts.size)
+        click("intro-finish")
+        assertTrue("finishIntroduction" in state.calls)
+
+        // Conversation ouverte avec le contact présenté : bandeau permanent, jamais « vérifié ».
+        val bob = state.contacts.single { it.name == "Bob" }
+        assertEquals(Screen.Conversation(bob.id), model.screen)
+        assertFalse(bob.verified)
+        rule.onNodeWithTag("introduced-banner").assertIsDisplayed()
+        rule.onNodeWithText("Présenté par Alice, non vérifié en personne", substring = true).assertIsDisplayed()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.onNodeWithText("présenté par Alice, non vérifié", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("intro").assertDoesNotExist()
+
+        // Après la vérification par QR, le bandeau disparaît.
+        state.update(bob.id) { it.copy(verified = true) }
+        state.receive(bob.id, "salut")
+        click("poll")
+        rule.runOnUiThread { model.show(Screen.Conversation(bob.id)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("introduced-banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun refusing_an_introduction_only_erases_it_locally() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        state.introductions += uniffi.pm_ffi.IntroductionView(
+            "aa", uniffi.pm_ffi.IntroductionState.PROPOSED, alice, null, "Bob",
+        )
+        state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("poll")
+        click("intro-decline")
+        assertTrue("declineIntroduction" in state.calls)
+        assertFalse(state.calls.any { it.startsWith("acceptIntroduction") })
+        rule.onNodeWithTag("intro").assertDoesNotExist()
+        assertEquals(1, state.contacts.size)
+    }
+
+    @Test
+    fun introducing_two_contacts_is_explained_and_forwarding_needs_a_gesture() {
+        onboard()
+        val alice = addContact()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        val bob = addContact("Bob")
+
+        // Depuis la conversation avec Bob : choisir à qui le présenter, après l'explication.
+        click("menu")
+        click("introduce")
+        rule.onNodeWithTag("introduce-text").assertIsDisplayed()
+        assertFalse(state.calls.any { it.startsWith("introduce") })
+        click("introduce-Alice")
+        assertTrue("introduce:$bob:$alice" in state.calls)
+        assertEquals("Présentation proposée. Rien ne se passe tant que les deux n'ont pas accepté.", model.notice)
+
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Présentation de Bob et Alice : en attente de leur accord.").assertIsDisplayed()
+        rule.onNodeWithTag("intro-forward").assertDoesNotExist()
+
+        // Les deux ont accepté : la transmission attend un geste.
+        state.introductions[0] = state.introductions[0].copy(state = uniffi.pm_ffi.IntroductionState.READY_TO_FORWARD)
+        state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("poll")
+        assertFalse("forwardIntroduction" in state.calls)
+        click("intro-forward")
+        assertTrue("forwardIntroduction" in state.calls)
+        rule.onNodeWithTag("intro").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_lone_contact_cannot_be_introduced() {
+        onboard()
+        addContact()
+        click("menu")
+        click("introduce")
+        rule.onNodeWithTag("introduce-impossible").assertIsDisplayed()
+        rule.onNodeWithTag("introduce-text").assertDoesNotExist()
     }
 
     @Test

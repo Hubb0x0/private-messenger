@@ -39,6 +39,14 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
 
     override fun warmUp() = inner.warmUp()
 
+    override fun setBridges(text: String): Int? = try {
+        inner.setBridges(text).toInt()
+    } catch (e: uniffi.pm_ffi.MessengerException) {
+        null
+    }
+
+    override fun bridgeCount(): Int = inner.bridgeCount().toInt()
+
     override fun tick(nowMs: Long): Tick {
         val t = inner.tick(nowMs.toULong())
         return Tick(t.nextInMs?.toLong(), t.received.toInt(), t.fired)
@@ -136,6 +144,7 @@ class FacteurService : Service() {
     private lateinit var engine: CourierEngine
     private lateinit var state: SealedFile
     private lateinit var tokenFile: SealedFile
+    private lateinit var bridgesFile: SealedFile
     private lateinit var wakeLock: PowerManager.WakeLock
     // Réveil de la boucle (requête du processus principal, arrêt) : verrou et condition explicites.
     private val signalLock = ReentrantLock()
@@ -178,6 +187,17 @@ class FacteurService : Service() {
                 override fun stats(): FacteurStats = stats.snapshot(now(), engine.expectedPerHour())
 
                 override fun networkReady(): Boolean = engine.networkReady()
+
+                override fun setBridges(text: String): Int {
+                    val count = engine.setBridges(text) ?: return -1
+                    if (count == 0) bridgesFile.delete() else bridgesFile.write(text.toByteArray())
+                    // Le client Tor est recréé avec les nouveaux ponts ; la boucle reprend ses essais.
+                    engine.warmUp()
+                    signalLock.withLock { signal.signalAll() }
+                    return count
+                }
+
+                override fun bridgeCount(): Int = engine.bridgeCount()
             },
             debug = BuildConfig.DEBUG,
         )
@@ -192,6 +212,10 @@ class FacteurService : Service() {
         val saved = state.read()
         engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong()))
         saved?.fill(0)
+        // Ponts enregistrés : appliqués avant tout démarrage de Tor (jamais de connexion directe
+        // quand des ponts sont demandés). Fichier illisible ou refusé : pas de pont, comme à l'origine.
+        bridgesFile = SealedFile(File(dir, "bridges"), STATE_ALIAS)
+        bridgesFile.read()?.let { engine.setBridges(String(it)) }
         createChannels()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pm:facteur")

@@ -62,6 +62,13 @@ const KIND_WAKE_CLEAR: u8 = 14;
 const KIND_PROPOSE_EPHEMERAL: u8 = 17;
 /// Boîte de groupe déplacée (valable uniquement dans un groupe).
 const KIND_GROUP_BOX: u8 = 18;
+/// Présentation de contacts (B1) : proposition, réponse, transmission.
+const KIND_INTRO_PROPOSE: u8 = 19;
+const KIND_INTRO_REPLY: u8 = 20;
+const KIND_INTRO_FORWARD: u8 = 21;
+
+/// Longueur maximale, en octets, du nom donné à la personne présentée (celle d'un nom de contact).
+pub const MAX_INTRO_NAME_LEN: usize = 256;
 
 /// Bit « vue unique » de l'octet de genre d'une pièce jointe.
 const ONCE_BIT: u8 = 0x80;
@@ -230,6 +237,29 @@ impl MessageId {
     }
 }
 
+/// Identifiant aléatoire d'une présentation de contacts (B1), commun aux trois participants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IntroId([u8; ID_LEN]);
+
+impl IntroId {
+    /// Tire un identifiant aléatoire.
+    pub fn random() -> Result<Self> {
+        let mut b = [0u8; ID_LEN];
+        OsRng.try_fill_bytes(&mut b).map_err(|_| Error::Crypto)?;
+        Ok(Self(b))
+    }
+
+    /// Construit un identifiant à partir de ses octets.
+    pub fn from_bytes(b: [u8; ID_LEN]) -> Self {
+        Self(b)
+    }
+
+    /// Octets de l'identifiant.
+    pub fn as_bytes(&self) -> &[u8; ID_LEN] {
+        &self.0
+    }
+}
+
 /// Corps d'un message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -292,6 +322,33 @@ pub enum Body {
     WakeAddress(WakeAddress),
     /// L'expéditeur a désactivé ses réveils : l'adresse conservée est oubliée.
     WakeClear,
+    /// Présentation (B1, PROTOCOL §6.1) : l'expéditeur propose au destinataire d'entrer en contact avec
+    /// une autre personne de ses contacts. Conservée et montrée à l'utilisateur, rien d'autre.
+    IntroPropose {
+        /// Présentation.
+        intro: IntroId,
+        /// Nom que l'expéditeur donne à l'autre personne (1 à [`MAX_INTRO_NAME_LEN`] octets).
+        name: String,
+        /// Vrai : le destinataire est celui qui créera l'invitation s'il accepte.
+        host: bool,
+    },
+    /// Présentation : le destinataire d'une proposition l'a acceptée. `invitation` est l'invitation
+    /// encodée (côté qui la crée) ou vide (autre côté) ; au plus
+    /// [`MAX_INVITATION_LEN`](crate::invitation::MAX_INVITATION_LEN) octets.
+    IntroReply {
+        /// Présentation.
+        intro: IntroId,
+        /// Invitation encodée, ou vide.
+        invitation: Vec<u8>,
+    },
+    /// Présentation : celui qui présente transmet l'invitation créée par l'autre personne (1 à
+    /// [`MAX_INVITATION_LEN`](crate::invitation::MAX_INVITATION_LEN) octets).
+    IntroForward {
+        /// Présentation.
+        intro: IntroId,
+        /// Invitation encodée.
+        invitation: Vec<u8>,
+    },
 }
 
 /// Message applicatif validé.
@@ -342,6 +399,33 @@ impl AppMessage {
             // Étapes de protocole, jamais éphémères (l'expiration ne concerne que les contenus).
             Body::WakeAddress(_) | Body::WakeClear => {
                 if expire_secs != 0 || reply_to.is_some() {
+                    return Err(Error::Malformed);
+                }
+            }
+            // Présentations : étapes de protocole, jamais éphémères ni en réponse à un message.
+            Body::IntroPropose { name, .. } => {
+                if expire_secs != 0
+                    || reply_to.is_some()
+                    || name.is_empty()
+                    || name.len() > MAX_INTRO_NAME_LEN
+                {
+                    return Err(Error::Malformed);
+                }
+            }
+            Body::IntroReply { invitation, .. } => {
+                if expire_secs != 0
+                    || reply_to.is_some()
+                    || invitation.len() > crate::invitation::MAX_INVITATION_LEN
+                {
+                    return Err(Error::Malformed);
+                }
+            }
+            Body::IntroForward { invitation, .. } => {
+                if expire_secs != 0
+                    || reply_to.is_some()
+                    || invitation.is_empty()
+                    || invitation.len() > crate::invitation::MAX_INVITATION_LEN
+                {
                     return Err(Error::Malformed);
                 }
             }
@@ -453,6 +537,22 @@ impl AppMessage {
                 KIND_WAKE_ADDRESS
             }
             Body::WakeClear => KIND_WAKE_CLEAR,
+            Body::IntroPropose { intro, name, host } => {
+                payload.extend_from_slice(&intro.0);
+                payload.push(u8::from(*host));
+                payload.extend_from_slice(name.as_bytes());
+                KIND_INTRO_PROPOSE
+            }
+            Body::IntroReply { intro, invitation } => {
+                payload.extend_from_slice(&intro.0);
+                payload.extend_from_slice(invitation);
+                KIND_INTRO_REPLY
+            }
+            Body::IntroForward { intro, invitation } => {
+                payload.extend_from_slice(&intro.0);
+                payload.extend_from_slice(invitation);
+                KIND_INTRO_FORWARD
+            }
         };
         if payload.len() > MAX_PAYLOAD_LEN {
             return Err(Error::Malformed);
@@ -575,6 +675,35 @@ impl AppMessage {
                 Body::WakeAddress(WakeAddress::new(RelayAddress::new(relay)?, wake_id))
             }
             KIND_WAKE_CLEAR if payload.is_empty() => Body::WakeClear,
+            KIND_INTRO_PROPOSE => {
+                let mut r = Reader(payload);
+                let intro = IntroId(r.array()?);
+                let host = match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Malformed),
+                };
+                let name = std::str::from_utf8(r.0).map_err(|_| Error::Malformed)?;
+                Body::IntroPropose {
+                    intro,
+                    name: name.to_owned(),
+                    host,
+                }
+            }
+            KIND_INTRO_REPLY => {
+                let mut r = Reader(payload);
+                Body::IntroReply {
+                    intro: IntroId(r.array()?),
+                    invitation: r.0.to_vec(),
+                }
+            }
+            KIND_INTRO_FORWARD => {
+                let mut r = Reader(payload);
+                Body::IntroForward {
+                    intro: IntroId(r.array()?),
+                    invitation: r.0.to_vec(),
+                }
+            }
             _ => return Err(Error::Malformed),
         };
         Self::new(id, reply_to, expire_secs, body).map_err(|_| Error::Malformed)

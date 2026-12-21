@@ -7,7 +7,7 @@
 use libfuzzer_sys::arbitrary::{self, Arbitrary};
 use libfuzzer_sys::fuzz_target;
 use pm_core::message::{
-    APP_MESSAGE_LEN, AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId,
+    APP_MESSAGE_LEN, AppMessage, AttachmentInfo, AttachmentKind, Body, IntroId, MessageId,
 };
 
 #[derive(Arbitrary, Debug)]
@@ -30,6 +30,10 @@ enum In {
     Chunk([u8; 16], u16, Vec<u8>),
     GroupKey(Vec<u8>),
     WakeClear,
+    /// Présentation de contacts (B1) : proposition, réponse, transmission.
+    IntroPropose([u8; 16], String, bool),
+    IntroReply([u8; 16], Vec<u8>),
+    IntroForward([u8; 16], Vec<u8>),
     /// Annonce de boîte déplacée, carte quelconque (presque toujours refusée à la construction).
     GroupBox(u32, Vec<u8>),
     /// Annonce de boîte déplacée, carte bien formée (identifiants et nom tirés par le fuzzer).
@@ -86,6 +90,19 @@ fuzz_target!(|input: Input| {
         },
         In::GroupKey(k) => Body::GroupKey(k),
         In::WakeClear => Body::WakeClear,
+        In::IntroPropose(intro, name, host) => Body::IntroPropose {
+            intro: IntroId::from_bytes(intro),
+            name,
+            host,
+        },
+        In::IntroReply(intro, invitation) => Body::IntroReply {
+            intro: IntroId::from_bytes(intro),
+            invitation,
+        },
+        In::IntroForward(intro, invitation) => Body::IntroForward {
+            intro: IntroId::from_bytes(intro),
+            invitation,
+        },
         In::GroupBox(leaf, card) => Body::GroupBox { leaf, card },
         In::GroupBoxCard(leaf, send_id, key, seed, name) => {
             let relay = b"un.test:5223";

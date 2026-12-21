@@ -226,3 +226,50 @@ Deux téléphones A et B, tous deux en Discret, application ouverte des deux cô
 6. Laisser tourner 24 h avec une conversation en Rapide : noter la batterie consommée et la comparer à
    24 h tout en Discret (aucune mesure n'existe encore).
 7. Redémarrer le téléphone : la marque et le rythme de la conversation sont conservés.
+
+## 12. Présentations de contacts (tout coder en local, B1)
+
+Trois téléphones : A (connaît B et C, tous deux nommés), B, C.
+
+1. A ouvre la conversation avec B, menu ⋮, « Présenter à un autre contact… », choisit C. Attendu :
+   explication affichée avant le choix ; message « Présentation proposée ».
+2. B et C relèvent. Attendu : chacun voit « A vous propose d'entrer en contact avec … » et
+   l'avertissement rouge ; rien d'autre ne se passe tant qu'ils ne touchent rien.
+3. B accepte, C accepte. A relève : « B et C ont accepté tous les deux », bouton « Transmettre ».
+4. A transmet. C relève : bouton « Terminer la mise en relation ». C le touche.
+5. Après deux ou trois relèves de chaque côté, B et C ont une conversation. Attendu des deux côtés :
+   « présenté par A, non vérifié » dans la liste, bandeau rouge dans la conversation.
+6. B et C s'écrivent ; A ne reçoit rien.
+7. B et C comparent leur QR (écran du numéro de sécurité). Attendu : vérifié, le bandeau disparaît.
+8. Refaire avec un refus de C : A reste sur « en attente », rien n'arrive chez B ; la présentation
+   disparaît au bout de 24 h.
+9. Durées à noter : en Discret, chaque étape attend un créneau (5 min en moyenne) et une relève.
+
+## 13. Sauvegarde chiffrée manuelle (tout coder en local, B4)
+
+Jamais exécuté sur appareil. À vérifier :
+
+1. Réglages : la section « Sauvegarde » n'offre aucun bouton tant que l'interrupteur n'est pas actionné ;
+   il revient à « désactivé » quand on quitte l'écran.
+2. Export texte seul puis avec pièces jointes : durée (Argon2id 128 Mio, 3 passes) sur un téléphone
+   modeste ; pas d'arrêt pour manque de mémoire ; les six mots s'affichent, capture d'écran impossible.
+3. « Enregistrer le fichier… » ouvre le sélecteur du système ; le fichier écrit a la taille d'un palier ;
+   annuler le sélecteur laisse la phrase affichée ; « Abandonner » l'efface.
+4. Restauration sur une installation neuve : mauvais mots → message clair ; bons mots → archives
+   listées, lisibles, sans champ de saisie ; effacement après confirmation.
+5. Fichier de 32 Mio (beaucoup de pièces jointes) : export et restauration sans arrêt de l'application.
+6. Verrouillage d'urgence ou automatique pendant l'affichage des six mots : ils disparaissent.
+
+## 14. Ponts Tor simples (tout coder en local, B5)
+
+Jamais exécuté sur appareil, et **jamais connecté à un vrai pont**. À vérifier, avec un pont simple
+(« vanilla ») obtenu auprès du projet Tor ou tenu par vous :
+
+1. Réglages → « Ponts Tor » : coller la ligne, « Utiliser ces ponts » ; l'écran affiche « Ponts en
+   service : 1 », puis « connexion à Tor… » jusqu'au redémarrage de Tor ; un message part et arrive.
+2. Capture réseau (ordinateur en point d'accès) : aucune connexion vers une adresse de la liste publique
+   des relais Tor ; uniquement vers l'adresse du pont.
+3. Pont inexistant (adresse injoignable) : Tor ne démarre pas, **aucune** connexion directe n'apparaît
+   dans la capture ; « Retirer les ponts » rétablit la connexion ordinaire.
+4. Redémarrage du téléphone avec des ponts enregistrés : la première connexion passe déjà par le pont.
+5. Ligne obfs4 collée : refus avec message clair, rien ne change.

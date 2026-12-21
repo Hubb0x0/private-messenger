@@ -43,7 +43,7 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// Longueur maximale d'un nom de préférence.
 pub const MAX_PREF_NAME_LEN: usize = 64;
 /// Longueur maximale d'une valeur de préférence.
@@ -141,6 +141,8 @@ type AttachmentRow = (i64, Zeroizing<Vec<u8>>, Option<Vec<u8>>);
 
 /// Taille maximale d'une pièce jointe conservée (garde-fou de lecture).
 const MAX_STORED_ATTACHMENT: usize = 1 << 20;
+/// Nombre maximal de conversations archivées (restaurées d'une sauvegarde).
+pub const MAX_ARCHIVES: usize = 1024;
 const _: () = assert!(crate::message::MAX_ATTACHMENT_LEN == 1 << 20);
 
 /// Coffre local ouvert.
@@ -215,6 +217,10 @@ impl Store {
         if version == 4 {
             store.migrate_to_v5()?;
             version = 5;
+        }
+        if version == 5 {
+            store.migrate_to_v6()?;
+            version = 6;
         }
         if version != SCHEMA_VERSION {
             return Err(Error::Corrupted);
@@ -440,7 +446,74 @@ impl Store {
         )?;
         self.migrate_to_v3()?;
         self.migrate_to_v4()?;
-        self.migrate_to_v5()
+        self.migrate_to_v5()?;
+        self.migrate_to_v6()
+    }
+
+    /// Version 6 (B4) : conversations archivées, restaurées d'une sauvegarde. Leur historique est dans
+    /// `messages`, sous l'identifiant de l'archive ; elles n'ont ni clé ni file.
+    fn migrate_to_v6(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE archives (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 id BLOB NOT NULL UNIQUE CHECK (length(id) = 16),
+                 name TEXT NOT NULL CHECK (length(name) <= 256)
+             );
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+        Ok(())
+    }
+
+    /// Enregistre une conversation archivée (au plus [`MAX_ARCHIVES`]).
+    pub fn save_archive(&self, id: &ContactId, name: &str) -> Result<()> {
+        if name.len() > MAX_SENDER_NAME {
+            return Err(Error::InvalidParams);
+        }
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM archives", [], |r| r.get(0))?;
+        if usize::try_from(count).map_err(|_| Error::Corrupted)? >= MAX_ARCHIVES {
+            return Err(Error::InvalidParams);
+        }
+        self.conn.execute(
+            "INSERT INTO archives (id, name) VALUES (?1, ?2)",
+            rusqlite::params![&id.as_bytes()[..], name],
+        )?;
+        Ok(())
+    }
+
+    /// Conversations archivées (identifiant, nom), dans l'ordre de restauration.
+    pub fn archives(&self) -> Result<Vec<(ContactId, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name FROM archives ORDER BY seq")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name) = row?;
+            let id: [u8; 16] = id.try_into().map_err(|_| Error::Corrupted)?;
+            out.push((ContactId::from_bytes(id), name));
+        }
+        Ok(out)
+    }
+
+    /// Efface définitivement une conversation archivée et son historique. [`Error::NotFound`] si
+    /// l'identifiant n'est pas celui d'une archive (un contact ne s'efface pas par ce chemin).
+    pub fn delete_archive(&self, id: &ContactId) -> Result<()> {
+        self.atomically(|| {
+            let n = self
+                .conn
+                .execute("DELETE FROM archives WHERE id = ?1", [&id.as_bytes()[..]])?;
+            if n == 0 {
+                return Err(Error::NotFound);
+            }
+            self.delete_conversation(id)?;
+            Ok(())
+        })
     }
 
     /// Version 5 (partie 4) : historique des groupes. Le nom de l'expéditeur est celui qu'il affichait
@@ -740,7 +813,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP TABLE state; DROP TABLE prefs; DROP TABLE group_messages;
+                "DROP TABLE state; DROP TABLE prefs; DROP TABLE group_messages; DROP TABLE archives;
                  PRAGMA user_version = 2;",
             )
             .unwrap();
@@ -755,6 +828,40 @@ mod tests {
         assert!(
             store.pref("relais").unwrap().is_none(),
             "v4 aussi appliquée"
+        );
+    }
+
+    #[test]
+    fn a_version_5_vault_gains_the_archives_and_keeps_everything_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = Passphrase::new(b"p").unwrap();
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), &pass, &device, kdf).unwrap();
+        let id = store.identity().unwrap().public_key().unwrap();
+        store.save_state(b"etat").unwrap();
+        store
+            .conn
+            .execute_batch("DROP TABLE archives; PRAGMA user_version = 5;")
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path(), &pass, &device).unwrap();
+        assert_eq!(store.identity().unwrap().public_key().unwrap(), id);
+        assert_eq!(&store.load_state().unwrap().unwrap()[..], b"etat");
+        assert!(store.archives().unwrap().is_empty());
+        let archive = ContactId::from_bytes([3; 16]);
+        store.save_archive(&archive, "Alice").unwrap();
+        // Identifiant déjà pris, ou nom trop long : refusés.
+        assert!(store.save_archive(&archive, "Bis").is_err());
+        let long = "x".repeat(MAX_SENDER_NAME + 1);
+        assert!(
+            store
+                .save_archive(&ContactId::from_bytes([4; 16]), &long)
+                .is_err()
+        );
+        assert_eq!(
+            store.archives().unwrap(),
+            vec![(archive, "Alice".to_owned())]
         );
     }
 
@@ -780,7 +887,9 @@ mod tests {
         store.set_pref("relais", Some("a.onion:5223")).unwrap();
         store
             .conn
-            .execute_batch("DROP TABLE group_messages; PRAGMA user_version = 4;")
+            .execute_batch(
+                "DROP TABLE group_messages; DROP TABLE archives; PRAGMA user_version = 4;",
+            )
             .unwrap();
         drop(store);
         let store = Store::open(dir.path(), &pass, &device).unwrap();
@@ -795,7 +904,7 @@ mod tests {
         // Une version inconnue (plus récente) reste refusée.
         store
             .conn
-            .execute_batch("PRAGMA user_version = 6;")
+            .execute_batch("PRAGMA user_version = 7;")
             .unwrap();
         drop(store);
         assert!(matches!(
