@@ -137,3 +137,41 @@ Dans tous les cas le confinement reste nécessaire : aucun de ces décodeurs ne 
 - Le comportement de la version livrée (sans vérification arithmétique) sur le paquet piégé est repris
   de DECISIONS.md et REDTEAM.md, non rejoué ici ; la taille d'APK n'a pas été mesurée.
 - État d'achèvement du dépôt `opus-native` : non examiné au-delà de sa date d'arrêt.
+
+## 9. Essai mené (21 décembre 2026) et décision appliquée
+
+Le propriétaire a demandé l'essai des deux candidats et le remplacement si l'un tient.
+
+**Ce que la lecture du code publié a corrigé dans le tableau du §3.**
+- `opus-rs` 0.1.42 : **l'affirmation « aucun `unsafe` » de son README est fausse pour le code publié.**
+  Environ 286 occurrences d'`unsafe`, dans le chemin de décodage : `pvq.rs` (71), `bands.rs` (41),
+  `pitch.rs` (34), `celt.rs` (24), `silk/sigproc_fix.rs` (21), `kiss_fft.rs` (21), `mdct.rs` (18),
+  `range_coder.rs` (9), et `MaybeUninit::assume_init` dans le constructeur du décodeur. Écarté pour
+  cette raison, bien qu'il ait tenu le fuzzing.
+- `ruopus` 0.2.0 : `unsafe_code = "deny"` pour tout le crate, levé seulement dans trois fichiers de
+  noyaux SIMD, tous compilés uniquement pour x86-64 (`cfg(target_arch = "x86_64")`). Pour arm64 : aucun
+  `unsafe` compilé. Sur x86-64, certains noyaux sont atteignables depuis le décodeur (masquage d'une
+  trame perdue), contrairement à ce que laisse entendre sa documentation (« côté encodeur »). Ses
+  options par défaut tirent une dépendance (`spectrograms`) : coupée chez nous, il n'en reste aucune.
+
+**Fuzzing** (même conteneur `PMV1`, mono 16 kHz, arithmétique vérifiée, corpus de départ : le nôtre,
+1 309 entrées, plus les deux fichiers d'essai dont le paquet piégé) :
+
+| Décodeur | Durée | Essais | Résultat |
+|---|---|---|---|
+| `opus-decoder` 0.1.1 (rappel) | < 3 min | — | panique (`celt/vq.rs:118`) |
+| `ruopus` 0.2.0 | 601 s | 2 878 877 | aucun arrêt |
+| `opus-rs` 0.1.42 | 601 s | 8 106 147 | aucun arrêt |
+| `ruopus` 0.2.0, cible `voice_decode` du dépôt après remplacement | 901 s | 1 638 130 | aucun arrêt |
+
+**Son rendu** : `tone-440hz.pmv` donne 37 120 échantillons et la même énergie (valeur efficace
+0,0877) avec `ruopus` et `opus-rs` ; le test du dépôt (fréquence attendue) passe avec `ruopus`. Le paquet
+piégé de RT-20 est décodé sans panique par les deux.
+
+**Décision appliquée** : `ruopus` =0.2.0 remplace `opus-decoder` dans `pm-core`. Le décodage reste dans
+le processus isolé jetable.
+
+**Ce qui n'est pas prouvé.** L'essai a duré dix minutes par candidat (plus la passe du dépôt), pas
+l'heure proposée au §6 ; la configuration fuzzée est x86-64 (avec les noyaux SIMD), pas le code arm64
+des téléphones ; l'absence d'`unsafe` pour arm64 vient de la lecture des `cfg`, pas d'une compilation
+contrôlée ; la conformité à la RFC 8251 reste la déclaration de l'auteur.

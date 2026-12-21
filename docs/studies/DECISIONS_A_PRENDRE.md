@@ -34,6 +34,9 @@ calcul. Le test d'attaque existe et réussit aujourd'hui.
 
 ### A2. Décodeur des messages vocaux (RT-20, gravité basse)
 
+**Décidé et fait** : essai mené, `opus-decoder` remplacé par `ruopus` (voir l'étude, §9). Le rapport à
+l'auteur de `opus-decoder` sera publié par le propriétaire.
+
 Étude : `RT20_DECODEUR_OPUS.md`. Le décodeur Rust `opus-decoder` 0.1.1 s'arrête sur certains messages
 fabriqués. Il tourne dans le processus isolé : la conséquence est un message vocal illisible, rien de
 plus. Mais le crate n'est plus entretenu et le défaut y a déjà été signalé trois fois sans réponse.

@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Aucun champ libre, aucun octet après le dernier paquet. Les paquets Opus viennent de l'encodeur du
-//! téléphone de l'expéditeur ; ils sont décodés ici par un décodeur Rust sans `unsafe` (`opus-decoder`),
+//! téléphone de l'expéditeur ; ils sont décodés ici par un décodeur Rust (`ruopus`, sans dépendance),
 //! jamais par le lecteur multimédia du système. Tout est écrit pour des données hostiles (un contact peut
 //! envoyer n'importe quoi) : tailles bornées avant toute allocation, cible de fuzzing `voice`.
 //!
@@ -17,7 +17,7 @@
 //! d'arrêter la lecture avant le silence ajouté pour arrondir la durée par paliers (voir
 //! [`padded_duration_ms`]).
 
-use opus_decoder::OpusDecoder;
+use ruopus::OpusDecoder;
 
 use crate::error::{Error, Result};
 
@@ -184,19 +184,18 @@ pub fn inspect(data: &[u8]) -> Result<VoiceInfo> {
 /// Un conteneur ou un paquet invalide est refusé ([`Error::Malformed`]) : rien n'est rendu à moitié.
 pub fn decode(data: &[u8]) -> Result<Vec<i16>> {
     let parsed = parse(data)?;
-    let mut decoder = OpusDecoder::new(SAMPLE_RATE, 1).map_err(|_| Error::Malformed)?;
+    let mut decoder = OpusDecoder::try_with_rate(SAMPLE_RATE, 1).map_err(|_| Error::Malformed)?;
     let wanted = usize::try_from(parsed.info.audible_ms.saturating_mul(SAMPLES_PER_MS))
         .map_err(|_| Error::Malformed)?;
-    let mut frame = vec![0i16; decoder.max_frame_size_per_channel()];
     let mut pcm: Vec<i16> = Vec::with_capacity(wanted);
     for packet in parsed.packets {
         if pcm.len() >= wanted {
             break;
         }
-        let samples = decoder
-            .decode(packet, &mut frame, false)
+        // Au plus 120 ms par paquet (RFC 6716) : le décodeur ne rend jamais plus.
+        let decoded = decoder
+            .decode_packet_i16(packet)
             .map_err(|_| Error::Malformed)?;
-        let decoded = frame.get(..samples).ok_or(Error::Malformed)?;
         let room = wanted.saturating_sub(pcm.len());
         pcm.extend_from_slice(
             decoded

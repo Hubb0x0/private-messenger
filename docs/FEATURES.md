@@ -642,7 +642,7 @@ Tor), dans son propre processus.
 - **Messages vocaux** (`pm_core::voice`, partie 3, point 2) : conteneur du projet `PMV1` (signature,
   durée audible, nombre de paquets, paquets Opus préfixés par leur longueur ; aucun champ libre, aucun
   octet en trop) ; `pack` (assemble et vérifie), `inspect` (durées, sans décoder), `decode` (échantillons
-  mono 16 bits à 16 kHz, limités à la durée audible ; décodeur `opus-decoder`, Rust sans `unsafe`),
+  mono 16 bits à 16 kHz, limités à la durée audible ; décodeur `ruopus`, Rust sans dépendance, `unsafe` limité à des noyaux SIMD x86-64),
   `padded_duration_ms` (paliers : 5 s jusqu'à une minute, 15 s ensuite, 5 minutes au plus).
   `send_attachment` n'accepte comme note vocale que ce conteneur, impose le type `audio/x-pm-voice` et
   retire le nom. Liaison : `voice_pack`, `voice_inspect`, `voice_decode`, `voice_padded_duration_ms`,

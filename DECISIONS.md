@@ -1575,7 +1575,7 @@ Aucune dépendance ajoutée.
 
 | Crate | Version | Licence | Raison | Alternatives écartées |
 |---|---|---|---|---|
-| `opus-decoder` (dans `pm-core`) | =0.1.1 (figée) | MIT OR Apache-2.0 | Décoder les messages vocaux reçus sans le lecteur multimédia du système. Rust pur, `#![forbid(unsafe_code)]`, une seule dépendance (`thiserror`, déjà présente), conforme aux vecteurs de la RFC 8251 d'après son auteur ; vérifié ici sur un enregistrement produit par libopus 1.4. | **libopus (C)** par `opus`/`audiopus_sys` : décodeur de référence, très éprouvé, mais du C à compiler pour Android (chaîne de build et builds reproductibles alourdis) et du code non sûr face à des octets hostiles. **`MediaCodec`** (décodeur du système) : aucune dépendance, mais c'est la pile multimédia du système, que le propriétaire a exclue. **Symphonia** : pas de décodeur Opus utilisable. |
+| `opus-decoder` (dans `pm-core`) — **retiré, remplacé par `ruopus`, voir « A4 : remplacement du décodeur Opus » en fin de fichier** | =0.1.1 (figée) | MIT OR Apache-2.0 | Décoder les messages vocaux reçus sans le lecteur multimédia du système. Rust pur, `#![forbid(unsafe_code)]`, une seule dépendance (`thiserror`, déjà présente), conforme aux vecteurs de la RFC 8251 d'après son auteur ; vérifié ici sur un enregistrement produit par libopus 1.4. | **libopus (C)** par `opus`/`audiopus_sys` : décodeur de référence, très éprouvé, mais du C à compiler pour Android (chaîne de build et builds reproductibles alourdis) et du code non sûr face à des octets hostiles. **`MediaCodec`** (décodeur du système) : aucune dépendance, mais c'est la pile multimédia du système, que le propriétaire a exclue. **Symphonia** : pas de décodeur Opus utilisable. |
 
 `cargo audit` et `cargo deny check` passent avec cette dépendance.
 
@@ -1999,3 +1999,22 @@ coffre existant tant qu'aucun verrouillage n'est défini (`ScreenLockRemovedExce
 effacé). L'écran de création porte l'avertissement « ne le retirez pas ensuite ». Écarté : créer une clé
 sans l'exigence « téléphone déverrouillé » (elle resterait utilisable téléphone verrouillé pour
 toujours). À vérifier sur appareil : sort de la clé après retrait du verrouillage (`DEVICE_TESTING.md`).
+
+## Tout coder en local — A4 : remplacement du décodeur Opus (RT-20)
+
+**Dépendance remplacée** (décision du propriétaire : « essaie les deux autres décodeurs Rust, remplace si
+l'un tient le fuzzing »).
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `ruopus` (dans `pm-core`, remplace `opus-decoder` =0.1.1, retiré) | =0.2.0 (figée), `default-features = false`, `features = ["std"]` | MIT | Décoder les messages vocaux reçus. Rust pur, **aucune dépendance** avec ces options (la fonction `spectrograms`, activée par défaut, est coupée). A tenu notre fuzzing, arithmétique vérifiée, là où `opus-decoder` paniquait en moins de trois minutes ; décode le paquet piégé de RT-20 sans panique ; rend le même son que `opus-rs` sur `tone-440hz.pmv`. `unsafe` interdit par défaut dans le crate, autorisé seulement dans des noyaux SIMD compilés pour x86-64 (`src/simd.rs`, `src/celt/vq_simd.rs`, `src/celt/mdct.rs`) : **aucun `unsafe` compilé pour arm64** (les téléphones), d'après la lecture des `cfg` du code publié. | **`opus-rs` 0.1.42** : a tenu le même fuzzing, mais son code publié contient environ 286 occurrences d'`unsafe` dans le chemin de décodage (`pvq.rs`, `bands.rs`, `pitch.rs`, `celt.rs`, `kiss_fft.rs`, `mdct.rs`, `range_coder.rs`, `MaybeUninit::assume_init` dans le constructeur), contrairement à ce que dit son README : écarté. **`opus-decoder` 0.1.1** : panique connue, non entretenu, restes de débogage. **libopus (C)**, **`rusty-opus`** : voir `docs/studies/RT20_DECODEUR_OPUS.md`. |
+
+`cargo audit` et `cargo deny check` passent. Limites, à connaître :
+- `ruopus` est aussi jeune que son prédécesseur (juin 2026, un seul auteur, peu d'utilisateurs). **Il
+  n'est pas tenu pour sûr** : le décodage reste dans le processus isolé jetable, la règle semgrep
+  `voice-decoder-only-in-sandbox` ne change pas.
+- Sur x86-64 (émulateurs, tests de ce dépôt), des noyaux SIMD `unsafe` sont atteignables depuis le
+  décodeur (recherche de hauteur pour masquer une trame perdue : `pitch_xcorr`, `fir6`, `dot`). La liste
+  de `docs/unsafe.md` du crate ne les cite pas tous. C'est cette configuration x86-64 qui a été fuzzée ;
+  la version arm64, sans `unsafe`, ne l'a pas été sur appareil.
+- Version figée : toute montée de version demande une relecture des `unsafe` et un nouveau fuzzing.

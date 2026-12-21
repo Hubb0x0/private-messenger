@@ -40,9 +40,9 @@ memchr, hashbrown, bitvec, les primitives RustCrypto optimisées, rusqlite. Aucu
 sans changer de bibliothèque Tor, de bibliothèque Signal ou de base de données : ce sont des choix de
 socle (règle 1), pas des dépendances de confort.
 
-Cas à part : **`opus-decoder` 0.1.1** (décodeur des messages vocaux). Sans `unsafe`, mais jeune et
-non maintenu, avec une panique connue (RT-20). Déjà confiné dans le processus isolé. Son remplacement
-est traité dans `docs/studies/RT20_DECODEUR_OPUS.md`.
+Cas à part : le décodeur des messages vocaux. `opus-decoder` 0.1.1 (panique connue, RT-20, non
+maintenu) a été remplacé par **`ruopus` 0.2.0** (aucune dépendance ; `thiserror` n'est plus tirée par
+le décodeur). Toujours confiné dans le processus isolé. Voir `docs/studies/RT20_DECODEUR_OPUS.md` §9.
 
 ## Propositions (aucune n'est appliquée)
 

@@ -1661,3 +1661,17 @@ rétablissement RT-13 par les réserves du facteur, de préférence sur un autre
 en attente sur les relais. G6 demande un compteur dans `Move`, `GroupBox` et l'état enregistré
 (changement de format). La clé de file d'une réserve reste tirée à l'adoption : sans danger depuis M6,
 car un nouveau tirage n'a lieu que si l'annonce précédente n'est jamais partie.
+
+## Tout coder en local — A4 : décodeur Opus, essai des deux autres décodeurs Rust (RT-20)
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : banc d'essai hors dépôt (même conteneur, mono 16 kHz) pour `ruopus` 0.2.0 et `opus-rs` 0.1.42 ;
+lecture de leur code (`unsafe`) ; test d'abord (`the_packet_that_crashed_the_first_decoder_is_now_decoded_or_refused_without_panic`,
+vu en échec avec `opus-decoder`) ; remplacement dans `core/src/voice.rs` ; fuzzing de la cible
+`voice_decode` du dépôt. Fichiers : `core/Cargo.toml`, `core/src/voice.rs`, `core/tests/voice.rs`,
+`core/fuzz/fuzz_targets/voice_decode.rs`, DECISIONS, étude RT-20 (§9).
+Risques sécurité : nouvelle dépendance jeune (un auteur) ; `unsafe` SIMD sur x86-64 ; ne pas retirer le
+confinement dans le processus isolé.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz ✅ (`voice_decode`, arithmétique vérifiée, 901 s, 1 638 130 essais, aucun arrêt) revue ✅ démo ⏳ (écoute d'un vocal sur appareil arm64)
+Notes : les deux candidats ont tenu 10 min de fuzzing, arithmétique vérifiée. `opus-rs` écarté : son
+code publié est plein d'`unsafe`, contrairement à son README. `ruopus` retenu : aucun `unsafe` compilé
+pour arm64, aucune dépendance. L'heure de fuzzing par candidat proposée dans l'étude n'a pas été faite.

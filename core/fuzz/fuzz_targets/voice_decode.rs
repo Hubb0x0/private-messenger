@@ -1,8 +1,10 @@
-//! Fuzzing du décodeur Opus des messages vocaux (`opus-decoder`, Rust sans `unsafe`). Ce décodeur n'est
-//! **pas** tenu pour fiable : avec l'arithmétique vérifiée, cette cible lui trouve une panique en quelques
-//! minutes (décalage trop grand dans `celt/vq.rs`, entrée gardée dans `core/tests/data/decoder-overflow.pmv`).
-//! C'est pourquoi l'application ne l'appelle que dans son processus isolé jetable (DECISIONS, « Messages
-//! vocaux »). À lancer dans la configuration livrée : `cargo +nightly fuzz run -O voice_decode`.
+//! Fuzzing du décodeur Opus des messages vocaux (`ruopus`, Rust ; `unsafe` limité à des noyaux SIMD
+//! x86-64, aucun sur les téléphones arm64). Ce décodeur remplace `opus-decoder` 0.1.1, auquel cette cible
+//! trouvait une panique en quelques minutes avec l'arithmétique vérifiée (RT-20, entrée gardée dans
+//! `core/tests/data/decoder-overflow.pmv`). Aucun décodeur n'est tenu pour sûr : l'application ne
+//! l'appelle que dans son processus isolé jetable (DECISIONS, « Messages vocaux »). À lancer dans les
+//! deux configurations : `cargo +nightly fuzz run voice_decode` (arithmétique vérifiée) et
+//! `cargo +nightly fuzz run -O voice_decode` (configuration livrée).
 //! Propriété vérifiée : ce que le conteneur accepte est rendu sans dépasser la durée audible, ou refusé ;
 //! ce qu'il refuse n'atteint jamais le décodeur.
 #![no_main]

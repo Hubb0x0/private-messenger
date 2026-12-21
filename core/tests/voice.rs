@@ -190,21 +190,19 @@ fn durations_are_rounded_up_to_steps() {
     assert_eq!(padded_duration_ms(info.audible_ms), info.duration_ms);
 }
 
-/// Trouvée par la cible de fuzzing `voice_decode` : conteneur valide dont un paquet fait paniquer le
-/// décodeur quand l'arithmétique est vérifiée (décalage trop grand dans `opus-decoder`, `celt/vq.rs`).
-/// Sans vérification (version livrée), le même paquet est décodé en un son quelconque. Le décodeur n'a
-/// pas de code `unsafe` : le pire cas est l'arrêt du processus qui décode — d'où le décodage dans le
-/// processus isolé jetable de l'application, jamais dans celui du coffre.
+/// Trouvée par la cible de fuzzing `voice_decode` du temps du premier décodeur (`opus-decoder` 0.1.1) :
+/// conteneur valide dont un paquet le faisait paniquer quand l'arithmétique est vérifiée (décalage trop
+/// grand dans `celt/vq.rs`, RT-20). Le décodeur actuel (`ruopus`) doit le décoder ou le refuser sans
+/// panique, arithmétique vérifiée comprise (les tests sont compilés ainsi). Le décodage reste malgré
+/// tout dans le processus isolé jetable de l'application : aucun décodeur n'est tenu pour sûr.
 const DECODER_OVERFLOW: &[u8] = include_bytes!("data/decoder-overflow.pmv");
 
 #[test]
-fn a_valid_container_can_still_upset_the_decoder_which_is_why_decoding_is_confined() {
-    // Le conteneur est irréprochable : seul le confinement protège du décodeur.
+fn the_packet_that_crashed_the_first_decoder_is_now_decoded_or_refused_without_panic() {
     let info = inspect(DECODER_OVERFLOW).unwrap();
     assert!(info.audible_ms <= info.duration_ms);
-    // Résultat, refus ou panique selon la configuration de compilation ; jamais plus que la durée audible.
-    let outcome = std::panic::catch_unwind(|| decode(DECODER_OVERFLOW));
-    if let Ok(Ok(pcm)) = outcome {
+    // Pas de `catch_unwind` : une panique fait échouer le test.
+    if let Ok(pcm) = decode(DECODER_OVERFLOW) {
         assert!(pcm.len() <= usize::try_from(info.audible_ms).unwrap() * 16);
     }
 }

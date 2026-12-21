@@ -479,6 +479,10 @@ illisible ». Règle semgrep `voice-decoder-only-in-sandbox`.
 **Tests conservés** : `core/tests/data/decoder-overflow.pmv` et
 `a_valid_container_can_still_upset_the_decoder_which_is_why_decoding_is_confined` (remplacé, voir « Suite ») ;
 `MediaTest.a_voice_decoder_that_fails_dies_or_lies_only_yields_an_unreadable_message`.
+**Suite (A4, tout coder en local)** : `opus-decoder` est remplacé par `ruopus` 0.2.0, qui décode ce
+paquet sans panique et a tenu le fuzzing avec l'arithmétique vérifiée (durées dans PROGRESS, A4). Le
+test devient `the_packet_that_crashed_the_first_decoder_is_now_decoded_or_refused_without_panic` (vu en
+échec avec l'ancien décodeur). Le confinement est conservé : aucun décodeur n'est tenu pour sûr.
 **Reste ouvert** : le rapport à l'auteur de `opus-decoder` sera publié par le propriétaire lui-même ;
 le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
 

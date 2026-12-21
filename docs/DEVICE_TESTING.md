@@ -113,8 +113,9 @@ ou plus.
 5. **Permission rendue** (Android 13+). Enregistrer, fermer l'application (la retirer des applications
    récentes), la rouvrir, toucher 🎤 : la permission est redemandée.
 6. **Message piégé.** Avec une version debug modifiée ou un second client, envoyer comme message vocal
-   le fichier `core/tests/data/decoder-overflow.pmv` : il est joué (son quelconque) ou affiché
-   illisible ; l'application reste ouverte dans tous les cas.
+   le fichier `core/tests/data/decoder-overflow.pmv` (il faisait paniquer l'ancien décodeur) : il est
+   joué ou affiché illisible ; l'application reste ouverte dans tous les cas. C'est aussi la première
+   exécution du décodeur `ruopus` en arm64 : écouter d'abord un message vocal normal en entier.
 7. **Android 9.** Le bouton 🎤 est absent ; un message vocal reçu s'écoute normalement.
 8. `adb shell dumpsys package app.privatemessenger | grep -i -A2 "foreground"` : aucun service de type
    microphone.

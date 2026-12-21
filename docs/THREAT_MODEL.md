@@ -273,8 +273,9 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Messages vocaux** : la voix identifie une personne, et les bruits de fond un lieu ; le chiffrement
   n'y change rien pour le destinataire ni pour quiconque écoute par-dessus son épaule (l'application le
   rappelle à chaque enregistrement ; la voix anonymisée est à l'étude, `docs/studies/P3_3_VOIX_ANONYMISEE.md`).
-  Le décodeur Opus (`opus-decoder`, Rust sans `unsafe`, jeune) n'est pas tenu pour fiable : le fuzzing
-  lui a trouvé une panique arithmétique. Il ne tourne donc que dans le processus isolé jetable ; un
+  Le décodeur Opus (`ruopus`, Rust, jeune, un seul auteur ; aucun `unsafe` compilé pour arm64, des
+  noyaux SIMD `unsafe` sur x86-64) n'est pas tenu pour fiable : son prédécesseur paniquait sur un paquet
+  piégé (RT-20), et dix minutes de fuzzing sans défaut ne prouvent rien de plus. Il ne tourne donc que dans le processus isolé jetable ; un
   message piégé ne peut que tuer ce processus (« Message vocal illisible »). Le processus principal ne
   lit que le conteneur (analyseur strict, fuzzé). L'encodeur du téléphone ne reçoit que notre propre
   enregistrement. Taille visible du relais : le nombre de dépôts d'une pièce jointe est une puissance de
