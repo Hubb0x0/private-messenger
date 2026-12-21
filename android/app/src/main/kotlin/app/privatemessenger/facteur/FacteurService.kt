@@ -35,6 +35,10 @@ import uniffi.pm_ffi.CourierService
 class RustCourierEngine(private val inner: CourierService) : CourierEngine {
     override fun handle(request: ByteArray, nowMs: Long): ByteArray = inner.handle(request, nowMs.toULong())
 
+    override fun networkReady(): Boolean = inner.networkReady()
+
+    override fun warmUp() = inner.warmUp()
+
     override fun tick(nowMs: Long): Tick {
         val t = inner.tick(nowMs.toULong())
         return Tick(t.nextInMs?.toLong(), t.received.toInt(), t.fired)
@@ -172,6 +176,8 @@ class FacteurService : Service() {
                 }
 
                 override fun stats(): FacteurStats = stats.snapshot(now(), engine.expectedPerHour())
+
+                override fun networkReady(): Boolean = engine.networkReady()
             },
             debug = BuildConfig.DEBUG,
         )
@@ -236,8 +242,19 @@ class FacteurService : Service() {
     }
 
     private fun loop() {
+        var startupWait = 0L
         while (running) {
             wakeLock.acquire(WAKE_LOCK_MS)
+            // Tor d'abord : démarré dès le lancement du service, sans tenir le facteur occupé pendant
+            // ce temps (une demande de l'application attend alors le démarrage elle-même, avec son
+            // propre délai). Hors réseau, les essais s'espacent.
+            if (!engine.networkReady()) {
+                runCatching { engine.warmUp() }
+                startupWait = nextStartupWait(startupWait)
+                signalLock.withLock { signal.await(startupWait, TimeUnit.MILLISECONDS) }
+                continue
+            }
+            startupWait = 0L
             val wait = engine.nextInMs(now()) ?: IDLE_MS
             if (wait > 0) {
                 signalLock.withLock { signal.await(minOf(wait, IDLE_MS), TimeUnit.MILLISECONDS) }

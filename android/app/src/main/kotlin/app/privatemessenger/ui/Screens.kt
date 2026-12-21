@@ -98,6 +98,13 @@ fun App(model: AppModel) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 BackHandler(enabled = model.unlocked && model.screen != Screen.Contacts) { model.back() }
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("busy"))
+                if (model.connectingTor) {
+                    Text(
+                        stringResource(R.string.connecting_tor),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("connecting-tor"),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 model.error?.let { Banner(it, error = true) { model.dismissNotice() } }
                 model.notice?.let { Banner(it, error = false) { model.dismissNotice() } }
                 when (val s = model.screen) {

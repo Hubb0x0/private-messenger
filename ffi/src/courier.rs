@@ -9,6 +9,7 @@
 //!   est chiffré par l'application avec une clé du keystore matériel avant d'être écrit.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pm_core::courier::{Channel, ChannelClosed, ChannelLink, Mode, Table};
@@ -90,10 +91,15 @@ pub struct CourierTick {
     pub fired: bool,
 }
 
-/// Réseau du facteur : le lien Tor, démarré à la première utilisation.
+/// Réseau du facteur : le lien Tor. Le démarrage de Tor est lancé en arrière-plan ([`Network::warm_up`])
+/// et attendu avant chaque opération, avec son propre délai.
 struct TorNet {
     tor_dir: String,
     link: Option<pm_transport::Link<pm_transport::tor::TorConnector>>,
+    /// Vrai quand Tor peut transporter du trafic (lu sans verrou par l'application).
+    ready: Arc<AtomicBool>,
+    /// Vrai pendant une tentative de démarrage.
+    starting: Arc<AtomicBool>,
 }
 
 impl TorNet {
@@ -105,7 +111,15 @@ impl TorNet {
             let dirs = pm_transport::tor::TorDirs::under(Path::new(&self.tor_dir));
             self.link = Some(pm_transport::tor::tor_link(&dirs).map_err(|_| Unreachable)?);
         }
-        self.link.as_mut().ok_or(Unreachable)
+        let link = self.link.as_mut().ok_or(Unreachable)?;
+        if !self.ready.load(Ordering::SeqCst) && !self.starting.swap(true, Ordering::SeqCst) {
+            pm_transport::tor::TorConnector::start_in_background(
+                link,
+                Arc::clone(&self.ready),
+                Arc::clone(&self.starting),
+            );
+        }
+        Ok(link)
     }
 }
 
@@ -144,6 +158,10 @@ impl Network for TorNet {
     ) -> std::result::Result<Response, Unreachable> {
         self.link()?.submit(ticket, signed).map_err(|_| Unreachable)
     }
+
+    fn warm_up(&mut self) {
+        let _ = self.link();
+    }
 }
 
 struct ServiceInner {
@@ -155,6 +173,9 @@ struct ServiceInner {
 #[derive(uniffi::Object)]
 pub struct CourierService {
     inner: Mutex<ServiceInner>,
+    /// Réseau prêt (Tor démarré). Lu sans prendre le verrou : l'application l'interroge pendant
+    /// qu'une opération attend.
+    ready: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -164,10 +185,20 @@ impl std::fmt::Debug for CourierService {
 }
 
 impl CourierService {
+    /// Facteur sur un réseau déjà prêt (tests).
     pub(crate) fn with_network(
         saved: Option<Vec<u8>>,
         now_ms: u64,
         net: Box<dyn Network + Send>,
+    ) -> Arc<Self> {
+        Self::with_readiness(saved, now_ms, net, Arc::new(AtomicBool::new(true)))
+    }
+
+    fn with_readiness(
+        saved: Option<Vec<u8>>,
+        now_ms: u64,
+        net: Box<dyn Network + Send>,
+        ready: Arc<AtomicBool>,
     ) -> Arc<Self> {
         let saved = saved.map(zeroize::Zeroizing::new);
         // État illisible : facteur vide ; le processus principal renverra la table au déverrouillage.
@@ -177,6 +208,7 @@ impl CourierService {
             .unwrap_or_default();
         Arc::new(Self {
             inner: Mutex::new(ServiceInner { courier, net }),
+            ready,
         })
     }
 
@@ -188,18 +220,36 @@ impl CourierService {
 #[uniffi::export]
 impl CourierService {
     /// Démarre le facteur avec son état enregistré (déchiffré par l'application ; `None` au premier
-    /// lancement). Le client Tor (données dans `tor_dir`) démarre à la première commande. `now_ms` :
+    /// lancement). Le client Tor (données dans `tor_dir`) démarre avec [`CourierService::warm_up`], ou à
+    /// la première commande. `now_ms` :
     /// horloge monotone de l'appareil (temps écoulé depuis le démarrage, sommeil compris).
     #[uniffi::constructor]
     pub fn new(tor_dir: String, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<Self> {
-        Self::with_network(
+        let ready = Arc::new(AtomicBool::new(false));
+        Self::with_readiness(
             saved,
             now_ms,
             Box::new(TorNet {
                 tor_dir,
                 link: None,
+                ready: Arc::clone(&ready),
+                starting: Arc::new(AtomicBool::new(false)),
             }),
+            ready,
         )
+    }
+
+    /// Lance le démarrage de Tor s'il n'est pas prêt, sans attendre (à appeler au démarrage du service,
+    /// puis tant que [`CourierService::network_ready`] est faux).
+    pub fn warm_up(&self) -> Result<()> {
+        self.lock()?.net.warm_up();
+        Ok(())
+    }
+
+    /// Vrai quand Tor peut transporter du trafic. Ne bloque jamais : l'application s'en sert pour
+    /// afficher « connexion à Tor… » pendant qu'une opération attend le démarrage.
+    pub fn network_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
     }
 
     /// Traite une demande du processus principal (format strict ; invalide = refusée sans effet).

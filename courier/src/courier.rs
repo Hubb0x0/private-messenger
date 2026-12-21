@@ -91,6 +91,8 @@ pub trait Network {
     -> Result<Prepared, Unreachable>;
     /// Envoie la commande signée sur la session préparée.
     fn submit(&mut self, ticket: u64, signed: &SignedCommand) -> Result<Response, Unreachable>;
+    /// Lance le démarrage du réseau s'il n'est pas prêt, sans attendre. Par défaut : rien.
+    fn warm_up(&mut self) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

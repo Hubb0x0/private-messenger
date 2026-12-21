@@ -3,7 +3,8 @@
 //! - N'accepte que des relais `hôte.onion:port` : aucune résolution DNS, aucune sortie par un nœud de sortie.
 //! - Chaque connexion utilise un `IsolationToken` neuf : circuits distincts, donc deux files ne partagent
 //!   jamais un circuit.
-//! - Démarrage à la demande (première connexion) ; aucun abonné `tracing` n'est installé : Arti ne journalise
+//! - Démarrage lancé en arrière-plan par le facteur, et attendu avant chaque connexion avec son propre
+//!   délai (`STARTUP_TIMEOUT`) ; aucun abonné `tracing` n'est installé : Arti ne journalise
 //!   rien.
 //! - État d'Arti (gardes, cache d'annuaire public) dans les dossiers fournis, à placer dans le stockage
 //!   privé de l'application.
@@ -70,6 +71,24 @@ impl TorConnector {
         Ok(Self { client })
     }
 
+    /// Démarre Tor en arrière-plan sur `link` : `ready` passe à vrai quand le client peut transporter
+    /// du trafic ; `starting` repasse à faux quand la tentative se termine (réussie ou non), pour
+    /// qu'une nouvelle puisse être lancée.
+    pub fn start_in_background(
+        link: &Link<Self>,
+        ready: Arc<std::sync::atomic::AtomicBool>,
+        starting: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let client = Arc::clone(&link.connector().client);
+        link.spawn(async move {
+            if client.bootstrap().await.is_ok() {
+                ready.store(true, Ordering::SeqCst);
+            }
+            starting.store(false, Ordering::SeqCst);
+        });
+    }
+
     /// Vrai une fois le client prêt à transporter du trafic.
     pub fn is_bootstrapped(&self) -> bool {
         self.client.bootstrap_status().ready_for_traffic()
@@ -92,6 +111,14 @@ impl Connector for TorConnector {
 
     fn accepts(&self, relay: &RelayAddress) -> bool {
         onion_target(relay).is_some()
+    }
+
+    async fn ready(&self) -> io::Result<()> {
+        // Sans effet si Tor est déjà prêt ; plusieurs attentes partagent le même démarrage.
+        self.client
+            .bootstrap()
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))
     }
 
     async fn connect(

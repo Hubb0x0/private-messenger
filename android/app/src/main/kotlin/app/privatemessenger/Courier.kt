@@ -37,6 +37,12 @@ interface CourierControl {
 
     /** Transmet le jeton UnifiedPush en vigueur (`null` : réveils désactivés). Non bloquant. */
     fun setWakeToken(token: String?)
+
+    /**
+     * Vrai quand Tor peut transporter du trafic. Bloquant mais bref (jamais sur le fil principal) ;
+     * facteur injoignable : vrai (rien à annoncer, l'opération dira l'erreur).
+     */
+    fun torReady(): Boolean = true
 }
 
 /** Canal IPC par Binder : une transaction par requête, réponse bornée. */
@@ -54,6 +60,20 @@ class BinderChannel(private val binder: IBinder) : CourierChannel {
             return ByteArray(len).also { reply.readByteArray(it) }
         } catch (e: android.os.RemoteException) {
             throw MessengerException.Network()
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /** Tor est-il prêt ? Facteur injoignable : vrai. */
+    fun ready(): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            !binder.transact(FacteurBinder.READY, data, reply, 0) || reply.readInt() != 0
+        } catch (e: android.os.RemoteException) {
+            true
         } finally {
             data.recycle()
             reply.recycle()
@@ -116,6 +136,9 @@ class AndroidCourier(context: Context) : CourierControl {
 
     override fun stats(): FacteurStats? =
         runCatching { (channel() as BinderChannel).stats() }.getOrNull()
+
+    override fun torReady(): Boolean =
+        runCatching { (channel() as BinderChannel).ready() }.getOrDefault(true)
 
     @Synchronized
     override fun release() {

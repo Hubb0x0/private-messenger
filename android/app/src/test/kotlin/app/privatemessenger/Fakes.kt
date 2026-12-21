@@ -33,6 +33,9 @@ class FakeState {
     val once = mutableMapOf<String, ByteArray>()
     var queueExpiry = QueueExpiry.RELAY
     var invitations = 0u
+
+    /** Appelé pendant qu'une invitation est créée (l'action réseau est en cours). */
+    var duringInvite: (() -> Unit)? = null
     var noise = 0
     var counter = 0
     /** QR de vérification (forme libsignal : commence par 0x08). */
@@ -102,6 +105,7 @@ class FakeBackend(private val s: FakeState) : Backend {
     override fun invite(relayAddress: String): String {
         if (!relayAddress.endsWith(":5223")) throw MessengerException.InvalidInput()
         open().invitations++
+        s.duringInvite?.invoke()
         return "pm://invite/fake${s.nextId()}"
     }
 
@@ -409,6 +413,11 @@ class FakeCourier : CourierControl {
     val wakes = mutableListOf<String>()
     val tokens = mutableListOf<String?>()
     var stats: FacteurStats? = null
+
+    /** Tor « prêt » ou non, vu par l'application. */
+    @Volatile var torReady = true
+
+    override fun torReady() = torReady
 
     override fun stats() = stats
 

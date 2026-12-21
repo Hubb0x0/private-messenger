@@ -133,6 +133,10 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 
 ### Sessions 1-à-1 (`pm_core::session`)
 - `Client::new(identité)` : client libsignal (état persisté par `Messenger::save`, tâche 19).
+- Démarrage de Tor : lancé par le facteur dès son démarrage (essais espacés de 2 s à 1 min hors
+  réseau) ; chaque opération l'attend avec un délai séparé de 3 min (`STARTUP_TIMEOUT`), puis dispose de
+  son propre délai de 60 s. Pendant l'attente, l'application affiche « Connexion à Tor… »
+  (`AppModel.connectingTor`, transaction `READY` du facteur : un booléen, aucune donnée).
 - Réception sans perte (relecture indépendante, M1) : pendant une relève, l'état et les messages reçus
   sont écrits dans le coffre en une transaction avant l'acquittement de chaque blob
   (`RelayLink::deliver`, `Store::atomically`). L'application tuée juste après la réception ne perd rien.

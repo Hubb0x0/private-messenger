@@ -33,6 +33,10 @@ use crate::session::{BlockSession, Failure};
 
 /// Délai maximal d'une opération réseau (connexion via Tor comprise).
 pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Délai accordé au démarrage du réseau (Tor) avant une opération. Il est compté **à part** : le délai
+/// d'une opération ([`OPERATION_TIMEOUT`]) ne commence qu'une fois le réseau prêt.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 /// Une connexion inutilisée depuis plus longtemps n'est pas réutilisée (le relais ferme les connexions
 /// inactives après 120 s par défaut).
 pub const REUSE_WINDOW: Duration = Duration::from_secs(90);
@@ -115,6 +119,11 @@ pub trait Connector {
     /// Vrai si ce connecteur accepte de joindre ce relais (sinon aucune connexion n'est tentée).
     fn accepts(&self, relay: &RelayAddress) -> bool;
 
+    /// Attend que le réseau soit prêt à transporter du trafic (démarrage de Tor). Par défaut : prêt.
+    fn ready(&self) -> impl Future<Output = io::Result<()>> + Send {
+        async { Ok(()) }
+    }
+
     /// Ouvre un flux vers le relais ; chaque appel doit être isolé des autres (circuit distinct avec Tor).
     fn connect(
         &self,
@@ -173,6 +182,11 @@ impl<C: Connector> Link<C> {
             sessions: HashMap::new(),
             tickets: HashMap::new(),
         }
+    }
+
+    /// Lance une tâche sur le runtime du lien (par exemple le démarrage du réseau en arrière-plan).
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        drop(self.runtime.spawn(task));
     }
 
     /// Connecteur sous-jacent.
@@ -343,6 +357,12 @@ async fn open<C: Connector>(
     relay: &RelayAddress,
     isolation: &IsolationKey,
 ) -> NetResult<BlockSession<C::Stream>> {
+    // Le démarrage du réseau est attendu d'abord, avec son propre délai : une première action lancée
+    // juste après l'ouverture de l'application n'échoue plus pendant que Tor démarre.
+    tokio::time::timeout(STARTUP_TIMEOUT, connector.ready())
+        .await
+        .map_err(|_| NetError)?
+        .map_err(|_| NetError)?;
     let stream = tokio::time::timeout(OPERATION_TIMEOUT, connector.connect(relay, isolation))
         .await
         .map_err(|_| NetError)?

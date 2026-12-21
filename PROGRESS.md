@@ -1620,3 +1620,16 @@ Risques sécurité : ne pas doubler un message (transaction) ; ne pas acquitter 
 aucun changement de format ni de protocole.
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ (tests d'arrêt brutal sur le coffre réel)
 Notes : coût d'une écriture du coffre par blob relevé, non mesuré sur téléphone (à faire sur appareil).
+
+## Tout coder en local — A3 : « Tor indisponible » après l'ouverture
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : retirer la relance des tests (`4763d5f`) ; `Connector::ready` attendu avant chaque connexion avec
+un délai séparé (`STARTUP_TIMEOUT`) ; Tor lancé par le facteur à son démarrage ; transaction `READY` ;
+`AppModel.connectingTor` et texte « Connexion à Tor… ». Fichiers : `transport/src/{lib,tor}.rs`,
+`courier/src/courier.rs`, `ffi/src/courier.rs`, Android (`Facteur*.kt`, `Courier.kt`, `AppModel.kt`,
+`Screens.kt`, textes), tests `transport/tests/startup.rs`, `AppTest`, `FacteurTest`.
+Risques sécurité : la transaction `READY` ne doit rien révéler (un booléen, UID vérifié) ; aucune
+connexion hors Tor ; hors réseau, pas de réveil en boucle serrée (essais espacés jusqu'à 1 min).
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (émulateur : seul un vrai démarrage de Tor le montrera)
+Notes : le comportement réel d'Arti (durée du démarrage, reprise après une coupure) n'est pas vérifié
+ici ; le test « Tor réel » de la CI et les émulateurs le diront.

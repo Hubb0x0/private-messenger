@@ -294,6 +294,7 @@
     <string name="error_identity_mismatch">L\'identité ne correspond pas à l\'invitation : connexion refusée.</string>
     <string name="error_identity_changed">La clé de ce contact a changé : vérifiez-la avant d\'envoyer.</string>
     <string name="error_not_ready">Le contact n\'a pas encore répondu à l\'invitation.</string>
+    <string name="connecting_tor">Connexion à Tor…</string>
     <string name="error_network">Réseau Tor indisponible ; réessayez plus tard.</string>
     <string name="error_relay">Le relais a refusé la demande.</string>
     <string name="error_not_admin">Réservé à l\'administrateur.</string>

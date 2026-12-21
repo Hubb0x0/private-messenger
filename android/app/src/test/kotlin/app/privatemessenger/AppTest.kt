@@ -181,6 +181,40 @@ class AppTest {
         assertEquals(RELAY, state.prefs["relay"])
     }
 
+    /**
+     * Défaut révélé par les émulateurs : la première action réseau après l'ouverture échouait par
+     * « réseau Tor indisponible » pendant que Tor démarrait. L'action attend maintenant Tor (dans le
+     * facteur) ; pendant ce temps l'écran dit « Connexion à Tor… », sans erreur, puis l'action aboutit.
+     */
+    @Test
+    fun a_network_action_says_connecting_to_tor_while_tor_starts_then_completes() {
+        onboard()
+        app.courier.torReady = false
+        var seen: Boolean? = null
+        var errorDuring: String? = "?"
+        app.factory.state.duringInvite = {
+            seen = model.connectingTor
+            errorDuring = model.error
+            // Tor finit de démarrer pendant que l'action attend.
+            app.courier.torReady = true
+        }
+        assertFalse(model.connectingTor)
+        click("invite")
+        assertEquals("« Connexion à Tor… » pendant l'attente", true, seen)
+        assertEquals(null, errorDuring)
+        assertFalse("annonce retirée une fois l'action finie", model.connectingTor)
+        assertEquals(0, rule.onAllNodesWithTagCount("connecting-tor"))
+        assertEquals(null, model.error)
+        rule.onNodeWithTag("invite-link").assertTextContains("pm://invite/", substring = true)
+
+        // Tor déjà prêt : rien n'est annoncé.
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        seen = null
+        click("invite")
+        assertEquals(false, seen)
+    }
+
     @Test
     fun invitation_is_shown_as_link_and_qr() {
         onboard()

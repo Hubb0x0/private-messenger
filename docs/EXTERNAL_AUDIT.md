@@ -187,10 +187,11 @@ Ce que les émulateurs ont révélé :
    (`setUnlockedDeviceRequired`) et l'app affichait « erreur interne ». Elle demande maintenant de
    définir un verrouillage d'écran, sans jamais se rabattre sur une clé plus faible (tests
    `a_keystore_refusal_without_screen_lock_…`, étape `screenLockRequired`).
-2. **Observation ouverte, gravité basse (ergonomie)** — la première action réseau lancée juste après
-   l'ouverture de l'app peut échouer par « réseau Tor indisponible » : le délai de 60 s inclut le
-   démarrage de Tor. Les tests relancent trois fois au plus sur cette erreur précise ; l'app n'est pas
-   modifiée. Non reproduit hors émulateur de CI (machines lentes, Tor redémarré à chaque étape).
+2. **Défaut corrigé en local (à revérifier sur émulateur)** — la première action réseau lancée juste
+   après l'ouverture de l'app échouait par « réseau Tor indisponible » : le délai de 60 s incluait le
+   démarrage de Tor. Maintenant le facteur lance Tor dès son démarrage, chaque opération attend que
+   Tor soit prêt avec un délai séparé (3 min), puis dispose de ses 60 s ; l'écran affiche « Connexion à
+   Tor… » pendant l'attente. La relance ajoutée dans les tests d'émulateur a été retirée.
 3. **Écart** — l'image d'émulateur Android 17 (API 37) plante dans `system_server` ; remplacée par
    Android 16 (API 36). Android 17 reste à essayer sur le Pixel.
 

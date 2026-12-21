@@ -33,7 +33,23 @@ interface CourierEngine {
 
     /** Créneaux attendus par heure pour la table et le rythme actuels (mesures de debug). */
     fun expectedPerHour(): Long
+
+    /** Vrai quand Tor peut transporter du trafic. Ne bloque jamais. */
+    fun networkReady(): Boolean = true
+
+    /** Lance le démarrage de Tor s'il n'est pas prêt, sans attendre. */
+    fun warmUp() = Unit
 }
+
+/**
+ * Attente entre deux essais de démarrage de Tor : double à chaque essai, de [STARTUP_WAIT_MIN_MS] à
+ * [STARTUP_WAIT_MAX_MS] (hors réseau, le facteur ne se réveille pas plus d'une fois par minute).
+ */
+fun nextStartupWait(previousMs: Long): Long =
+    if (previousMs <= 0) STARTUP_WAIT_MIN_MS else minOf(previousMs * 2, STARTUP_WAIT_MAX_MS)
+
+const val STARTUP_WAIT_MIN_MS = 2_000L
+const val STARTUP_WAIT_MAX_MS = 60_000L
 
 /** Résultat d'un créneau ; [fired] : un créneau a été exécuté. */
 data class Tick(val nextInMs: Long?, val received: Int, val fired: Boolean = false)
@@ -101,6 +117,9 @@ class FacteurBinder(
 
         /** Mesures en mémoire (APK de debug seulement). */
         fun stats(): FacteurStats
+
+        /** Vrai quand Tor peut transporter du trafic (aucune donnée de l'utilisateur). */
+        fun networkReady(): Boolean = true
     }
 
     /** Vrai si l'appelant est notre application ; à appeler en tête de chaque transaction. */
@@ -140,6 +159,10 @@ class FacteurBinder(
                 reply.writeLong(s.maxGapMs)
                 reply.writeLong(s.expectedPerHour)
             }
+            READY -> {
+                if (reply == null) return false
+                reply.writeInt(if (handler.networkReady()) 1 else 0)
+            }
             else -> return false
         }
         return true
@@ -154,6 +177,9 @@ class FacteurBinder(
 
         /** Jeton UnifiedPush. */
         const val TOKEN = FIRST_CALL_TRANSACTION + 2
+
+        /** Tor est-il prêt ? (réponse : 0 ou 1). */
+        const val READY = FIRST_CALL_TRANSACTION + 4
 
         /** Mesures du facteur (APK de debug seulement ; refusé sinon). */
         const val STATS = FIRST_CALL_TRANSACTION + 3

@@ -3,6 +3,7 @@ package app.privatemessenger
 
 import app.privatemessenger.facteur.SlotStats
 import app.privatemessenger.facteur.FacteurStats
+import app.privatemessenger.facteur.nextStartupWait
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Parcel
@@ -49,6 +50,13 @@ class FacteurTest {
 
         override fun setWakeToken(token: String?) {
             calls += "token $token"
+        }
+
+        var ready = true
+
+        override fun networkReady(): Boolean {
+            calls += "ready"
+            return ready
         }
     }
 
@@ -129,6 +137,38 @@ class FacteurTest {
         assertArrayEquals(byteArrayOf(0x81.toByte()), answer)
         assertEquals(listOf("call 3"), handler.calls)
         ShadowBinder.reset()
+    }
+
+    @Test
+    fun the_app_can_ask_whether_tor_is_ready_and_startup_retries_back_off() {
+        val handler = Recorder()
+        ShadowBinder.setCallingUid(Process.myUid())
+        try {
+            val binder = FacteurBinder(Process.myUid(), handler)
+            for (ready in listOf(false, true)) {
+                handler.ready = ready
+                val data = Parcel.obtain()
+                val reply = Parcel.obtain()
+                try {
+                    assertTrue(binder.transact(FacteurBinder.READY, data, reply, 0))
+                    reply.setDataPosition(0)
+                    assertEquals(if (ready) 1 else 0, reply.readInt())
+                } finally {
+                    data.recycle()
+                    reply.recycle()
+                }
+            }
+            // Autre UID : refusé, comme toute transaction.
+            ShadowBinder.setCallingUid(Process.myUid() + 1)
+            handler.calls.clear()
+            runCatching { transact(binder, FacteurBinder.READY) { } }
+            assertTrue("autre UID : refusé", handler.calls.isEmpty())
+        } finally {
+            ShadowBinder.reset()
+        }
+        // Essais de démarrage espacés : 2 s, 4 s, … plafonnés à une minute.
+        val waits = generateSequence(0L) { nextStartupWait(it) }.drop(1).take(8).toList()
+        assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L, 60_000L), waits)
     }
 
     @Test

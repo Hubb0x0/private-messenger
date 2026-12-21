@@ -192,6 +192,9 @@ class AppModel(
         private set
     var busy by mutableStateOf(false)
         private set
+    /** Une action attend que Tor ait fini de démarrer : « Connexion à Tor… » est affiché. */
+    var connectingTor by mutableStateOf(false)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
     var notice by mutableStateOf<String?>(null)
@@ -1305,6 +1308,9 @@ class AppModel(
         error = null
         notice = null
         scope.launch {
+            // L'action attend elle-même que Tor soit prêt (dans le facteur) ; pendant ce temps,
+            // l'écran le dit au lieu de laisser croire à une panne.
+            val watch = launch { watchTor() }
             try {
                 val result = withContext(io) { op(b) }
                 if (backend === b) {
@@ -1318,8 +1324,18 @@ class AppModel(
             } catch (e: Exception) {
                 if (backend === b) error = describe(e)
             } finally {
+                watch.cancel()
+                connectingTor = false
                 busy = false
             }
+        }
+    }
+
+    private suspend fun watchTor() {
+        val c = courier ?: return
+        while (true) {
+            connectingTor = !withContext(io) { runCatching { c.torReady() }.getOrDefault(true) }
+            delay(TOR_WATCH_MS)
         }
     }
 
@@ -1414,6 +1430,9 @@ class AppModel(
     companion object {
         /** Nombre maximal de relais dans la liste (comme le cœur). */
         const val MAX_RELAYS = 16
+
+        /** Intervalle entre deux questions « Tor est-il prêt ? » pendant qu'une action attend. */
+        const val TOR_WATCH_MS = 500L
 
         /** Pauses leurres proposées, par jour et par file. */
         val DECOY_CHOICES: List<UByte> = listOf(0u, 1u, 3u)
