@@ -214,6 +214,36 @@ fn ephemeral_settings_and_deletion_through_the_binding() {
     assert!(alice.history(b.clone()).unwrap().is_empty());
 }
 
+/// Rythme par conversation : réglage local (rien n'est envoyé au contact), visible dans la liste des
+/// contacts, refusé pour un contact inconnu.
+#[test]
+fn a_conversation_can_be_set_to_fast_through_the_binding() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = user(&da, &relay);
+    let bob = user(&db, &relay);
+    let (b, a) = connect(&alice, &bob);
+    assert!(!alice.contacts().unwrap()[0].fast);
+    alice.set_contact_fast(b.clone(), true).unwrap();
+    assert!(alice.contacts().unwrap()[0].fast);
+    assert!(
+        bob.poll().unwrap().is_empty(),
+        "réglage local : rien n'est envoyé"
+    );
+    assert!(
+        !bob.contacts().unwrap()[0].fast,
+        "le contact n'en sait rien"
+    );
+    // La conversation fonctionne toujours dans les deux sens.
+    alice.send_text(b.clone(), "vite".into(), None).unwrap();
+    assert_eq!(bob.poll().unwrap().len(), 1);
+    bob.send_text(a, "reçu".into(), None).unwrap();
+    assert_eq!(alice.poll().unwrap().len(), 1);
+    alice.set_contact_fast(b, false).unwrap();
+    assert!(!alice.contacts().unwrap()[0].fast);
+    assert!(alice.set_contact_fast("00".repeat(16), true).is_err());
+}
+
 #[test]
 fn groups_through_the_binding() {
     let relay = InProcessRelay::new().unwrap();

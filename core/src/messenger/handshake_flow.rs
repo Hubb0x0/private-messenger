@@ -50,6 +50,7 @@ impl Messenger {
                 wake: None,
                 wake_told: None,
                 upkeep: Upkeep::new(now),
+                fast: false,
                 step: None,
             },
         );
@@ -122,6 +123,7 @@ impl Messenger {
                         wake_told: None,
                         upkeep: Upkeep::new(now),
                         step,
+                        fast: false,
                     },
                 );
                 Ok(contact)

@@ -181,6 +181,7 @@ fn table(mode: Mode, recv: &[&Queue], send: &[&Queue]) -> Table {
                 relay: relay(),
                 recv_id: q.recv_id,
                 seed: Seed::from_bytes(&q.recipient),
+                fast: false,
             })
             .collect(),
         send: send
@@ -189,6 +190,7 @@ fn table(mode: Mode, recv: &[&Queue], send: &[&Queue]) -> Table {
                 relay: relay(),
                 send_id: q.send_id,
                 seed: Seed::from_bytes(&q.sender),
+                fast: false,
             })
             .collect(),
         ..Table::default()
@@ -301,6 +303,85 @@ fn enqueueing_never_moves_a_slot_in_discreet_or_balanced_mode() {
         }
         assert_eq!(c.next_in_ms(10).unwrap(), before);
     }
+}
+
+/// Rythme par conversation : dans une table en Discret, une file marquée Rapide dépose tout de suite
+/// et n'envoie jamais de factice ; la file Discrète voisine garde ses créneaux et ses factices.
+#[test]
+fn a_fast_conversation_sends_at_once_without_dummies_among_discreet_ones() {
+    let mut net = FakeNet::new();
+    let (fast, slow) = (queue(&mut net, 1), queue(&mut net, 2));
+    let mut t = table(Mode::Discreet, &[], &[&fast, &slow]);
+    t.send[0].fast = true;
+    let mut c = Courier::new();
+    set(&mut c, &mut net, t, 0);
+    let enqueue = Request::Enqueue {
+        send_id: fast.send_id,
+        blob: blob(7),
+    };
+    assert_eq!(c.apply(&mut net, enqueue, 5), Reply::Ok);
+    assert_eq!(
+        c.next_in_ms(5),
+        Some(0),
+        "dépôt immédiat pour la file Rapide"
+    );
+    c.tick(&mut net, 5);
+    assert_eq!(drain(&mut net, &fast), vec![blob(7)]);
+    // Six heures : la file Discrète reçoit ses factices (72 créneaux attendus), la file Rapide rien.
+    let mut now = 5u64;
+    while now < 6 * 3_600_000 {
+        step(&mut c, &mut net, &mut now);
+    }
+    let dummies = drain(&mut net, &slow).len();
+    assert!(
+        (40..=110).contains(&dummies),
+        "factices de la file Discrète : {dummies}"
+    );
+    assert_eq!(
+        drain(&mut net, &fast),
+        vec![],
+        "aucun factice sur la file Rapide"
+    );
+    assert_eq!(
+        c.expected_slots_per_hour(),
+        12,
+        "seule la file Discrète a des créneaux de dépôt"
+    );
+}
+
+/// Passer une conversation en Rapide (ou l'en sortir) ne déplace pas les créneaux des autres files.
+#[test]
+fn switching_one_conversation_never_moves_the_slots_of_the_others() {
+    let mut net = FakeNet::new();
+    let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
+    let with = |fast: bool| {
+        let mut t = table(Mode::Discreet, &[], &[&a, &b]);
+        t.send[0].fast = fast;
+        t
+    };
+    let mut c = Courier::new();
+    // `a` en Rapide et vide : aucun créneau pour elle, le prochain créneau est celui de `b`.
+    set(&mut c, &mut net, with(true), 0);
+    let slot_of_b = c.next_in_ms(0).unwrap();
+    for _ in 0..20 {
+        set(&mut c, &mut net, with(false), 0);
+        assert!(c.next_in_ms(0).unwrap() <= slot_of_b);
+        set(&mut c, &mut net, with(true), 0);
+        assert_eq!(c.next_in_ms(0), Some(slot_of_b), "le créneau de b a bougé");
+    }
+}
+
+/// Une file à relever marquée Rapide est relevée toutes les 30 s en moyenne, les autres toutes les
+/// 2 min 30.
+#[test]
+fn a_fast_conversation_is_collected_every_thirty_seconds_on_average() {
+    let mut net = FakeNet::new();
+    let (fast, slow) = (queue(&mut net, 1), queue(&mut net, 2));
+    let mut t = table(Mode::Discreet, &[&fast, &slow], &[]);
+    t.recv[0].fast = true;
+    let mut c = Courier::new();
+    set(&mut c, &mut net, t, 0);
+    assert_eq!(c.expected_slots_per_hour(), 120 + 24);
 }
 
 /// Réseau qui accepte tout sans rien faire (mesure du rythme seul).
@@ -1130,6 +1211,7 @@ fn created_spares_survive_a_restart_and_follow_the_table() {
         relay: relay(),
         recv_id: ids[0].recv_id,
         seed: e.seed.clone(),
+        fast: false,
     }];
     set(&mut loaded, &mut net, adopted, 6);
     assert!(spares(&mut loaded, &mut net, 6).is_empty());

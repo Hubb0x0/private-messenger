@@ -265,6 +265,8 @@ pub struct ContactView {
     pub identity_changed: bool,
     /// Durée des messages éphémères (0 = désactivés).
     pub ephemeral_secs: u32,
+    /// Conversation réglée sur Rapide (rythme par conversation) : dépôt immédiat, aucun message factice.
+    pub fast: bool,
 }
 
 /// Taille maximale du contenu d'un QR transmis au cœur (= longueur maximale d'un lien d'invitation) ;
@@ -1264,6 +1266,7 @@ impl PrivateMessenger {
             let connected = inner.messenger.is_connected(&c)?;
             let name = inner.messenger.name(&c)?.to_owned();
             let ephemeral_secs = inner.messenger.ephemeral(&c)?;
+            let fast = inner.messenger.is_fast(&c)?;
             let client = inner.messenger.client_mut();
             let (verified, identity_changed) = if connected {
                 (
@@ -1280,6 +1283,7 @@ impl PrivateMessenger {
                 verified,
                 identity_changed,
                 ephemeral_secs,
+                fast,
             });
         }
         Ok(out)
@@ -1379,6 +1383,15 @@ impl PrivateMessenger {
             })?;
             Ok(())
         })
+    }
+
+    /// Rythme par conversation : met cette conversation en Rapide (`true`) ou la rend au rythme général
+    /// (`false`). Réglage local enregistré dans le coffre, jamais transmis au contact ; l'application
+    /// confie ensuite la table au facteur ([`Self::sync_courier`]) pour qu'il prenne effet. En Rapide,
+    /// le relais voit l'heure de chaque message de cette conversation : l'application le fait confirmer.
+    pub fn set_contact_fast(&self, contact: String, fast: bool) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| Ok(i.messenger.set_fast(&c, fast)?))
     }
 
     /// Expiration des contacts inactifs, en jours (`None` = désactivée).

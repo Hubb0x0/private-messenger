@@ -225,6 +225,7 @@ pub(crate) fn recv_entry(relay: &RelayAddress, recv_id: RecvId, seed: &[u8; 32])
         relay: relay.clone(),
         recv_id,
         seed: Seed::from_bytes(seed),
+        fast: false,
     }
 }
 
@@ -233,6 +234,7 @@ pub(crate) fn send_entry(relay: &RelayAddress, send_id: SendId, seed: &[u8; 32])
         relay: relay.clone(),
         send_id,
         seed: Seed::from_bytes(seed),
+        fast: false,
     }
 }
 

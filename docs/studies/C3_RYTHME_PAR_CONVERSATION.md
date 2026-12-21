@@ -119,3 +119,14 @@ mélange protège mieux, pas moins.
    conversation (recommandé) ; ou une simple marque ?
 3. Faut-il garder le réglage global « tout en Rapide » ? Ma recommandation : oui, pour ne rien retirer
    à ceux qui l'utilisent, mais présenté après le réglage par conversation.
+
+## Suite : codé (tout coder en local, B3)
+
+Le réglage est codé comme décrit ci-dessus : un octet par file dans la table du facteur, un réglage par
+contact dans le coffre, une confirmation et une marque permanente dans l'application. Le test de
+l'étude est devenu permanent avec le vrai mélange dans un seul facteur
+(`b3_a_fast_conversation_does_not_expose_the_discreet_ones_of_the_same_courier`) : sur 7 jours,
+conversations Rapides reliées à 100 %, conversations Discrètes à 0 à 2 % (hasard), file Discrète
+voisine rapprochée de la file Rapide du même téléphone : 0 %. Vérifié en local ; non vérifié sur
+appareil (batterie, réveils). La notification sur écran verrouillé n'a pas été étendue aux
+conversations Rapides : décision à prendre.

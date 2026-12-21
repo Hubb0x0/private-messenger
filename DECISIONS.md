@@ -2018,3 +2018,31 @@ l'un tient le fuzzing »).
   de `docs/unsafe.md` du crate ne les cite pas tous. C'est cette configuration x86-64 qui a été fuzzée ;
   la version arm64, sans `unsafe`, ne l'a pas été sur appareil.
 - Version figée : toute montée de version demande une relecture des `unsafe` et un nouveau fuzzing.
+
+## Tout coder en local — B3 : rythme par conversation
+
+- **Format** : un octet strict (0 ou 1) par file dans la table du facteur (`fast`), après la graine.
+  Versions : IPC 4, état du facteur 4, instantané du coffre 10 (`Contact.fast`). Pas de migration :
+  rien n'est publié.
+- **Portée** : le réglage ne concerne que les files 1-à-1 du contact (réception, file en retrait,
+  envoi). Les groupes suivent toujours le rythme général. Le contact n'est pas prévenu (un message de
+  plus serait une métadonnée de plus) ; c'est écrit dans la confirmation.
+- **Notification** : inchangée. « Nouveau message possible » reste réservée au rythme général Rapide.
+  Une conversation Rapide sur un appareil en Discret ne déclenche aucune notification quand
+  l'application est verrouillée : rien de nouveau n'apparaît sur l'écran verrouillé. Question ouverte
+  pour le propriétaire (rapport final).
+- **Aucune dépendance nouvelle.**
+
+### Seuil du test C3 corrigé (règle 6)
+
+`c3_study_mixed_rhythms_fast_pairs_stay_linked_discreet_pairs_stay_hidden` exigeait moins de 5 % de
+files Discrètes reliées, sur 100 files. Le facteur tire ses créneaux avec l'aléa du système : le test
+n'est pas rejouable à l'identique. Mesure sur 12 exécutions : 0 à 5 %, moyenne 1,9 %. Ce n'est pas une
+fuite : dans ce mélange, une file Discrète n'a pour rivales sérieuses que les 49 autres files
+Discrètes (les files Rapides ont trop peu de dépôts pour obtenir le meilleur score), donc le hasard
+vaut environ 2 %, pas 1 %. À 2 %, le seuil de 5 % échoue par hasard environ une fois sur vingt (vu : une
+fois sur douze). Le test était donc faux par son seuil, pas le code. Correction : seuil à 10 %
+(dépassé par hasard environ une fois sur 30 000 ; une vraie liaison donne 100 %, comme en Rapide).
+Même seuil pour le nouveau test `b3_a_fast_conversation_does_not_expose_the_discreet_ones_of_the_same_courier`.
+Le test RT-15 (`rt15_the_courier_rhythm_defeats_deposit_timing_correlation`, 200 files, hasard 1 %)
+garde son seuil de 5 %.

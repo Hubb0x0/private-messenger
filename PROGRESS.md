@@ -1688,3 +1688,20 @@ clés ne quittent vraiment la mémoire que par la mort du processus (zéroïsati
 Résultat boucle : build ✅ tests ✅ (Robolectric) clippy n.a. (aucun Rust) audit n.a. semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (appareil : DEVICE_TESTING §10)
 Notes : tests écrits avec le code (non vus en échec avant). « Aucune clé en mémoire » repose sur la fin
 du processus : vérifiable seulement sur appareil. Geste choisi par moi (volume bas ×3) : à confirmer.
+
+## Tout coder en local — B3 : rythme par conversation
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : facteur — octet `fast` par file dans la table (IPC 4, état 4), rythme lu par file (`recv_mode`,
+`send_mode`), `set_table` ne replanifie que les files dont la marque change ; cœur — `Contact.fast`
+(instantané 10), `set_fast` / `is_fast`, marque exportée dans `courier_table` ; liaisons —
+`set_contact_fast`, `ContactView.fast` ; Android — menu de la conversation, confirmation, marque
+permanente (en-tête et liste). Fichiers : `courier/src/{table,courier,ipc}.rs`, `core/src/messenger/*`,
+`core/src/snapshot.rs`, `ffi/src/lib.rs`, `Screens.kt`, `AppModel.kt`, textes, tests.
+Risques sécurité : une conversation Rapide est reliée par le relais (affiché) ; ne pas dégrader les
+conversations Discrètes du même facteur (créneaux inchangés, simulation) ; nouveau champ d'un format
+analysé (octet strict, fuzzé).
+Résultat boucle : build ✅ tests ✅ (Rust, FFI, Robolectric 102/102, audit de l'APK) clippy ✅ audit ✅ semgrep ✅ fuzz ✅ (310 s chacun, aucun crash : courier_ipc 40 400 exécutions, courier_state 1 075 469, snapshot 20 247 057) revue ✅ démo ⏳ (DEVICE_TESTING §11). **Vérifié en local, CI et émulateur à faire.**
+Notes : tests écrits avec le code (non vus en échec avant). Seuil du test d'étude C3 corrigé (5 % → 10 %,
+DECISIONS : le hasard y vaut 2 %, le test échouait par hasard une fois sur vingt). La notification
+« Nouveau message possible » n'est pas étendue aux conversations Rapides (question au propriétaire).
+Batterie non mesurée.

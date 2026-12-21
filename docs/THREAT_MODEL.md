@@ -47,7 +47,11 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   entre un dépôt et un retrait si l'expéditeur et le destinataire utilisent le même relais : écartée
   pour les conversations à deux en Discret et Équilibré par le rythme du facteur (dépôts à instants
   aléatoires par file, vrai message à la place d'un factice ; red team RT-15 corrigé, simulation au
-  niveau du hasard après une semaine), **pas** en mode Rapide ni pour les groupes (envoi immédiat :
+  niveau du hasard après une semaine), **pas** en mode Rapide, ni pour une conversation réglée en
+  Rapide (B3 : elle seule est alors reliée, les autres conversations du même appareil restent au niveau
+  du hasard, simulation avec le vrai mélange ; le relais sait quelle file est Rapide ; un observateur du
+  réseau près du téléphone apprend les moments d'activité de cette conversation, analyse non mesurée,
+  `docs/studies/C3_RYTHME_PAR_CONVERSATION.md`), ni pour les groupes (envoi immédiat :
   reliés en une semaine) ; des relais d'opérateurs différents pour chaque sens restent conseillés ; coupures réseau (tunnel, mode avion, batterie, redémarrage) : elles arrêtent toutes les files d'un appareil au même instant, ce qui permet à un relais qui en héberge plusieurs de les regrouper et, s'il héberge les deux sens, de relier la conversation en une semaine, quel que soit le mode (RT-17, atténué : les deux sens sont placés sur des relais différents dès que l'utilisateur en a deux, et chaque file est renouvelée chaque jour à une heure qui lui est propre ; avec deux relais qui ne coopèrent pas, aucune conversation n'est reliée par un relais seul et le regroupement par appareil tombe à environ la moitié des files, par tranche d'un jour ; avec un seul relais, environ un tiers des conversations restent reliées, d'où l'avertissement de l'application ; pauses leurres en option pour descendre vers 5 %) ; forme des relèves : toute relève du facteur fait exactement deux échanges de même taille, file vide ou non (RT-18, corrigé par le protocole v2 ; restent hors de cette forme le retrait d'une ancienne file et les relèves directes du processus principal : invitations, boîtes de groupe) ; comptage du nombre de files actives sur le relais. Vol de la clé du
   service onion (volume `tor-data`) : permet d'usurper l'adresse du relais, donc au plus de se comporter
   en relais malveillant (ce cas même) ; aucun secret des utilisateurs n'en dépend.

@@ -295,10 +295,12 @@ private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
             else -> stringResource(R.string.contacts_state_unverified)
         }
         val ephemeral = stringResource(R.string.contacts_state_ephemeral, duration(contact.ephemeralSecs.toLong()))
+        val fastMark = stringResource(R.string.conversation_fast_mark)
         val states = buildList {
             if (!contact.connected) add(pending)
             add(trust)
             if (contact.ephemeralSecs > 0u) add(ephemeral)
+            if (contact.fast) add(fastMark)
         }
         Text(
             states.joinToString(" · "),
@@ -412,6 +414,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    var confirmingFast by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     val attachmentName = stringResource(R.string.conversation_attachment_filename)
@@ -455,6 +458,15 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         },
                         modifier = Modifier.testTag("view-once-toggle"),
                     )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (contact?.fast == true) R.string.conversation_fast_off else R.string.conversation_fast_on)) },
+                        onClick = {
+                            menu = false
+                            // Revenir au rythme général ne demande rien ; passer en Rapide, si.
+                            if (contact?.fast == true) model.setContactFast(contactId, false) else confirmingFast = true
+                        },
+                        modifier = Modifier.testTag("fast-toggle"),
+                    )
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_attach)) }, onClick = {
                         menu = false
                         pick.launch(arrayOf("*/*"))
@@ -472,6 +484,15 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_contact)) }, onClick = { menu = false; deleting = true })
                 }
             }
+        }
+        if (contact?.fast == true) {
+            // Marque permanente : visible tant que la conversation est en Rapide.
+            Text(
+                stringResource(R.string.conversation_fast_mark),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp).testTag("fast-mark"),
+            )
         }
         if (contact?.identityChanged == true) {
             Text(
@@ -605,6 +626,26 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 ) { Text(stringResource(R.string.conversation_share_confirm)) }
             },
             dismissButton = { TextButton(onClick = { sharing = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+    if (confirmingFast) {
+        AlertDialog(
+            onDismissRequest = { confirmingFast = false },
+            title = { Text(stringResource(R.string.conversation_fast_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.rhythm_cost_fast))
+                    Text(stringResource(R.string.conversation_fast_text), modifier = Modifier.testTag("fast-text"))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmingFast = false; model.setContactFast(contactId, true) }, Modifier.testTag("fast-confirm")) {
+                    Text(stringResource(R.string.conversation_fast_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingFast = false }, Modifier.testTag("fast-cancel")) { Text(stringResource(R.string.common_cancel)) }
+            },
         )
     }
     if (deleting) {

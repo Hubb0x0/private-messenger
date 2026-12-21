@@ -1214,6 +1214,49 @@ class AppTest {
     }
 
     @Test
+    fun a_conversation_goes_fast_only_after_a_confirmation_and_keeps_a_permanent_mark() {
+        onboard()
+        val alice = addContact()
+        rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+
+        // Le menu ne fait qu'ouvrir la confirmation : rien n'est encore changé.
+        click("menu")
+        click("fast-toggle")
+        rule.onNodeWithTag("fast-text").assertIsDisplayed()
+        rule.onNodeWithTag("fast-text").assertTextContains("moins discret", substring = true)
+        assertFalse(state.contacts.single().fast)
+        assertFalse(state.calls.any { it.startsWith("setContactFast") })
+
+        // Annuler ne change rien.
+        click("fast-cancel")
+        assertFalse(state.contacts.single().fast)
+        rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+
+        // Confirmer : la conversation passe en Rapide, le facteur reçoit la nouvelle table.
+        click("menu")
+        click("fast-toggle")
+        val syncs = state.calls.count { it == "syncCourier" }
+        click("fast-confirm")
+        assertTrue(state.contacts.single().fast)
+        assertTrue(state.calls.count { it == "syncCourier" } > syncs)
+        rule.onNodeWithTag("fast-mark").assertIsDisplayed()
+
+        // La marque reste dans la liste des conversations.
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Rapide · moins discret", substring = true).assertIsDisplayed()
+
+        // Retour au rythme général : sans confirmation, la marque disparaît.
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        click("menu")
+        click("fast-toggle")
+        assertFalse(state.contacts.single().fast)
+        assertEquals("setContactFast:false", state.calls.last { it.startsWith("setContactFast") })
+        rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+    }
+
+    @Test
     fun view_once_is_chosen_per_sending_and_the_sender_keeps_no_copy() {
         onboard()
         val alice = addContact()

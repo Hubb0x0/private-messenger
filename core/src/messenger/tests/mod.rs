@@ -98,6 +98,7 @@ fn ready_contact(n: u8) -> Contact {
         wake_told: None,
         upkeep: Upkeep::new(0),
         step: None,
+        fast: false,
     }
 }
 
@@ -340,6 +341,50 @@ fn courier_table_holds_seeds_but_no_queue_key() {
     for seed in [c.recv.auth.expose(), send.auth.expose()] {
         assert!(bytes.windows(seed.len()).any(|w| w == seed));
     }
+}
+
+/// Rythme par conversation : seules les files de la conversation réglée sur Rapide portent la marque,
+/// le réglage survit à l'enregistrement, et il n'envoie rien.
+#[test]
+fn a_fast_conversation_marks_only_its_own_queues_and_is_saved() {
+    let identity = Identity::generate().unwrap();
+    let mut alice = Messenger::new(&identity).unwrap();
+    let (b, other) = (ContactId::random().unwrap(), ContactId::random().unwrap());
+    alice.contacts.insert(b.clone(), ready_contact(1));
+    alice.contacts.insert(other, ready_contact(5));
+    assert!(!alice.is_fast(&b).unwrap());
+    let before = alice.courier_table(crate::courier::Mode::Discreet);
+    assert!(before.recv.iter().all(|e| !e.fast) && before.send.iter().all(|e| !e.fast));
+    alice.set_fast(&b, true).unwrap();
+    let table = alice.courier_table(crate::courier::Mode::Discreet);
+    let c = &alice.contacts[&b];
+    let (recv_id, send_id) = (c.recv.recv_id, c.send.as_ref().unwrap().send_id);
+    assert_eq!((table.recv.len(), table.send.len()), (2, 2));
+    for e in &table.recv {
+        assert_eq!(
+            e.fast,
+            e.recv_id == recv_id,
+            "file d'une autre conversation"
+        );
+    }
+    for e in &table.send {
+        assert_eq!(
+            e.fast,
+            e.send_id == send_id,
+            "file d'une autre conversation"
+        );
+    }
+    assert_eq!(table.mode, crate::courier::Mode::Discreet);
+    // Enregistré dans le coffre, et réversible.
+    let back = Messenger::restore(&identity, &alice.snapshot().unwrap()).unwrap();
+    assert!(back.is_fast(&b).unwrap());
+    alice.set_fast(&b, false).unwrap();
+    let table = alice.courier_table(crate::courier::Mode::Discreet);
+    assert!(table.recv.iter().all(|e| !e.fast) && table.send.iter().all(|e| !e.fast));
+    assert!(matches!(
+        alice.set_fast(&ContactId::random().unwrap(), true),
+        Err(Error::NotFound)
+    ));
 }
 
 /// Règle A3 : liste fermée de types, version stricte ; type inconnu, champ en trop ou mauvaise

@@ -126,7 +126,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         open().calls += "accept"
         if (!link.startsWith("pm://invite/")) throw MessengerException.Expired()
         val id = open().nextId()
-        s.contacts += ContactView(id, name, true, false, false, 0u)
+        s.contacts += ContactView(id, name, true, false, false, 0u, false)
         return id
     }
 
@@ -237,6 +237,11 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun setEphemeral(contact: String, seconds: UInt) =
         open().update(contact) { it.copy(ephemeralSecs = seconds) }
+
+    override fun setContactFast(contact: String, fast: Boolean) {
+        open().calls.add("setContactFast:$fast")
+        open().update(contact) { it.copy(fast = fast) }
+    }
 
     override fun setInactivityLimit(days: UInt?) {
         open().inactivity = days

@@ -14,8 +14,9 @@ use super::state::Stage;
 use super::{Event, INACTIVITY_WARNING_SECS, Messenger, RelayLink};
 
 impl Messenger {
-    /// Table à confier au facteur : pour chaque file, relais, identifiant et graine d'authentification,
-    /// **rien d'autre** (ni clé de file, ni identité, ni session, ni nom, ni identifiant de contact).
+    /// Table à confier au facteur : pour chaque file, relais, identifiant, graine d'authentification et
+    /// marque « Rapide » de sa conversation, **rien d'autre** (ni clé de file, ni identité, ni session,
+    /// ni nom, ni identifiant de contact).
     /// Files relevées : conversations (y compris invitations en attente et anciennes files en fin de
     /// grâce) et boîtes de groupe ; files où déposer : conversations établies.
     pub fn courier_table(&self, mode: crate::courier::Mode) -> crate::courier::Table {
@@ -23,16 +24,19 @@ impl Messenger {
         let mut recv = Vec::new();
         let mut send = Vec::new();
         for c in self.contacts.values() {
-            recv.push(recv_entry(
-                &c.recv.relay,
-                c.recv.recv_id,
-                c.recv.auth.expose(),
-            ));
+            // Rythme par conversation : toutes les files d'une conversation Rapide le sont.
+            let mut entry = recv_entry(&c.recv.relay, c.recv.recv_id, c.recv.auth.expose());
+            entry.fast = c.fast;
+            recv.push(entry);
             if let Some((q, _)) = &c.upkeep.retiring {
-                recv.push(recv_entry(&q.relay, q.recv_id, q.auth.expose()));
+                let mut entry = recv_entry(&q.relay, q.recv_id, q.auth.expose());
+                entry.fast = c.fast;
+                recv.push(entry);
             }
             if let (Stage::Ready, Some(q)) = (c.stage, &c.send) {
-                send.push(send_entry(&q.relay, q.send_id, q.auth.expose()));
+                let mut entry = send_entry(&q.relay, q.send_id, q.auth.expose());
+                entry.fast = c.fast;
+                send.push(entry);
             }
         }
         recv.extend(self.groups.courier_entries());

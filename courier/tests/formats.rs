@@ -35,6 +35,7 @@ fn table(n: usize) -> Table {
                 relay: relay(1),
                 recv_id: RecvId::from_bytes(id(i)),
                 seed: Seed::from_bytes(&SEED),
+                fast: i % 2 == 1,
             })
             .collect(),
         send: (0..n)
@@ -42,6 +43,7 @@ fn table(n: usize) -> Table {
                 relay: relay(2),
                 send_id: SendId::from_bytes(id(i)),
                 seed: Seed::from_bytes(&SEED),
+                fast: i % 2 == 1,
             })
             .collect(),
         spares: (0..n.min(4))
@@ -286,4 +288,107 @@ fn debug_output_never_shows_seeds_ids_or_blobs() {
     // Réserves : ni clé publique de file ni identifiant.
     let shown = format!("{:?}", replies().last().unwrap());
     assert_eq!(shown, "Spares([SpareIds(<masqué>)])");
+}
+
+/// Rythme par conversation : la marque « Rapide » d'une file tient sur un octet strict (0 ou 1).
+#[test]
+fn the_fast_mark_of_a_queue_is_one_strict_byte() {
+    let mut t = table(1);
+    t.recv[0].fast = false;
+    t.send[0].fast = false;
+    let plain = Request::SetTable(t.clone()).encode().unwrap();
+    t.recv[0].fast = true;
+    let marked = Request::SetTable(t).encode().unwrap();
+    let diff: Vec<usize> = (0..plain.len())
+        .filter(|&i| plain[i] != marked[i])
+        .collect();
+    assert_eq!(diff.len(), 1);
+    assert_eq!((plain[diff[0]], marked[diff[0]]), (0, 1));
+    assert!(matches!(
+        Request::decode(&marked),
+        Ok(Request::SetTable(t)) if t.recv[0].fast && !t.send[0].fast
+    ));
+    let mut bad = marked.clone();
+    bad[diff[0]] = 2;
+    assert!(Request::decode(&bad).is_err());
+}
+
+/// Réseau coupé : sert seulement à fabriquer un état enregistré pour les graines.
+struct Down;
+
+impl pm_courier::Network for Down {
+    fn request(
+        &mut self,
+        _: &RelayAddress,
+        _: Command,
+        _: Option<&AuthKey>,
+    ) -> Result<Response, pm_courier::Unreachable> {
+        Err(pm_courier::Unreachable)
+    }
+    fn prepare(
+        &mut self,
+        _: &RelayAddress,
+        _: &Command,
+    ) -> Result<pm_courier::Prepared, pm_courier::Unreachable> {
+        Err(pm_courier::Unreachable)
+    }
+    fn submit(&mut self, _: u64, _: &SignedCommand) -> Result<Response, pm_courier::Unreachable> {
+        Err(pm_courier::Unreachable)
+    }
+}
+
+/// Graines de fuzzing (`courier/fuzz/seeds`) : le fuzzer doit partir d'entrées **acceptées** par les
+/// analyseurs. Un changement de format qui les rend caduques fait échouer ce test (elles l'étaient
+/// restées de la version 1 à la version 3, sans que rien ne le signale). Pour les réécrire après un
+/// changement de format voulu : `PM_WRITE_FUZZ_SEEDS=1 cargo test -p pm-courier --test formats seeds`.
+#[test]
+fn fuzz_seeds_are_accepted_by_the_current_formats() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
+    if std::env::var_os("PM_WRITE_FUZZ_SEEDS").is_some() {
+        let set_table = Request::SetTable(table(2)).encode().unwrap();
+        let enqueue = Request::Enqueue {
+            send_id: SendId::from_bytes([0; 32]),
+            blob: blob(2),
+        }
+        .encode()
+        .unwrap();
+        let mut sequence = Vec::new();
+        for message in [&set_table, &enqueue] {
+            sequence.extend_from_slice(&u16::try_from(message.len()).unwrap().to_be_bytes());
+            sequence.extend_from_slice(message);
+        }
+        let mut courier = pm_courier::Courier::new();
+        assert_eq!(
+            courier.handle(&mut Down, &set_table, 0),
+            [IPC_VERSION, 0x81]
+        );
+        assert_eq!(courier.handle(&mut Down, &enqueue, 0), [IPC_VERSION, 0x81]);
+        let state = courier.save().unwrap();
+        let reply = Reply::Blobs(vec![blob(1)]).encode().unwrap();
+        std::fs::write(dir.join("courier_ipc/set_table"), &set_table).unwrap();
+        std::fs::write(dir.join("courier_ipc/sequence"), &sequence).unwrap();
+        std::fs::write(dir.join("courier_ipc/reply_blobs"), &reply).unwrap();
+        std::fs::write(dir.join("courier_state/with_pending"), &*state).unwrap();
+    }
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let table_seed = read("courier_ipc/set_table");
+    let Ok(Request::SetTable(seeded)) = Request::decode(&table_seed) else {
+        panic!("graine set_table refusée");
+    };
+    // La graine exerce la marque Rapide par file (B3).
+    assert!(seeded.recv.iter().any(|e| e.fast) && seeded.send.iter().any(|e| !e.fast));
+    assert!(Reply::decode(&read("courier_ipc/reply_blobs")).is_ok());
+    // Suite de messages préfixés par leur longueur : chacun est accepté.
+    let sequence = read("courier_ipc/sequence");
+    let (mut rest, mut seen) = (&sequence[..], 0);
+    while let Some((len, tail)) = rest.split_first_chunk::<2>() {
+        let (message, tail) = tail.split_at(usize::from(u16::from_be_bytes(*len)));
+        assert!(Request::decode(message).is_ok(), "message {seen} refusé");
+        rest = tail;
+        seen += 1;
+    }
+    assert!(seen >= 2 && rest.is_empty());
+    let mut loaded = pm_courier::Courier::load(&read("courier_state/with_pending"), 0).unwrap();
+    assert_eq!(loaded.pending_len(), 1);
+    assert!(loaded.save().is_ok());
 }

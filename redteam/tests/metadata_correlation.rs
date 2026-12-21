@@ -227,32 +227,61 @@ mod courier_sim {
     /// au créneau ; la réponse est écrite après réception (relève de 20 s puis 40 s de saisie, en
     /// moyenne) du message **effectivement déposé**. Renvoie les instants de dépôt vus par le relais.
     pub fn simulate(mode: Mode, days: f64, seed: u64) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let (queues, latencies, _) = simulate_mixed(mode, 0, days, seed);
+        (queues, latencies)
+    }
+
+    /// Comme `simulate`, mais les `fast_pairs` premières conversations sont marquées Rapide **dans la
+    /// table** (réglage par conversation), et chacun de leurs deux téléphones a, dans le même facteur,
+    /// une seconde conversation restée au rythme général, où personne n'écrit. Troisième valeur
+    /// renvoyée : les dépôts de ces files voisines (`2 * p + côté`).
+    pub fn simulate_mixed(
+        mode: Mode,
+        fast_pairs: usize,
+        days: f64,
+        seed: u64,
+    ) -> (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>) {
         let end = ms(DAY * days);
         let mut rng = StdRng::seed_from_u64(seed);
         let relay = RelayAddress::new("relais.example:5223").unwrap();
         let blob = Blob::from_bytes(&[0x42; BLOB_LEN]).unwrap();
         let mut queues = vec![Vec::new(); 2 * PAIRS];
+        let mut neighbours = vec![Vec::new(); 2 * fast_pairs];
         let mut latencies = Vec::new();
+        let id_of = |q: usize, neighbour: bool| {
+            let mut b = [0u8; 32];
+            b[..8].copy_from_slice(&u64::try_from(q).unwrap().to_be_bytes());
+            b[31] = u8::from(neighbour);
+            SendId::from_bytes(b)
+        };
         for p in 0..PAIRS {
-            let ids = [2 * p + 1, 2 * p].map(|q| {
-                let mut b = [0u8; 32];
-                b[..8].copy_from_slice(&u64::try_from(q).unwrap().to_be_bytes());
-                SendId::from_bytes(b)
-            });
+            let fast = p < fast_pairs;
+            let ids = [2 * p + 1, 2 * p].map(|q| id_of(q, false));
+            let neighbour_ids = [2 * p, 2 * p + 1].map(|q| id_of(q, true));
             let mut net = Recorder {
                 now: 0,
                 sends: Vec::new(),
             };
             let mut couriers = [Courier::new(), Courier::new()];
             for (side, c) in couriers.iter_mut().enumerate() {
+                let mut send = vec![SendEntry {
+                    relay: relay.clone(),
+                    send_id: ids[side],
+                    seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 1; 32]),
+                    fast,
+                }];
+                if fast {
+                    send.push(SendEntry {
+                        relay: relay.clone(),
+                        send_id: neighbour_ids[side],
+                        seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 3; 32]),
+                        fast: false,
+                    });
+                }
                 let table = Table {
                     mode,
                     recv: Vec::new(),
-                    send: vec![SendEntry {
-                        relay: relay.clone(),
-                        send_id: ids[side],
-                        seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 1; 32]),
-                    }],
+                    send,
                     ..Table::default()
                 };
                 c.apply(&mut net, Request::SetTable(table), 0);
@@ -318,14 +347,21 @@ mod courier_sim {
                 }
             }
             for (id, at) in net.sends {
-                let q = if id == ids[0] { 2 * p + 1 } else { 2 * p };
-                queues[q].push(secs(at));
+                if id == ids[0] {
+                    queues[2 * p + 1].push(secs(at));
+                } else if id == ids[1] {
+                    queues[2 * p].push(secs(at));
+                } else if id == neighbour_ids[0] {
+                    neighbours[2 * p].push(secs(at));
+                } else {
+                    neighbours[2 * p + 1].push(secs(at));
+                }
             }
         }
-        for q in &mut queues {
+        for q in queues.iter_mut().chain(&mut neighbours) {
             q.sort_by(f64::total_cmp);
         }
-        (queues, latencies)
+        (queues, latencies, neighbours)
     }
 }
 
@@ -429,6 +465,67 @@ fn c3_study_mixed_rhythms_fast_pairs_stay_linked_discreet_pairs_stay_hidden() {
          {disc_rate:.3}, rythme de la file reconnu {class_rate:.3}"
     );
     assert!(fast_rate > 0.95, "Rapide : {fast_rate}");
-    assert!(disc_rate < 0.05, "Discret : {disc_rate}");
+    // Seuil : le hasard vaut ici environ 2 % (une file Discrète n'a pour rivales sérieuses que les
+    // 49 autres files Discrètes, les files Rapides ont trop peu de dépôts pour l'emporter) ; sur
+    // 100 files, 10 % n'est dépassé par hasard qu'une fois sur 30 000 (DECISIONS, « Seuil du test C3 »).
+    assert!(disc_rate < 0.10, "Discret : {disc_rate}");
     assert!(class_rate > 0.99, "classement : {class_rate}");
+}
+
+/// B3 — rythme par conversation, avec le **vrai** mélange : la table est en Discret, la moitié des
+/// conversations y est marquée Rapide, et chaque téléphone d'une conversation Rapide tient dans le
+/// même facteur une conversation voisine restée en Discret. Le relais relie les deux files d'une
+/// conversation Rapide (limite affichée dans l'application), ne relie pas celles d'une conversation
+/// Discrète, et ne rapproche pas la file Rapide d'un téléphone de sa voisine Discrète par les heures
+/// de dépôt (les coupures de réseau, RT-17, sont hors de cette mesure).
+#[test]
+fn b3_a_fast_conversation_does_not_expose_the_discreet_ones_of_the_same_courier() {
+    use pm_courier::Mode;
+    let days = 7.0;
+    let span = DAY * days;
+    let fast_pairs = PAIRS / 2;
+    let (mut fast, mut disc, mut same_phone) =
+        ((0usize, 0usize), (0usize, 0usize), (0usize, 0usize));
+    for seed in 0..2 {
+        let (queues, _, neighbours) =
+            courier_sim::simulate_mixed(Mode::Discreet, fast_pairs, days, seed);
+        let all: Vec<&Vec<f64>> = queues.iter().chain(&neighbours).collect();
+        let best = |x: usize| {
+            (0..all.len())
+                .filter(|&y| y != x)
+                .map(|y| (y, score(all[x], all[y], span)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0
+        };
+        for x in 0..queues.len() {
+            let hit = usize::from(best(x) == x ^ 1);
+            if x < 2 * fast_pairs {
+                fast = (fast.0 + hit, fast.1 + 1);
+            } else {
+                disc = (disc.0 + hit, disc.1 + 1);
+            }
+        }
+        // File voisine `n` : même téléphone que la file Rapide `n ^ 1`.
+        for n in 0..neighbours.len() {
+            let hit = usize::from(best(queues.len() + n) == n ^ 1);
+            same_phone = (same_phone.0 + hit, same_phone.1 + 1);
+        }
+    }
+    let rate = |(hit, total): (usize, usize)| f64_of(hit) / f64_of(total);
+    println!(
+        "B3 mélange réel, 7 j : Rapide reliées {:.3}, Discret reliées {:.3}, voisine Discrète \
+         rapprochée de la file Rapide du même téléphone {:.3}",
+        rate(fast),
+        rate(disc),
+        rate(same_phone)
+    );
+    assert!(rate(fast) > 0.95, "Rapide : {}", rate(fast));
+    // Hasard : 1 à 2 % ; seuil à 10 % pour 100 files (même raison que le test C3).
+    assert!(rate(disc) < 0.10, "Discret : {}", rate(disc));
+    assert!(
+        rate(same_phone) < 0.10,
+        "même téléphone : {}",
+        rate(same_phone)
+    );
 }

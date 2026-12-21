@@ -50,7 +50,7 @@ pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
 /// Version du format d'état enregistré (2 : réserves et retraits).
-const STATE_VERSION: u8 = 3;
+const STATE_VERSION: u8 = 4;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
@@ -338,8 +338,8 @@ impl Courier {
 
     fn schedule(&mut self, slot: Slot, now: u64) {
         let mean = match slot {
-            Slot::Recv(_) => Some(self.table.mode.recv_mean_ms()),
-            Slot::Send(id) => match self.table.mode.send_mean_ms() {
+            Slot::Recv(id) => Some(self.table.recv_mode(&id).recv_mean_ms()),
+            Slot::Send(id) => match self.table.send_mode(&id).send_mean_ms() {
                 Some(m) => Some(m),
                 // Mode Rapide : créneau immédiat tant que quelque chose attend, aucun sinon.
                 None if self.outbox.get(&id).is_some_and(|q| !q.is_empty()) => Some(0),
@@ -376,6 +376,27 @@ impl Courier {
     fn set_table(&mut self, table: Table, now: u64) {
         let rhythm_changed =
             table.mode != self.table.mode || table.decoy_pauses != self.table.decoy_pauses;
+        // Rythme par conversation : seules les files dont le réglage change sont replanifiées ; les
+        // créneaux des autres ne bougent pas.
+        let mut switched: Vec<Slot> = Vec::new();
+        for e in &table.recv {
+            if self
+                .table
+                .recv_entry(&e.recv_id)
+                .is_some_and(|old| old.fast != e.fast)
+            {
+                switched.push(Slot::Recv(e.recv_id));
+            }
+        }
+        for e in &table.send {
+            if self
+                .table
+                .send_entry(&e.send_id)
+                .is_some_and(|old| old.fast != e.fast)
+            {
+                switched.push(Slot::Send(e.send_id));
+            }
+        }
         self.spare_pubs = table.spares.iter().map(|e| e.recipient_pub()).collect();
         self.table = table;
         let pubs = &self.spare_pubs;
@@ -430,6 +451,10 @@ impl Courier {
             for s in new {
                 self.schedule(s, now);
             }
+            for s in switched {
+                self.pause_at.remove(&s);
+                self.schedule(s, now);
+            }
         }
         self.dirty = true;
     }
@@ -465,7 +490,7 @@ impl Courier {
                 }
                 q.push_back(blob);
                 self.dirty = true;
-                if self.table.mode == Mode::Fast {
+                if self.table.send_mode(&send_id) == Mode::Fast {
                     self.schedule(Slot::Send(send_id), now);
                 }
                 Reply::Ok
@@ -636,12 +661,17 @@ impl Courier {
                 .unwrap_or(u64::MAX)
                 .saturating_mul(HOUR.checked_div(mean).unwrap_or(0))
         };
-        let mode = self.table.mode;
-        let recv = per(self.table.recv.len(), mode.recv_mean_ms());
-        let send = mode
-            .send_mean_ms()
-            .map_or(0, |m| per(self.table.send.len(), m));
-        recv.saturating_add(send)
+        let mut total = 0u64;
+        for e in &self.table.recv {
+            let mean = self.table.recv_mode(&e.recv_id).recv_mean_ms();
+            total = total.saturating_add(per(1, mean));
+        }
+        for e in &self.table.send {
+            if let Some(mean) = self.table.send_mode(&e.send_id).send_mean_ms() {
+                total = total.saturating_add(per(1, mean));
+            }
+        }
+        total
     }
 
     /// Réveil (UnifiedPush, option désactivée par défaut) : commence une relève de chaque file de
@@ -836,7 +866,7 @@ impl Courier {
         let real = self.outbox.get(id).and_then(|q| q.front().cloned());
         let blob = match real.clone() {
             Some(b) => b,
-            None if self.table.mode.sends_dummies() => match random_blob() {
+            None if self.table.send_mode(id).sends_dummies() => match random_blob() {
                 Some(b) => b,
                 None => return,
             },

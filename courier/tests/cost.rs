@@ -121,6 +121,7 @@ fn sender(mode: Mode) -> Courier {
             relay: relay(),
             send_id: SendId::from_bytes(SEND_ID),
             seed: Seed::from_bytes(&[3; 32]),
+            fast: false,
         }],
         ..Table::default()
     };
@@ -136,6 +137,7 @@ fn receiver(mode: Mode) -> Courier {
             relay: relay(),
             recv_id: RecvId::from_bytes(RECV_ID),
             seed: Seed::from_bytes(&[4; 32]),
+            fast: false,
         }],
         ..Table::default()
     };

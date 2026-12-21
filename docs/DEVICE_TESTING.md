@@ -211,3 +211,18 @@ d'écran est retiré. À faire sur la tablette puis sur le Pixel, avec un coffre
    d'un message vocal : aucun verrouillage.
 6. **Facteur.** Après le geste, envoyer un message depuis l'autre téléphone, attendre un créneau,
    rouvrir : le message arrive (le facteur a continué).
+
+## 11. Rythme par conversation (tout coder en local, B3)
+
+Deux téléphones A et B, tous deux en Discret, application ouverte des deux côtés.
+
+1. A met la conversation avec B en Rapide (menu ⋮, confirmation). Attendu : marque « Rapide · moins
+   discret » dans l'en-tête et dans la liste ; rien ne change chez B.
+2. A écrit à B. Attendu : le message part tout de suite (coche d'envoi en quelques secondes, selon Tor) ;
+   B le reçoit à sa prochaine relève (2 min 30 en moyenne, B étant en Discret).
+3. B met aussi la conversation en Rapide. Attendu : échange dans les deux sens en moins d'une minute.
+4. A écrit à un troisième contact resté en Discret. Attendu : départ au créneau (5 min en moyenne).
+5. A revient au rythme général. Attendu : la marque disparaît, les envois reprennent le rythme Discret.
+6. Laisser tourner 24 h avec une conversation en Rapide : noter la batterie consommée et la comparer à
+   24 h tout en Discret (aucune mesure n'existe encore).
+7. Redémarrer le téléphone : la marque et le rythme de la conversation sont conservés.

@@ -505,6 +505,22 @@ impl Messenger {
         Ok(c.stage == Stage::Ready)
     }
 
+    /// Rythme par conversation : met cette conversation en Rapide (`true` : dépôt immédiat, relève
+    /// toutes les 30 s en moyenne, **aucun dépôt factice** — le relais voit l'heure de chaque message)
+    /// ou la rend au rythme général (`false`, le défaut). Réglage local, enregistré dans le coffre,
+    /// jamais transmis au contact ; il prend effet quand la table est confiée au facteur
+    /// ([`Self::courier_table`]). Les groupes suivent toujours le rythme général.
+    pub fn set_fast(&mut self, contact: &ContactId, fast: bool) -> Result<()> {
+        let c = self.contacts.get_mut(contact).ok_or(Error::NotFound)?;
+        c.fast = fast;
+        Ok(())
+    }
+
+    /// Vrai si cette conversation est réglée sur Rapide ([`Self::set_fast`]).
+    pub fn is_fast(&self, contact: &ContactId) -> Result<bool> {
+        Ok(self.contacts.get(contact).ok_or(Error::NotFound)?.fast)
+    }
+
     pub(crate) fn check_ready(&self, contact: &ContactId) -> Result<()> {
         let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
         if c.stage != Stage::Ready {

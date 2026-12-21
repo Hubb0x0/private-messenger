@@ -943,6 +943,12 @@ class AppModel(
     /** Règle la durée des messages éphémères (0 = désactivés). */
     fun setEphemeral(contact: String, seconds: UInt) = act({ it.setEphemeral(contact, seconds) })
 
+    /**
+     * Rythme de CETTE conversation : Rapide (envoi immédiat, sans message factice) ou
+     * rythme général. Le facteur reçoit la nouvelle table juste après ([act]).
+     */
+    fun setContactFast(contact: String, fast: Boolean) = act({ it.setContactFast(contact, fast) })
+
     // --- Réglages ---
 
     /** Relais utilisé pour les nouvelles invitations. */

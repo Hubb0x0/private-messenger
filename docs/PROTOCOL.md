@@ -695,6 +695,16 @@ processus facteur).
   30 s. À chaque créneau de dépôt : le plus ancien vrai blob de la file, sinon (Discret, Équilibré) un
   blob aléatoire de même taille (`BLOB_LEN`), indiscernable pour le relais et jeté sans bruit par le
   destinataire (déchiffrement de file impossible). Mettre un blob en attente ne déplace jamais un créneau.
+- **Rythme par conversation** (B3) : chaque file de la table porte un octet `rapide`. Une file marquée
+  suit le rythme Rapide (dépôt immédiat, aucun factice, relève 30 s) quel que soit le rythme général ;
+  les autres files gardent leurs créneaux, qui ne bougent ni quand la file Rapide dépose ni quand on
+  change sa marque (tests `a_fast_conversation_sends_at_once_without_dummies_among_discreet_ones`,
+  `switching_one_conversation_never_moves_the_slots_of_the_others`). Le cœur marque les files 1-à-1 du
+  contact (réception, file en retrait, envoi) ; les boîtes de groupe ne sont jamais marquées. Le relais
+  reconnaît une file Rapide au nombre de dépôts et relie ses deux sens ; il ne relie pas les files
+  Discrètes du même facteur ni ne les rapproche de la file Rapide par les heures de dépôt (simulation
+  `b3_a_fast_conversation_does_not_expose_the_discreet_ones_of_the_same_courier` ; coupures réseau
+  RT-17 hors mesure).
 - **Forme d'une relève** (A2, RT-18) : chaque créneau de relève fait **exactement deux échanges**
   `RECV` → réponse de 16 Kio, que la file soit vide, contienne un blob ou en déborde (un blob au plus par
   échange, gardé tel quel, chiffré, jusqu'au déverrouillage). Le blob reçu à un échange est acquitté par
@@ -732,17 +742,19 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 3)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 4)
 
-Trame ≤ 512 Kio : `version u8 (= 3) | type u8 | corps`. Un bloc du protocole relais y est écrit
+Trame ≤ 512 Kio : `version u8 (= 4) | type u8 | corps`. Un bloc du protocole relais y est écrit
 `taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
 ```
 Demandes                              corps
 1 SetTable     mode u8 (1 Discret, 2 Équilibré, 3 Rapide) | n_recv u16 (≤ 512) |
-               n × (relay_len u8 | relay | recv_id 32 | graine 32) | n_send u16 (≤ 512) |
-               n × (relay_len u8 | relay | send_id 32 | graine 32) | n_réserves u16 (≤ 512) |
+               n × (relay_len u8 | relay | recv_id 32 | graine 32 | rapide u8 (0 ou 1)) |
+               n_send u16 (≤ 512) |
+               n × (relay_len u8 | relay | send_id 32 | graine 32 | rapide u8 (0 ou 1)) |
+               n_réserves u16 (≤ 512) |
                n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8) |
                période moyenne u64 ms (1 min à 400 j) | pauses leurres u8 (≤ 3)
                (identifiants et clés publiques de réserve uniques)

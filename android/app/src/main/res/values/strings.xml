@@ -203,6 +203,12 @@
     <string name="rhythm_welcome_title">Welcome: the courier</string>
     <string name="rhythm_discreet">Discreet (default)</string>
     <string name="rhythm_balanced">Balanced</string>
+    <string name="conversation_fast_on">Fast rhythm for this conversation…</string>
+    <string name="conversation_fast_off">Back to the general rhythm</string>
+    <string name="conversation_fast_mark">Fast · less discreet</string>
+    <string name="conversation_fast_title">Switch this conversation to Fast?</string>
+    <string name="conversation_fast_text">Only this conversation changes: the others keep the general rhythm. Your contact is not told, and what they send still follows their own setting. Groups always follow the general rhythm. A “Fast · less discreet” mark stays on this conversation until you switch back.</string>
+    <string name="conversation_fast_confirm">Switch to Fast</string>
     <string name="rhythm_fast">Fast</string>
     <string name="rhythm_explanation">The courier is a separate part of the app that drops off and collects your messages over Tor, even when the phone is locked. It cannot read anything: it has neither your passphrase nor your keys. So that the time of your messages does not give away when you write, it drops off at random times and sends a dummy message, impossible to tell apart from a real one, when you have nothing to send.\n\nThe price: data and battery, for each conversation, even without any message. The battery figures are estimates (not yet measured on a phone).</string>
     <string name="rhythm_cost_discreet">One drop-off every 5 minutes on average per conversation (sending delay: 5 minutes on average), collection every 2 min 30. Data: about 23 MiB per day and per conversation. Battery: estimated low to medium.</string>

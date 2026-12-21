@@ -312,6 +312,9 @@ pub(super) struct Contact {
     pub(super) upkeep: Upkeep,
     /// Étape de poignée de main en attente de confirmation par les relais.
     pub(super) step: Option<Step>,
+    /// Conversation réglée sur Rapide par l'utilisateur (rythme par conversation) : ses files suivent
+    /// le rythme Rapide du facteur, quel que soit le rythme général. Réglage local, jamais transmis.
+    pub(super) fast: bool,
 }
 
 impl Stage {
@@ -411,7 +414,9 @@ impl Contact {
             }
         }
         self.upkeep.write(w)?;
-        Step::write_opt(self.step.as_ref(), w)
+        Step::write_opt(self.step.as_ref(), w)?;
+        w.bool(self.fast);
+        Ok(())
     }
 
     pub(super) fn read(r: &mut Reader<'_>) -> Result<Self> {
@@ -458,6 +463,7 @@ impl Contact {
             },
             upkeep: Upkeep::read(r)?,
             step: Step::read_opt(r)?,
+            fast: r.bool()?,
         };
         // Une étape en attente n'existe que dans les états de reprise, et inversement.
         let resuming = matches!(

@@ -203,6 +203,12 @@
     <string name="rhythm_welcome_title">Bienvenue : le facteur</string>
     <string name="rhythm_discreet">Discret (par défaut)</string>
     <string name="rhythm_balanced">Équilibré</string>
+    <string name="conversation_fast_on">Rythme Rapide pour cette conversation…</string>
+    <string name="conversation_fast_off">Revenir au rythme général</string>
+    <string name="conversation_fast_mark">Rapide · moins discret</string>
+    <string name="conversation_fast_title">Passer cette conversation en Rapide ?</string>
+    <string name="conversation_fast_text">Seule cette conversation change : les autres gardent le rythme général. Votre contact n\'est pas prévenu, et ce qu\'il envoie suit toujours son propre réglage. Les groupes suivent toujours le rythme général. Une marque « Rapide · moins discret » reste sur cette conversation jusqu\'au retour au rythme général.</string>
+    <string name="conversation_fast_confirm">Passer en Rapide</string>
     <string name="rhythm_fast">Rapide</string>
     <string name="rhythm_explanation">Le facteur est une partie séparée de l\'application qui dépose et relève vos messages par Tor, même téléphone verrouillé. Il ne peut rien lire : il n\'a ni votre phrase de passe, ni vos clés. Pour que l\'heure de vos messages ne trahisse pas quand vous écrivez, il dépose à des moments aléatoires et envoie un message factice, impossible à distinguer d\'un vrai, quand vous n\'avez rien à envoyer.\n\nLe prix : des données et de la batterie, pour chaque conversation, même sans message. Les chiffres de batterie sont estimés (pas encore mesurés sur téléphone).</string>
     <string name="rhythm_cost_discreet">Un dépôt toutes les 5 minutes en moyenne par conversation (délai d\'envoi : 5 minutes en moyenne), relève toutes les 2 min 30. Données : environ 23 Mio par jour et par conversation. Batterie : estimée faible à moyenne.</string>

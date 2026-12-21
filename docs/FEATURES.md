@@ -446,6 +446,13 @@ Tor), dans son propre processus.
   Équilibré, Rapide, chacun expliqué avec son délai, ses données (calculées) et sa batterie (« estimée »
   jusqu'aux mesures) ; groupes signalés moins discrets ; demande directe d'exemption d'optimisation de la
   batterie, obligatoire en Discret et Équilibré.
+- **Rythme par conversation** (menu de la conversation, « Rythme Rapide pour cette conversation… ») :
+  confirmation obligatoire qui reprend l'avertissement du mode Rapide et précise la portée (cette
+  conversation seulement, contact non prévenu, groupes au rythme général) ; marque permanente
+  « Rapide · moins discret » dans l'en-tête de la conversation et dans la liste ; retour au rythme
+  général sans confirmation. Liaisons : `set_contact_fast`, `ContactView.fast`. Cœur :
+  `Messenger::set_fast` / `is_fast`, enregistré dans le coffre. Aucune notification supplémentaire :
+  « Nouveau message possible » reste liée au rythme général Rapide.
 - **Notification « Nouveau message »** (application déverrouillée en arrière-plan) : texte fixe, ni nom
   de contact, ni contenu, ni nombre, même sur l'écran verrouillé ; retirée au retour dans l'application ;
   aucun service de notification tiers.

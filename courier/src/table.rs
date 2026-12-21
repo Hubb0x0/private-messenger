@@ -114,6 +114,9 @@ pub struct RecvEntry {
     pub recv_id: RecvId,
     /// Graine d'authentification du destinataire.
     pub seed: Seed,
+    /// Conversation réglée sur Rapide par l'utilisateur (rythme par conversation) : cette file suit le
+    /// rythme Rapide quel que soit [`Table::mode`].
+    pub fast: bool,
 }
 
 /// File où déposer.
@@ -125,6 +128,9 @@ pub struct SendEntry {
     pub send_id: SendId,
     /// Graine d'authentification de l'expéditeur.
     pub seed: Seed,
+    /// Conversation réglée sur Rapide par l'utilisateur : dépôt immédiat, aucun dépôt factice, quel que
+    /// soit [`Table::mode`].
+    pub fast: bool,
 }
 
 /// File de réserve à créer par le facteur, à un instant aléatoire qui lui est propre (red team RT-17).
@@ -184,6 +190,18 @@ impl Default for Table {
     }
 }
 
+fn flag(b: bool) -> u8 {
+    u8::from(b)
+}
+
+fn flag_from(c: u8) -> Decoded<bool> {
+    match c {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Malformed),
+    }
+}
+
 fn lifetime_code(l: QueueLifetime) -> u8 {
     match l {
         QueueLifetime::Relay => 0,
@@ -217,12 +235,14 @@ impl Table {
             w.relay(&e.relay)?;
             w.raw(e.recv_id.as_bytes());
             w.raw(e.seed.expose());
+            w.u8(flag(e.fast));
         }
         w.u16(self.send.len())?;
         for e in &self.send {
             w.relay(&e.relay)?;
             w.raw(e.send_id.as_bytes());
             w.raw(e.seed.expose());
+            w.u8(flag(e.fast));
         }
         w.u16(self.spares.len())?;
         for e in &self.spares {
@@ -244,6 +264,7 @@ impl Table {
             let relay = r.relay()?;
             let recv_id = r.recv_id()?;
             let seed = Seed(r.array()?);
+            let fast = flag_from(r.u8()?)?;
             if recv.iter().any(|e| e.recv_id == recv_id) {
                 return Err(Malformed);
             }
@@ -251,6 +272,7 @@ impl Table {
                 relay,
                 recv_id,
                 seed,
+                fast,
             });
         }
         let n = r.count(MAX_QUEUES)?;
@@ -259,6 +281,7 @@ impl Table {
             let relay = r.relay()?;
             let send_id = r.send_id()?;
             let seed = Seed(r.array()?);
+            let fast = flag_from(r.u8()?)?;
             if send.iter().any(|e| e.send_id == send_id) {
                 return Err(Malformed);
             }
@@ -266,6 +289,7 @@ impl Table {
                 relay,
                 send_id,
                 seed,
+                fast,
             });
         }
         let n = r.count(MAX_QUEUES)?;
@@ -300,6 +324,22 @@ impl Table {
             renew_mean_ms,
             decoy_pauses,
         })
+    }
+
+    /// Rythme effectif d'une file à relever : Rapide si sa conversation l'est, sinon celui de la table.
+    pub(crate) fn recv_mode(&self, id: &RecvId) -> Mode {
+        match self.recv_entry(id) {
+            Some(e) if e.fast => Mode::Fast,
+            _ => self.mode,
+        }
+    }
+
+    /// Rythme effectif d'une file où déposer.
+    pub(crate) fn send_mode(&self, id: &SendId) -> Mode {
+        match self.send_entry(id) {
+            Some(e) if e.fast => Mode::Fast,
+            _ => self.mode,
+        }
     }
 
     pub(crate) fn recv_entry(&self, id: &RecvId) -> Option<&RecvEntry> {
