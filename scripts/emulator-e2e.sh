@@ -210,9 +210,13 @@ check_isolation() {
 # --- Scénarios ---
 
 sc_coffres() {
-  # Sans verrouillage d'écran, Android 14 (émulateur A) : création refusée avec un message clair.
+  # Sans verrouillage d'écran : création refusée avec un message clair, sur toutes les versions
+  # d'Android (le keystore d'Android 14 refuse la clé ; au-delà, c'est l'application qui refuse).
   if ! has_pin "$A"; then
     step "$A" screenLockRequired relay "$PM_RELAY_1"
+  fi
+  if ! has_pin "$B"; then
+    step "$B" screenLockRequired relay "$PM_RELAY_2"
   fi
   secure "$A"
   secure "$B"

@@ -216,6 +216,17 @@ class AppTest {
     }
 
     @Test
+    fun onboarding_warns_that_a_screen_lock_is_required_and_must_stay() {
+        rule.onNodeWithTag("screen-lock-warning").performScrollTo().assertIsDisplayed()
+            .assertTextContains("verrouillage d'écran", substring = true)
+        assertEquals(
+            "Le verrouillage d'écran du téléphone a été retiré. Définissez-en un à nouveau, puis réessayez. " +
+                "Si le coffre ne s'ouvre toujours pas, le téléphone a détruit sa clé et le coffre ne peut pas être récupéré.",
+            AppModel.describe(model.texts, ScreenLockRemovedException()),
+        )
+    }
+
+    @Test
     fun invitation_is_shown_as_link_and_qr() {
         onboard()
         click("invite")

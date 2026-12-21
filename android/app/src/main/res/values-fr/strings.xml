@@ -302,6 +302,8 @@
     <string name="error_corrupted">Données locales corrompues.</string>
     <string name="error_device_secret">Clé de l\'appareil indisponible.</string>
     <string name="error_screen_lock_required">Définissez d\'abord un verrouillage d\'écran (code, schéma ou mot de passe) dans les réglages du téléphone, puis réessayez.</string>
+    <string name="error_screen_lock_removed">Le verrouillage d\'écran du téléphone a été retiré. Définissez-en un à nouveau, puis réessayez. Si le coffre ne s\'ouvre toujours pas, le téléphone a détruit sa clé et le coffre ne peut pas être récupéré.</string>
+    <string name="onboarding_screen_lock_warning">L\'application exige un verrouillage d\'écran sur le téléphone (code, schéma ou mot de passe). Ne le retirez pas ensuite : le coffre pourrait devenir illisible, sans récupération possible.</string>
     <string name="error_internal">Erreur interne.</string>
 
     <!-- Informations -->

@@ -39,6 +39,9 @@ open class DeviceSecretException(message: String) : Exception(message)
  */
 class ScreenLockRequiredException : DeviceSecretException("verrouillage d'écran absent")
 
+/** Le coffre existe, mais le verrouillage d'écran du téléphone a été retiré depuis sa création. */
+class ScreenLockRemovedException : DeviceSecretException("verrouillage d'écran retiré")
+
 /** Clé d'enveloppe du keystore : la seule partie qui touche le matériel (remplacée dans les tests). */
 interface WrapKeys {
     /** Crée la clé (remplace l'ancienne). */
@@ -64,6 +67,10 @@ class KeystoreDeviceSecret(
     override fun exists(): Boolean = file.isFile
 
     override fun create(): ByteArray {
+        // Exigé sur toutes les versions d'Android (décision du propriétaire) : sans verrouillage
+        // d'écran, la clé du keystore ne protège rien contre qui tient le téléphone. Android 15 et
+        // plus laisseraient créer la clé ; on refuse avant même de la demander.
+        if (!deviceSecure()) throw ScreenLockRequiredException()
         val secret = ByteArray(SECRET_LEN).also { SecureRandom().nextBytes(it) }
         keys.delete()
         val key = try {
@@ -88,6 +95,9 @@ class KeystoreDeviceSecret(
     }
 
     override fun load(): ByteArray {
+        // Verrouillage d'écran retiré depuis la création : le coffre ne s'ouvre pas tant qu'il n'y en
+        // a pas un (la clé peut aussi avoir été détruite par Android : à vérifier sur appareil).
+        if (!deviceSecure()) throw ScreenLockRemovedException()
         val bytes = file.readBytes()
         if (bytes.size != 1 + IV_LEN + SECRET_LEN + TAG_LEN || bytes[0] != VERSION) {
             throw DeviceSecretException("fichier altéré")

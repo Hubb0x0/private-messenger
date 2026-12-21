@@ -343,9 +343,11 @@ Tor), dans son propre processus.
   identité créée sur l'appareil. Coffre dans `noBackupFilesDir`.
 - **Secret d'appareil** (`KeystoreDeviceSecret`) : 32 octets aléatoires chiffrés en AES-256-GCM par une
   clé du keystore matériel (StrongBox si disponible, sinon TEE), utilisable seulement téléphone
-  déverrouillé ; combiné par le cœur à la phrase de passe (Argon2id). Si le keystore refuse de créer la
-  clé parce que le téléphone n'a aucun verrouillage d'écran (Android 14 et antérieurs), rien n'est créé
-  et l'application demande de définir un verrouillage d'écran ; elle ne crée jamais de clé moins protégée.
+  déverrouillé ; combiné par le cœur à la phrase de passe (Argon2id). Un verrouillage d'écran
+  (code, schéma ou mot de passe) est **exigé sur toutes les versions d'Android** : sans lui, rien n'est
+  créé et l'application demande d'en définir un ; elle ne crée jamais de clé moins protégée. L'écran de
+  création avertit de ne pas le retirer ensuite. S'il est retiré, le coffre reste fermé (rien n'est
+  effacé) et l'application le dit ; ce qu'Android fait alors de la clé reste à vérifier sur appareil.
 - **Verrouillage** : bouton « Verrouiller » ; automatique après passage en arrière-plan (délai réglable :
   immédiat, 30 s, 1 min par défaut, 5 min, 15 min) et après 5 minutes sans interaction au premier plan.
   Verrouiller (manuel ou automatique) confie la table à jour au facteur, **ferme le coffre** et efface

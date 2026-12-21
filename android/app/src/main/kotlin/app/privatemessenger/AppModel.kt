@@ -1490,6 +1490,7 @@ class AppModel(
                 is MessengerException.GroupFull -> R.string.error_group_full
                 is MessengerException.Corrupted -> R.string.error_corrupted
                 is ScreenLockRequiredException -> R.string.error_screen_lock_required
+                is ScreenLockRemovedException -> R.string.error_screen_lock_removed
                 is DeviceSecretException -> R.string.error_device_secret
                 else -> R.string.error_internal
             },

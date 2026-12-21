@@ -38,7 +38,10 @@ class UnitTest {
     fun a_keystore_refusal_without_screen_lock_asks_for_a_screen_lock_and_never_falls_back() {
         val file = java.io.File.createTempFile("pm-secret", ".bin").also { it.delete() }
         val keys = FakeWrapKeys(refuse = true)
-        val store = KeystoreDeviceSecret(file, { false }, keys)
+        // Le verrouillage d'écran disparaît entre la vérification et la création de la clé (ou le
+        // système répond « sécurisé » à tort) : le refus du keystore dit quand même quoi faire.
+        var asked = 0
+        val store = KeystoreDeviceSecret(file, { asked++ == 0 }, keys)
         assertTrue(runCatching { store.create() }.exceptionOrNull() is ScreenLockRequiredException)
         assertEquals(1, keys.generated)
         assertFalse(store.exists())
@@ -46,6 +49,32 @@ class UnitTest {
         val other = runCatching { KeystoreDeviceSecret(file, { true }, keys).create() }.exceptionOrNull()
         assertTrue(other is DeviceSecretException && other !is ScreenLockRequiredException)
         assertFalse(file.exists())
+    }
+
+    /**
+     * Décision du propriétaire : un verrouillage d'écran est exigé sur toutes les versions d'Android,
+     * même celles dont le keystore accepterait de créer la clé sans lui (Android 15 et plus).
+     */
+    @Test
+    fun without_a_screen_lock_no_key_is_even_requested_and_an_existing_vault_stays_closed() {
+        val file = java.io.File.createTempFile("pm-secret", ".bin").also { it.delete() }
+        val keys = FakeWrapKeys(refuse = false)
+        var secure = false
+        val store = KeystoreDeviceSecret(file, { secure }, keys)
+        assertTrue(runCatching { store.create() }.exceptionOrNull() is ScreenLockRequiredException)
+        assertEquals("aucune clé demandée au keystore", 0, keys.generated)
+        assertFalse(store.exists())
+        // Avec un verrouillage d'écran : le coffre se crée et s'ouvre.
+        secure = true
+        val secret = store.create()
+        assertArrayEquals(secret, store.load())
+        // Verrouillage retiré ensuite : le coffre reste fermé, avec une erreur qui le dit ; rien n'est
+        // effacé, et il s'ouvre à nouveau une fois le verrouillage redéfini (si la clé existe encore).
+        secure = false
+        assertTrue(runCatching { store.load() }.exceptionOrNull() is ScreenLockRemovedException)
+        assertTrue(store.exists())
+        secure = true
+        assertArrayEquals(secret, store.load())
     }
 
     @Test

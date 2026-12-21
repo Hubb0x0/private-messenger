@@ -177,3 +177,17 @@ Les cinq vérifications de `docs/ACCESSIBILITY.md`, « À vérifier sur un tél�
 ici (marque, modèle, version d'Android, ce qui marche, ce qui ne marche pas).
 
 Résultat : non fait.
+
+## 9. Verrouillage d'écran retiré après la création du coffre (suite du plan, A5)
+
+But : savoir ce qu'Android fait de la clé du keystore (`setUnlockedDeviceRequired`) quand le verrouillage
+d'écran est retiré. À faire sur la tablette puis sur le Pixel, avec un coffre d'essai.
+
+1. Créer un coffre (verrouillage d'écran défini), envoyer un message, verrouiller l'application.
+2. Retirer le verrouillage d'écran dans les réglages du téléphone. Ouvrir l'application : attendu, le
+   message « Le verrouillage d'écran du téléphone a été retiré… », rien n'est effacé.
+3. Redéfinir un verrouillage d'écran. Ouvrir l'application avec la phrase de passe.
+   - Le coffre s'ouvre : noter « clé conservée » avec la version d'Android.
+   - « Clé de l'appareil indisponible » : noter « clé détruite » ; le coffre est perdu, comme l'écran de
+     création l'annonce.
+4. Reporter le résultat dans `docs/THREAT_MODEL.md` (secret d'appareil).

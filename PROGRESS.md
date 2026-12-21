@@ -1633,3 +1633,14 @@ connexion hors Tor ; hors réseau, pas de réveil en boucle serrée (essais espa
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (émulateur : seul un vrai démarrage de Tor le montrera)
 Notes : le comportement réel d'Arti (durée du démarrage, reprise après une coupure) n'est pas vérifié
 ici ; le test « Tor réel » de la CI et les émulateurs le diront.
+
+## Tout coder en local — A5 : verrouillage d'écran exigé sur toutes les versions d'Android
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : tests d'abord (`without_a_screen_lock_no_key_is_even_requested…`, avertissement à l'écran) ;
+refus dans `create` et `load` ; texte d'avertissement ; étape d'émulateur `screenLockRequired` sur les
+deux émulateurs. Fichiers : `DeviceSecret.kt`, `AppModel.kt`, `Screens.kt`, textes, tests, `Steps.kt`,
+`scripts/emulator-e2e.sh`.
+Risques sécurité : ne jamais créer de clé moins protégée ; ne rien effacer quand le verrouillage est
+retiré.
+Résultat boucle : build ✅ tests ✅ (Robolectric 97, 0 échec) clippy n.a. (aucun Rust) audit n.a. semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (émulateur et appareil)
+Notes : sort de la clé du keystore après retrait du verrouillage : à vérifier sur tablette puis Pixel.

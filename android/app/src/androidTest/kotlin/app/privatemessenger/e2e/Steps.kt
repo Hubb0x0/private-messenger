@@ -226,7 +226,6 @@ class Steps {
     fun screenLockRequired() {
         val keyguard = rule.activity.getSystemService(android.app.KeyguardManager::class.java)
         assertFalse("étape prévue pour un appareil sans verrouillage d'écran", keyguard.isDeviceSecure)
-        assertTrue("étape prévue pour Android 14 ou antérieur", android.os.Build.VERSION.SDK_INT <= 34)
         assertEquals(Screen.Onboarding, model.screen)
         type("passphrase", PASS)
         type("confirm", PASS)

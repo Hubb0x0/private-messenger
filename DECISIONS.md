@@ -1991,3 +1991,11 @@ placer le portail Gradle avant Maven Central. Le portail sert un fichier `.pom` 
 Maven Central ; la vérification des dépendances le refuse, et accepter une seconde empreinte est un
 choix de chaîne logicielle qui revient au propriétaire (question 30 de
 `docs/studies/DECISIONS_A_PRENDRE.md`). État : panne intermittente, relancer le job suffit en général.
+
+**Verrouillage d'écran exigé partout (décision du propriétaire, questions 27 et 28, 2026-12-21).**
+`KeystoreDeviceSecret.create` refuse avant de demander une clé au keystore si
+`KeyguardManager.isDeviceSecure` est faux, sur toutes les versions d'Android ; `load` refuse d'ouvrir un
+coffre existant tant qu'aucun verrouillage n'est défini (`ScreenLockRemovedException`, rien n'est
+effacé). L'écran de création porte l'avertissement « ne le retirez pas ensuite ». Écarté : créer une clé
+sans l'exigence « téléphone déverrouillé » (elle resterait utilisable téléphone verrouillé pour
+toujours). À vérifier sur appareil : sort de la clé après retrait du verrouillage (`DEVICE_TESTING.md`).

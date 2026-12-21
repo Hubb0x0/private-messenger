@@ -198,6 +198,11 @@ private fun OnboardingScreen(model: AppModel) {
         IncognitoField(confirm, stringResource(R.string.onboarding_confirm_hint), "confirm", password = true)
         IncognitoField(relay, stringResource(R.string.onboarding_relay_hint), "relay")
         Text(stringResource(R.string.onboarding_relay_help), style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(R.string.onboarding_screen_lock_warning),
+            Modifier.testTag("screen-lock-warning"),
+            style = MaterialTheme.typography.bodySmall,
+        )
         Button(
             onClick = { model.createAccount(pass.takeSecret(), confirm.takeSecret(), relay.text()) },
             enabled = !model.busy,

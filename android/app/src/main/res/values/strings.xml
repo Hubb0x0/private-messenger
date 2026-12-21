@@ -302,6 +302,8 @@
     <string name="error_corrupted">Local data corrupted.</string>
     <string name="error_device_secret">Device key unavailable.</string>
     <string name="error_screen_lock_required">Set a screen lock (PIN, pattern or password) in the phone settings first, then try again.</string>
+    <string name="error_screen_lock_removed">The phone\'s screen lock has been removed. Set one again, then retry. If the vault still does not open, the phone has destroyed its key and the vault cannot be recovered.</string>
+    <string name="onboarding_screen_lock_warning">This app requires a screen lock on the phone (PIN, pattern or password). Do not remove it afterwards: the vault could become unreadable, with no way to recover it.</string>
     <string name="error_internal">Internal error.</string>
 
     <!-- Informations -->
