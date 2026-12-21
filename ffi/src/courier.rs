@@ -185,7 +185,8 @@ impl std::fmt::Debug for CourierService {
 }
 
 impl CourierService {
-    /// Facteur sur un réseau déjà prêt (tests).
+    /// Facteur sur un réseau déjà prêt (relais en mémoire des tests).
+    #[cfg(any(test, feature = "in-process-relay"))]
     pub(crate) fn with_network(
         saved: Option<Vec<u8>>,
         now_ms: u64,
