@@ -1108,7 +1108,9 @@ fn spares(c: &mut Courier, net: &mut FakeNet, now: u64) -> Vec<SpareIds> {
 fn spares_are_created_at_random_times_of_their_own_and_only_ids_go_back() {
     let mut net = FakeNet::new();
     let a = queue(&mut net, 1);
-    let n: u8 = 20;
+    // 60 tirages : la moyenne de 20 tirages exponentiels sortait de [H/2, 2H] par hasard environ
+    // une fois sur 300 (DECISIONS.md) ; avec 60, moins d'une fois sur un million.
+    let n: u8 = 60;
     let entries: Vec<(SpareEntry, AuthKey)> = (0..n).map(|i| spare(i + 10)).collect();
     let mut t = table(Mode::Discreet, &[&a], &[]);
     t.spares = entries.iter().map(|(e, _)| e.clone()).collect();

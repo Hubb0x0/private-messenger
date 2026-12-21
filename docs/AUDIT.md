@@ -501,3 +501,34 @@ la relecture indépendante ; puis la liste précédente, inchangée.
 Fonctions du plan non codées à ce jour, parce que le plan les fait attendre des émulateurs verts :
 présentations de contacts, verrouillage d'urgence.
 
+## « Tout coder en local » (2026-12-21) — vérifié en local seulement
+
+GitHub Actions est désactivé sur le compte du propriétaire : **aucune CI et aucun émulateur** n'ont
+tourné sur ce qui suit. Chaque tâche a passé la boucle en local (build, tests Rust et liaisons,
+Robolectric, fmt, clippy, audit, deny, semgrep, fuzzing des nouveaux formats). Rien n'est dans `main`.
+
+| Sujet | État |
+|---|---|
+| RT-21 (connexions muettes) | **Corrigé** (éviction, 16 384 places) ; limite restante : connexions payées par preuve de travail. |
+| M1, M6 (relecture indépendante) | Corrigés. M7 et G6 : ouverts (pas de correction simple). |
+| « Tor indisponible » après l'ouverture | Corrigé dans l'application (attente de Tor, « connexion à Tor… ») ; relance des tests retirée. |
+| Décodeur Opus (RT-20) | Remplacé par un autre décodeur Rust qui tient le fuzzing ; toujours dans le processus isolé. |
+| Verrouillage d'écran | Exigé sur toutes les versions d'Android. |
+| Présentations de contacts (B1) | Codées ; limite acceptée et testée : celui qui présente peut s'interposer jusqu'à la vérification par QR. |
+| Verrouillage d'urgence (B2) | Codé ; « aucune clé en mémoire » repose sur la fin du processus. |
+| Rythme par conversation (B3) | Codé ; une conversation en Rapide est reliable par le relais (affiché en permanence). |
+| Sauvegarde chiffrée manuelle (B4) | Codée ; le fichier sort du périmètre du keystore (phrase de six mots, Argon2id 128 Mio). |
+| Ponts Tor simples (B5) | Codés ; **jamais connectés à un vrai pont**. |
+| Retour en arrière du coffre (B6, RT-14) | **Annoncé à l'ouverture** ; destruction de clé exercée sur un keystore simulé seulement. |
+| Vérification formelle (B7) | Premier modèle 1-à-1 : 35 lemmes vérifiés. A révélé **RT-22** (demande d'invitation détournée), confirmé par un test et corrigé. |
+
+Ordre des risques restants, mis à jour : (1) aucun essai sur un vrai téléphone ni sur émulateur pour
+tout ce tableau, et aucune CI ; (2) aucun audit externe ; (3) partie maison du protocole : un premier
+modèle formel couvre le 1-à-1 dans ses abstractions, **pas** les groupes, l'absence de lien, ni la
+conformité du code ; M7 et G6 ouverts ; (4) métadonnées (RT-15 en Rapide et en groupe, RT-17 atténué) ;
+(5) disponibilité des relais (RT-06, reste de RT-21) ; (6) code C exposé au réseau.
+
+Fonctions du plan encore non codées, par décision du propriétaire : plusieurs relais par invitation et
+tout ce qui touche au déploiement des relais (en attente de la décision sur le mode sans relais, étude
+`docs/studies/C5_MODE_SANS_RELAIS.md`) ; ponts Tor étapes 2 et 3 ; coffre leurre, voix anonymisée,
+mixnet (hors périmètre de la première version).

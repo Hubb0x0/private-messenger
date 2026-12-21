@@ -1792,3 +1792,22 @@ Notes : 35 lemmes « verified », aucun « falsified » ; exécution refaite à 
 RT-22 **vu en échec** avant la correction. Le modèle décrit le code d'avant la correction et n'a pas été
 réécrit. Second modèle de l'étude (ProVerif, absence de lien) et groupes : non faits (hors demande).
 
+## Tout coder en local — B8 : points encore « en attente » dans ce fichier
+Statut : terminée (inventaire ; rien à coder sans décision)
+Relecture de tout PROGRESS.md. Ce qui restait « en attente » ou « bloqué » :
+
+| Point | État | Pourquoi ce n'est pas codé |
+|---|---|---|
+| Plusieurs relais par invitation (question 16) | en attente | consigne C : ne pas coder |
+| Déploiement des relais (images, cloud-init publié, hébergeurs) | en attente | consigne C |
+| Version candidate (gel, étiquette) | reportée | décision du propriétaire (« pas maintenant ») |
+| Essais sur émulateur (partie A du plan précédent) | bloqué | GitHub Actions désactivé ; reporté par la consigne |
+| M7, G6 (relecture indépendante) | ouverts | pas de correction simple (A6) ; question au propriétaire |
+| Ponts Tor étapes 2 et 3 | non codé | décision : étape 1 seulement |
+| Notification « Nouveau message possible » pour une conversation en Rapide | non codé | demande une décision (B3) |
+| Coffre leurre, voix anonymisée, mixnet | non codé | hors périmètre de la première version |
+| Second modèle formel (absence de lien), groupes | non codé | hors de la demande B7 (« premier modèle, 1-à-1 ») |
+
+Aucun point ne s'est révélé codable sans décision. Seul reliquat traité : un test statistique du
+facteur qui échouait par hasard une fois sur 300 (DECISIONS).
+

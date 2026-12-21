@@ -2155,3 +2155,12 @@ dont le message détaille chaque tâche. B2, B3, B6, B7 et l'étude C ont chacun
   implémenté » était faux), usage unique (assuré par le client), règles M5 et M2, préfixe de signature
   du §11.1 (`pm-relay-v1` était une erreur du texte ; le code n'a que `pm-relay-v2`).
 
+## Tout coder en local — test statistique du facteur rendu stable (règle 6)
+
+`spares_are_created_at_random_times_of_their_own_and_only_ids_go_back` (`courier/tests/courier.rs`) a
+échoué une fois pendant la boucle (« moyenne 1774250 ms », borne basse 1 800 000). Le test tire 20
+délais exponentiels de moyenne 1 h et exige une moyenne dans [30 min, 2 h] : par le seul hasard, cela
+échoue environ une fois sur 300 (P(Gamma(20) < 10) ≈ 0,35 %). Le code du facteur n'a pas changé et
+trois relances sont passées. Correction du **test** : 60 tirages au lieu de 20 (moins d'un faux échec
+sur un million), bornes et intention inchangées. Le test dure plus longtemps (environ une minute en
+mode debug).
