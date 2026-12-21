@@ -349,3 +349,17 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
 | 28 | Avertir que retirer le code d'écran peut rendre le coffre illisible ? | Oui, après vérification sur appareil |
 | 29 | Émulateur Android 17 inutilisable (défaut de l'image de Google) : accepter Android 16 à la place, et Android 17 sur le Pixel ? | Oui |
 | 30 | Panne Gradle en CI (Maven Central limite le débit) : cache de dépendances, seconde empreinte, ou relances manuelles ? | Relances manuelles pour l'instant |
+
+## Réponses du propriétaire (enregistrées ; « tout coder en local »)
+
+| Questions | Réponse | Suite donnée |
+|---|---|---|
+| 1, 2, 3, 5, 6, 9, 13, 14, 17, 18, 19, 23, 25, 26, 27, 28, 29, 30 | D'accord avec la proposition | codé ou appliqué : voir PROGRESS.md, sections « Tout coder en local » |
+| 4 | Le propriétaire publiera le rapport de bug lui-même | rien n'est envoyé par l'assistant ; le rapport reste dans `RT20_RAPPORT_BUG_OPUS.md` |
+| 7 (coffre leurre), 8 (voix anonymisée) | Hors périmètre pour la première version | aucun code ; études conservées |
+| 10 (ponts Tor) | Étape 1 seulement | ponts simples ; ni obfs4 ni Snowflake |
+| 11 (mixnet) | Tor seul | aucun code |
+| 12 (cœur isolé) | Non | aucun code |
+| 15 (mode hors réseau) | Pas maintenant | aucun code |
+| 24 | Le dépôt reste public | — |
+| 16 (invitation multi-relais), 20, 21, 22 (budget, paiement, pays des relais) | **En attente** : le propriétaire hésite à garder des serveurs relais | aucun code ; étude `C5_MODE_SANS_RELAIS.md` |

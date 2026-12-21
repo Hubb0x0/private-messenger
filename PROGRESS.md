@@ -1811,3 +1811,12 @@ Relecture de tout PROGRESS.md. Ce qui restait « en attente » ou « bloqué » 
 Aucun point ne s'est révélé codable sans décision. Seul reliquat traité : un test statistique du
 facteur qui échouait par hasard une fois sur 300 (DECISIONS).
 
+## Tout coder en local — C : étude « mode sans relais » (aucun code d'application)
+Statut : terminée (étude et simulation ; rien n'est codé côté relais ni multi-relais, comme demandé)
+Livré : `docs/studies/C5_MODE_SANS_RELAIS.md` ; simulation `redteam/tests/direct_mode_study.rs`
+(`c5_study_direct_onion_mode_delays_and_linkability`) ; réponses du propriétaire consignées dans
+`docs/studies/DECISIONS_A_PRENDRE.md`.
+Résultat boucle : build ✅ tests ✅ (la simulation passe) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. **Vérifié en local, CI à faire.**
+Notes : la batterie n'est **pas** chiffrée (aucune mesure possible ici) ; les délais viennent d'un
+modèle de présence simplifié, pas de téléphones réels.
+
