@@ -3,6 +3,7 @@
 //! En production, le relais écoute en local et n'est joignable que par son service onion Tor
 //! (tâche 12) : il ne voit jamais l'adresse IP des clients, et n'en lit ni n'en conserve aucune.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ use pm_proto::pow::PowLedger;
 use pm_proto::{BLOCK_LEN, ErrorCode, Response, SMALL_BLOCK_LEN, SignedCommand, command_block_len};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::oneshot;
 
 use crate::config::Config;
 use crate::state::RelayState;
@@ -37,6 +38,51 @@ pub fn current_hour() -> u64 {
         .unwrap_or(0)
 }
 
+/// Registre des connexions ouvertes (parade RT-21). Il ne contient aucune donnée sur les clients :
+/// un numéro d'ordre local et de quoi fermer la connexion.
+///
+/// Une connexion est « muette » tant qu'aucune de ses commandes n'a été acceptée. Quand le relais est
+/// plein, la plus ancienne muette cède sa place au nouveau venu ; une connexion qui a fait accepter une
+/// commande (donc possède une file, créée contre une preuve de travail) n'est jamais évincée.
+#[derive(Debug, Default)]
+struct Registry {
+    next: u64,
+    open: usize,
+    /// Connexions muettes, par ordre d'arrivée.
+    silent: BTreeMap<u64, oneshot::Sender<()>>,
+}
+
+impl Registry {
+    /// Enregistre une connexion. `None` : relais plein de connexions qui ont fait leurs preuves.
+    fn admit(&mut self, max: usize) -> Option<(u64, oneshot::Receiver<()>)> {
+        if self.open >= max {
+            // Le signal ferme la connexion évincée ; sa place est rendue tout de suite.
+            let (_, evicted) = self.silent.pop_first()?;
+            let _ = evicted.send(());
+            self.open = self.open.saturating_sub(1);
+        }
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        let (tx, rx) = oneshot::channel();
+        self.silent.insert(id, tx);
+        self.open = self.open.saturating_add(1);
+        Some((id, rx))
+    }
+
+    /// Première commande acceptée : la connexion ne peut plus être évincée.
+    fn proven(&mut self, id: u64) -> Option<oneshot::Sender<()>> {
+        self.silent.remove(&id)
+    }
+
+    /// Fin d'une connexion. `evicted` : sa place a déjà été rendue par [`Registry::admit`].
+    fn close(&mut self, id: u64, evicted: bool) {
+        self.silent.remove(&id);
+        if !evicted {
+            self.open = self.open.saturating_sub(1);
+        }
+    }
+}
+
 /// Ouvre l'écoute et renvoie l'adresse effective et la future du serveur (à exécuter).
 pub async fn bind(
     config: Config,
@@ -48,16 +94,35 @@ pub async fn bind(
         .map_err(|_| StartError)?;
     let addr = listener.local_addr().map_err(|_| StartError)?;
     let idle = Duration::from_secs(config.idle_timeout_secs);
-    let slots = Arc::new(Semaphore::new(config.max_connections));
-    Ok((addr, serve(listener, state, idle, slots)))
+    let max = usable_slots(
+        config.max_connections,
+        std::fs::read_to_string("/proc/self/limits").ok().as_deref(),
+    );
+    Ok((addr, serve(listener, state, idle, max)))
 }
 
-async fn serve(
-    listener: TcpListener,
-    state: Arc<Mutex<RelayState>>,
-    idle: Duration,
-    slots: Arc<Semaphore>,
-) {
+/// Descripteurs gardés pour autre chose que les connexions (écoute, sortie, marge).
+const RESERVED_DESCRIPTORS: usize = 64;
+
+/// Nombre de places réellement utilisables : jamais plus que ce que le système laisse ouvrir. Sinon
+/// les descripteurs manqueraient avant que le relais se sache plein, et l'éviction des connexions
+/// muettes (RT-21) ne se déclencherait pas. `limits` : contenu de `/proc/self/limits`, s'il est lisible.
+fn usable_slots(configured: usize, limits: Option<&str>) -> usize {
+    let soft = limits.and_then(|text| {
+        text.lines()
+            .find_map(|l| l.strip_prefix("Max open files"))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|v| v.parse::<usize>().ok())
+    });
+    match soft {
+        Some(soft) => configured
+            .min(soft.saturating_sub(RESERVED_DESCRIPTORS))
+            .max(1),
+        None => configured,
+    }
+}
+
+async fn serve(listener: TcpListener, state: Arc<Mutex<RelayState>>, idle: Duration, max: usize) {
     // Expiration périodique (TTL des blobs, files inactives).
     let sweeper = Arc::clone(&state);
     tokio::spawn(async move {
@@ -70,18 +135,36 @@ async fn serve(
         }
     });
 
+    let registry = Arc::new(Mutex::new(Registry::default()));
     loop {
-        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
-            return;
-        };
         // L'adresse du pair renvoyée par `accept` est ignorée immédiatement : jamais lue ni stockée.
         let Ok((stream, _)) = listener.accept().await else {
+            // Panne passagère (par exemple plus de descripteurs) : ne pas tourner à vide.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let Some((id, mut evict)) = registry.lock().ok().and_then(|mut r| r.admit(max)) else {
+            // Plein de connexions prouvées : fermeture immédiate, sans `Hello`.
             continue;
         };
         let state = Arc::clone(&state);
+        let registry = Arc::clone(&registry);
         tokio::spawn(async move {
-            let _ = handle_connection(stream, state, idle).await;
-            drop(permit);
+            let evicted = tokio::select! {
+                _ = handle_connection(stream, state, idle, id, &registry) => false,
+                // Le signal n'arrive que par l'éviction ; l'émetteur lâché (connexion prouvée) ne
+                // ferme rien.
+                r = &mut evict => r.is_ok(),
+            };
+            let evicted = if evicted {
+                true
+            } else {
+                // `handle_connection` a fini : l'éviction a pu arriver au même instant.
+                evict.try_recv().is_ok()
+            };
+            if let Ok(mut r) = registry.lock() {
+                r.close(id, evicted);
+            }
         });
     }
 }
@@ -90,6 +173,8 @@ async fn handle_connection(
     mut stream: TcpStream,
     state: Arc<Mutex<RelayState>>,
     idle: Duration,
+    id: u64,
+    registry: &Mutex<Registry>,
 ) -> Result<(), ()> {
     let (nonce, pow_bits) = {
         let mut st = state.lock().map_err(|_| ())?;
@@ -102,18 +187,31 @@ async fn handle_connection(
         idle,
     )
     .await?;
-    let mut buf = vec![0u8; BLOCK_LEN];
+    // Le grand tampon (16 Kio) n'est alloué qu'au premier grand bloc : une connexion muette ne coûte
+    // qu'un petit bloc (RT-21, parade C).
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     // Preuves de travail déjà consommées dans cette session (rejeu refusé, red team RT-01).
     let mut ledger = PowLedger::new();
+    // Garde l'émetteur d'éviction en vie une fois la connexion prouvée (sinon le lâcher réveillerait
+    // la tâche).
+    let mut keep = None;
     loop {
         // Le début du bloc (version et code) fixe sa taille : petite pour une commande de contrôle,
         // grande pour un dépôt. Rien d'autre n'est lu d'un bloc de version ou de code inconnus.
-        let (start, rest) = buf.split_at_mut(SMALL_BLOCK_LEN);
+        let Some(start) = buf.get_mut(..SMALL_BLOCK_LEN) else {
+            return Err(());
+        };
         read_exact(&mut stream, start, idle).await?;
         let Ok(len) = command_block_len(start) else {
             return refuse_malformed(&mut stream, idle).await;
         };
-        if let Some(more) = rest.get_mut(..len.saturating_sub(SMALL_BLOCK_LEN)) {
+        if len > BLOCK_LEN {
+            return refuse_malformed(&mut stream, idle).await;
+        }
+        if buf.len() < len {
+            buf.resize(len, 0);
+        }
+        if let Some(more) = buf.get_mut(SMALL_BLOCK_LEN..len) {
             read_exact(&mut stream, more, idle).await?;
         }
         let Some(Ok(cmd)) = buf.get(..len).map(SignedCommand::decode) else {
@@ -127,6 +225,9 @@ async fn handle_connection(
         } else {
             Response::Err(ErrorCode::Refused)
         };
+        if keep.is_none() && !matches!(response, Response::Err(_)) {
+            keep = registry.lock().map_err(|_| ())?.proven(id);
+        }
         // La taille de la réponse dépend de la commande seule (toute réponse à une relève est grande).
         write_block(&mut stream, &response, cmd.command().response_len(), idle).await?;
     }
@@ -161,4 +262,50 @@ async fn write_block(
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_never_exceed_what_the_system_lets_us_open() {
+        let limits = "Limit                     Soft Limit           Hard Limit           Units\n\
+                      Max cpu time              unlimited            unlimited            seconds\n\
+                      Max open files            1024                 524288               files\n";
+        assert_eq!(usable_slots(16_384, Some(limits)), 960);
+        assert_eq!(usable_slots(100, Some(limits)), 100);
+        assert_eq!(
+            usable_slots(16_384, Some("Max open files unlimited unlimited files")),
+            16_384
+        );
+        assert_eq!(usable_slots(16_384, Some("Max open files 10 10 files")), 1);
+        assert_eq!(usable_slots(16_384, None), 16_384);
+        assert_eq!(usable_slots(16_384, Some("illisible")), 16_384);
+    }
+
+    #[test]
+    fn a_full_registry_evicts_the_oldest_silent_connection_only() {
+        let mut r = Registry::default();
+        let (a, mut a_rx) = r.admit(2).unwrap();
+        let (b, mut b_rx) = r.admit(2).unwrap();
+        // `a` fait ses preuves : c'est `b`, la seule muette, qui cède.
+        let keep = r.proven(a);
+        assert!(keep.is_some());
+        let (c, mut c_rx) = r.admit(2).unwrap();
+        assert!(a_rx.try_recv().is_err());
+        assert!(b_rx.try_recv().is_ok());
+        r.close(b, true);
+        assert_eq!(r.open, 2);
+        // Plus aucune muette après les preuves de `c` : refus, personne n'est évincé.
+        let keep_c = r.proven(c);
+        assert!(r.admit(2).is_none());
+        assert!(c_rx.try_recv().is_err());
+        assert_eq!(r.open, 2);
+        // Une fin normale rend la place.
+        r.close(a, false);
+        assert_eq!(r.open, 1);
+        assert!(r.admit(2).is_some());
+        drop((keep, keep_c));
+    }
 }

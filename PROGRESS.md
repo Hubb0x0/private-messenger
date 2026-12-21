@@ -1596,3 +1596,15 @@ Plan :
 Résultat boucle (B1, B2, B5) : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ (tests)
 Notes : revue §7 du lot : aucune primitive nouvelle ; entrées réseau bornées (tampon d'époques futures,
 dimensions d'image) ; aucun secret journalisé ; aucune métadonnée nouvelle vers le relais.
+
+## Tout coder en local — A1 : RT-21, éviction des connexions muettes et places
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : inverser le test d'attaque ; registre des connexions dans `relay/src/server.rs` (la plus ancienne
+muette cède quand c'est plein) ; 16 384 places ; grand tampon alloué au premier grand bloc ; places
+bornées par la limite de descripteurs. Fichiers : `relay/src/{server,config}.rs`, `relay.example.toml`,
+`redteam/tests/relay_attacks.rs`, docs.
+Risques sécurité : le registre ne doit rien retenir sur les clients (numéro d'ordre local seulement) ;
+une connexion prouvée ne doit jamais être évincée ; aucun changement de protocole.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. (aucun format nouveau) revue ✅ démo ✅ (test d'attaque sur le vrai serveur TCP)
+Notes : le test inversé a été écrit avant le code, mais c'est l'ancien test « ouvert » qui tient lieu
+d'échec constaté avant correction. Limite restante : connexions payées par preuve de travail (RT-06).

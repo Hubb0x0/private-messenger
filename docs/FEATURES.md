@@ -16,7 +16,9 @@ Toute fonctionnalité ajoutée au code doit être décrite ici dans le même com
 - Expiration : blobs non récupérés effacés après `blob_ttl_hours` (≤ 14 jours) ; files sans activité du
   destinataire détruites après `queue_inactivity_days`, ou plus tôt si le destinataire a demandé la classe
   d'inactivité 7 ou 30 jours à la création (`NEW`, tâche 17) ; vérification toutes les 10 minutes.
-- Quotas : files, blobs par file, blobs au total, connexions simultanées ; connexions inactives fermées ;
+- Quotas : files, blobs par file, blobs au total, connexions simultanées (16 384 par défaut, bornées par
+  la limite de descripteurs du système) ; relais plein : la plus ancienne connexion qui n'a fait accepter
+  aucune commande cède sa place (RT-21) ; connexions inactives fermées ;
   256 dépôts par file et par heure ; au-dessus de 80 % de remplissage, partage équitable (une file de 16
   blobs ou plus reçoit « quota ») ; aucun blob n'est jamais évincé (red team RT-06).
 - Anti-spam anonyme : preuve de travail (`pow_bits`, défaut 20, adaptative : +1 bit à 50 % de

@@ -25,7 +25,7 @@ pub struct Config {
     pub queue_inactivity_days: u64,
     /// Fermeture d'une connexion inactive après ce délai (secondes).
     pub idle_timeout_secs: u64,
-    /// Nombre maximal de connexions simultanées.
+    /// Nombre maximal de connexions simultanées (au-delà, la plus ancienne connexion muette cède).
     pub max_connections: usize,
     /// Difficulté de la preuve de travail anti-spam (0 à 28 bits ; 0 = désactivée, réservé aux tests).
     pub pow_bits: u8,
@@ -42,7 +42,7 @@ impl Default for Config {
             blob_ttl_hours: MAX_BLOB_TTL_HOURS,
             queue_inactivity_days: 90,
             idle_timeout_secs: 120,
-            max_connections: 1024,
+            max_connections: 16_384,
             pow_bits: l.pow_bits,
         }
     }

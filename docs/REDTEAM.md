@@ -482,21 +482,28 @@ illisible ». Règle semgrep `voice-decoder-only-in-sandbox`.
 **Reste ouvert** : signaler le défaut à l'auteur du crate (action extérieure : accord du propriétaire) ;
 le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
 
-### RT-21 — Connexions muettes : le relais n'accepte plus personne (haute, disponibilité, ouvert)
+### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, corrigé)
 **Signalé par** : le propriétaire.
-**Fait** : le relais accepte 1 024 connexions à la fois et garde 120 s une connexion qui ne dit rien,
-avant toute preuve de travail. 1 024 connexions muettes, rouvertes toutes les deux minutes, ferment le
-relais à tous, pour un coût nul. Derrière Tor, il faut 128 circuits (8 flux par circuit) : à la portée
-d'un seul ordinateur. Aucun message n'est lu ni perdu : c'est une panne de service.
-**Test** (`rt21_open_finding_silent_connections_lock_out_legitimate_clients`) : il **affirme que
-l'attaque réussit** (64 places au lieu de 1 024 pour ne pas dépendre de la machine de test ; les
-valeurs par défaut sont vérifiées à part) ; témoin : une seule place rendue suffit à servir le client.
-**Constat annexe** : sans attaquant, une file active occupe une place presque en permanence ; 1 024
-places ne servent que quelques centaines d'utilisateurs.
-**Parades** : étude `docs/studies/RT21_CONNEXIONS_MUETTES.md` (délai court avant la première commande,
-éviction des connexions sans commande valide, plus de places, limites côté Tor, preuve de travail dès
-la connexion). Recommandation : éviction + plus de places, sans changement de protocole. **Rien n'est
-codé** : décision du propriétaire attendue.
+**Fait** : le relais acceptait 1 024 connexions à la fois et gardait 120 s une connexion qui ne dit
+rien, avant toute preuve de travail. 1 024 connexions muettes, rouvertes toutes les deux minutes,
+fermaient le relais à tous, pour un coût nul. Aucun message n'était lu ni perdu : une panne de service.
+**Test d'abord** : `rt21_open_finding_silent_connections_lock_out_legitimate_clients` affirmait que
+l'attaque réussissait. Il est devenu `rt21_silent_connections_no_longer_lock_out_legitimate_clients`,
+qui affirme le contraire : relais plein de muettes, le client légitime est servi tout de suite, crée
+une file, et reste connecté pendant que l'attaquant ouvre deux fois plus de connexions.
+**Correction** (parades B et C de `docs/studies/RT21_CONNEXIONS_MUETTES.md`, décision du propriétaire) :
+- quand le relais est plein, la plus ancienne connexion qui n'a fait accepter aucune commande cède sa
+  place au nouveau venu (`relay/src/server.rs`, `Registry`) ; le registre ne contient qu'un numéro
+  d'ordre local ;
+- 16 384 places par défaut ; le tampon de 16 Kio n'est alloué qu'au premier grand bloc ;
+- le nombre de places est ramené à ce que le système laisse ouvrir (limite de descripteurs lue dans
+  `/proc/self/limits`), sinon les descripteurs manqueraient avant que l'éviction se déclenche.
+**Limite restante** (`rt21_proven_connections_are_never_evicted`) : une connexion qui a fait accepter
+une commande (donc créé une file contre une preuve de travail) n'est jamais évincée. Un attaquant qui
+paie une preuve de travail par connexion tient encore ses places : c'est l'attaque payante de RT-06.
+Quand tout est occupé ainsi, le nouveau venu est refusé tout de suite. Non fait, par décision : délai
+court avant la première commande (après mesure sur téléphone), limites côté Tor (après vérification
+d'Arti).
 
 ### Relecture indépendante de `messenger.rs` et `group.rs` (suite du plan, partie B2, 2026-12-20)
 

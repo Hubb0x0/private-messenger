@@ -148,7 +148,8 @@ réduit chez d'autres) : au-delà de quelques centaines d'utilisateurs en « Éq
 
 Hypothèses : 5 conversations par personne, tout le monde en Discret, relais loués chez les hébergeurs du
 § 9 (≈ 12 € par mois et par relais de 2 Go en moyenne), trafic mesuré ci-dessus. Deux limites comptent :
-le **trafic** et le **nombre de connexions simultanées** qu'un relais accepte (1 024 par défaut,
+le **trafic** et le **nombre de connexions simultanées** qu'un relais accepte (16 384 par défaut depuis la correction de RT-21 ; les chiffres
+de ce tableau ont été calculés avec l'ancienne valeur de 1 024,
 `max_connections` ; l'application garde une connexion par file, soit au plus 10 par personne, réparties
 sur les relais). La seconde limite est atteinte bien avant la première.
 
@@ -164,9 +165,10 @@ sur les relais). La seconde limite est atteinte bien avant la première.
 - Pour 1 000 utilisateurs, relever `max_connections` (par exemple 4 096 : environ 64 Mio de tampons)
   ramènerait le besoin à 4 relais (≈ 50 € par mois, ≈ 0,95 Tio chacun). Ce réglage n'a pas été essayé, et
   la capacité d'un seul service onion à tenir plusieurs milliers de circuits ouverts est inconnue.
-- Ces limites se combinent au constat RT-21 (`docs/studies/RT21_CONNEXIONS_MUETTES.md`) : tant qu'il est
-  ouvert, un attaquant peut occuper toutes les connexions d'un relais ; plusieurs relais limitent la
-  portée de l'attaque à ceux qu'il vise.
+- RT-21 est corrigé : des connexions muettes n'occupent plus les places (la plus ancienne cède). Le
+  relais ne dépasse jamais la limite de descripteurs du système : avec systemd, mettre
+  `LimitNOFILE=32768` ; avec Docker, `--ulimit nofile=32768:32768`. Sans cela il se limite de lui-même
+  (par exemple 960 places pour une limite de 1 024).
 - Le trafic reste loin des volumes inclus (1,5 à 8 To par mois selon l'hébergeur), sauf chez ceux qui
   n'offrent que quelques centaines de Gio.
 
