@@ -36,6 +36,9 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-17 | Métadonnées : une coupure réseau (tunnel, mode avion, batterie, redémarrage) interrompt toutes les files d'un appareil en même temps ; un relais qui en héberge plusieurs les regroupe, et relie les conversations dont il héberge les deux sens | haute | **atténué** (sens séparés, renouvellement quotidien décalé, relance au démarrage ; leurres en option) | `outage_correlation::rt17_*`, `courier::spares_*`, `courier::a_retired_queue_*`, `courier::decoy_pauses_*`, `core/tests/courier.rs` |
 | RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **corrigé** (A2, protocole v2 : deux échanges par relève, toujours ; accusé porté par la relève suivante ; réponse de relève toujours de 16 Kio) | `rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds`, `a_collection_has_the_same_shape_whatever_the_queue_holds`, `every_answer_to_a_collection_has_the_same_size` |
 | RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
+| RT-20 | Décodeur Opus : panique sur un message vocal piégé | basse | contenu (processus isolé), décodeur remplacé | voir la section RT-20 |
+| RT-21 | Relais : 1 024 connexions muettes le fermaient à tous | haute (disponibilité) | corrigé (éviction, 16 384 places) ; reste : connexions payées | `relay_attacks::rt21_*` |
+| RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -523,6 +526,26 @@ paie une preuve de travail par connexion tient encore ses places : c'est l'attaq
 Quand tout est occupé ainsi, le nouveau venu est refusé tout de suite. Non fait, par décision : délai
 court avant la première commande (après mesure sur téléphone), limites côté Tor (après vérification
 d'Arti).
+
+### RT-22 — Demande d'invitation détournée vers une autre invitation (basse, corrigé)
+**Signalé par** : le modèle formel (`formal/one_to_one.spthy`, lemme `e4` : l'outil a trouvé la trace).
+**Fait** : les pré-clés d'un appareil sont communes à toutes ses invitations en attente, et le
+déchiffrement ne vérifiait pas que la demande visait les pré-clés de l'invitation dont on relevait la
+file. Un attaquant qui tient le relais et a lu **deux** invitations d'Alice (il a donc les deux clés de
+file) pouvait retenir la demande de Bob pour l'invitation 1, la resceller pour la file de l'invitation 2
+et l'y livrer : Bob apparaissait dans le contact qu'Alice destinait à quelqu'un d'autre (avec le nom
+local qu'elle lui avait peut-être déjà donné). Les identités restaient exactes (le numéro de sécurité
+est celui de Bob) et aucun secret ne sortait : ce n'est pas un homme du milieu, mais Alice pouvait
+écrire à Bob en croyant écrire à l'autre invité, tant qu'elle ne vérifiait pas le numéro de sécurité.
+**Test d'abord** : `a_request_moved_to_another_invitation_is_ignored` (`core/tests/hostile_relay.rs`),
+vu en échec (`ContactRequested` émis sur la mauvaise invitation), puis vert.
+**Correction** : `Client::targets_foreign_prekeys` — un message PreKey qui vise des pré-clés encore
+détenues autres que celles du bundle du contact qui le reçoit est ignoré avant tout déchiffrement, sans
+rien consommer ni alerter (`core/src/messenger/inbox.rs`). La demande, livrée ensuite dans sa file,
+aboutit normalement (même test). Vaut aussi pour un contact établi : une demande destinée à une
+invitation en attente ne peut plus y lever une alerte « clé changée ».
+**Reste** : le modèle formel décrit le code d'avant la correction (`e4` y reste « trace trouvée ») ; il
+n'a pas été réécrit pour prouver l'absence de cette trace.
 
 ### Relecture indépendante de `messenger.rs` et `group.rs` (suite du plan, partie B2, 2026-12-20)
 

@@ -1,0 +1,670 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Messagerie privée — modèle formel de la partie maison du protocole 1-à-1.
+ * Ce fichier fait partie du projet et est distribué sous licence AGPL-3.0-only.
+ *
+ * Outil : Tamarin (voir formal/README.md pour la version exacte et la commande).
+ * Source : docs/PROTOCOL.md, §2 (identités), §3 (files), §4.1 (invitation), §4.2 (poignée de
+ * main, reprise, file déplacée, renouvellement). Chaque règle indique la section représentée.
+ *
+ * Abstractions (détaillées dans README.md)
+ *   - La session libsignal (PQXDH + Double Ratchet) est un canal chiffré et authentifié :
+ *     l'invité chiffre un secret frais k pour la pré-clé du bundle (signée par l'identité de
+ *     l'invitant), signe ce chiffré avec sa propre identité, et la clé de session est
+ *     kdf(k, identité de l'invité, identité de l'invitant). PQXDH n'est pas redémontré ; il
+ *     n'y a pas de ratchet (ni confidentialité persistante ni réparation après compromission).
+ *   - Le réseau ET le relais sont à l'attaquant (Dolev-Yao) : un client accepte tout blob que
+ *     l'attaquant lui présente, comme si un relais entièrement malveillant le lui servait.
+ *     Tous les lemmes (b) à (f) sont donc établis face à un relais entièrement malveillant.
+ *   - Le relais honnête est un automate à côté : il dit quels dépôts il aurait acceptés (un
+ *     seul dépôt non signé par file sans clé d'envoi ; ensuite seulement les dépôts signés).
+ *     Les lemmes (g) portent sur cet automate.
+ *   - NEW, KEY, RECV et DEL sont atomiques et sans réseau ; la preuve de travail, le nonce de
+ *     connexion, les tailles, le temps (expiration, délai de grâce, limite de 24 h) et Tor ne
+ *     sont pas représentés.
+ */
+
+theory one_to_one
+begin
+
+builtins: asymmetric-encryption, signing, symmetric-encryption, hashing
+
+/* Dérivation de la clé de session : secret échangé, identité de l'invité, identité de l'invitant. */
+functions: kdf/3
+
+/* Vérification de signature : une règle qui porte Eq(verify(sig, m, clé), true) ne s'exécute
+   que si la signature est valide. */
+restriction signature_valide:
+    "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+/* ====================================================================================== */
+/* Identités (§2)                                                                         */
+/* ====================================================================================== */
+
+/* §2 : chaque installation génère sa paire d'identité. La clé publique est connue de l'attaquant
+   (hypothèse plus forte que le protocole, où elle ne circule que vers les contacts). */
+rule Identite:
+    [ Fr(~ltk) ]
+  --[ Identite($A, pk(~ltk)) ]->
+    [ !Ltk($A, ~ltk), Out(pk(~ltk)) ]
+
+/* Vol de la clé d'identité privée (hors protocole : sert à borner les lemmes). */
+rule Compromission:
+    [ !Ltk($A, ltk) ]
+  --[ Compromis(pk(ltk)) ]->
+    [ Out(ltk) ]
+
+/* ====================================================================================== */
+/* Relais honnête, comme automate observateur (§3.1, §3.2)                                */
+/* ====================================================================================== */
+
+/* §3.1 / §3.2 SEND : une file sans clé d'envoi accepte un seul dépôt non signé. */
+rule Relais_Depot_Non_Signe:
+    [ In(<sid, blob>), Queue(sid, 'libre') ]
+  --[ DepotNonSigne(sid, blob) ]->
+    [ Queue(sid, 'utilise') ]
+
+/* §3.1 / §3.2 SEND : une fois la clé d'envoi enregistrée (KEY), seuls les dépôts signés par
+   cette clé passent. Dans le 1-à-1, chaque file ne reçoit qu'un KEY : le remplacement de clé
+   (permis par le relais, utilisé par les groupes) n'est pas représenté. */
+rule Relais_Depot_Signe:
+    [ In(<sid, blob, sig>), !QueueKey(sid, spub) ]
+  --[ Eq(verify(sig, <'SEND', sid, blob>, spub), true)
+    , DepotSigne(sid, blob, spub) ]->
+    [ ]
+
+/* ====================================================================================== */
+/* Invitation (§4.1)                                                                      */
+/* ====================================================================================== */
+
+/* §4.1 : l'invitant crée la file Q_BA (NEW atomique), tire la clé de file et un bundle neuf.
+   Invitation = send_id, clé de file, empreinte de l'identité, bundle (identité, pré-clé, signature
+   de la pré-clé). Le send_id est rendu public : le relais le connaît.
+   La pré-clé va dans le magasin de pré-clés de l'appareil (PreCleEnMagasin), qui est COMMUN à
+   toutes les invitations en attente, comme dans le code (core/src/session.rs, decrypt). */
+rule Invitant_Cree_Invitation:
+    let pkA    = pk(~ltkA)
+        spkPub = pk(~spk)
+        bundle = <pkA, spkPub, sign(<'prekey', spkPub>, ~ltkA)>
+        inv    = <~sidBA, ~kBA, h(pkA), bundle>
+    in
+    [ !Ltk($A, ~ltkA), Fr(~spk), Fr(~sidBA), Fr(~kBA), Fr(~cid) ]
+  --[ InvitationCreee(pkA, ~sidBA, ~kBA, spkPub)
+    , PreCle(~spk) ]->
+    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA)
+    , PreCleEnMagasin(~ltkA, ~spk)
+    , Queue(~sidBA, 'libre')
+    , InvitationEmise(~sidBA, inv)
+    , Out(~sidBA) ]
+
+/* §4.1 : invitation transmise par un canal sûr (QR code montré en personne). */
+rule Invitation_Par_Canal_Sur:
+    [ InvitationEmise(sid, inv) ]
+  --[ InvitationSure(sid) ]->
+    [ !InvitationDisponible(inv) ]
+
+/* §4.1 : invitation transmise par un lien que l'attaquant lit (menace A6). */
+rule Invitation_Interceptee:
+    [ InvitationEmise(sid, inv) ]
+  --[ InvitationFuite(sid) ]->
+    [ !InvitationDisponible(inv), Out(inv) ]
+
+/* ====================================================================================== */
+/* Poignée de main (§4.2)                                                                 */
+/* ====================================================================================== */
+
+/* §4.2 étapes 1 et 2, invitation authentique : l'invité vérifie l'empreinte (règle C11) et la
+   signature de la pré-clé, ouvre la session, crée sa file Q_AB (NEW atomique), tire sa graine
+   d'envoi s_B et dépose la demande (dépôt non signé) dans Q_BA. */
+rule Invite_Envoie_Demande:
+    let pkB    = pk(~ltkB)
+        inv    = <sidBA, kBA, h(pkA), <pkA, spkPub, sigPre>>
+        c      = aenc(~k, spkPub)
+        ks     = kdf(~k, pkB, pkA)
+        pre    = <pkB, c, sign(<'init', c, pkA, spkPub>, ~ltkB)>
+        req    = senc(<'demande', ~sidAB, ~kAB, pk(~sB)>, ks)
+        blob   = senc(<'prekeymsg', pre, req>, kBA)
+    in
+    [ !InvitationDisponible(inv), !Ltk($B, ~ltkB)
+    , Fr(~k), Fr(~sidAB), Fr(~kAB), Fr(~sB), Fr(~cid) ]
+  --[ Eq(verify(sigPre, <'prekey', spkPub>, pkA), true)
+    , InviteDemande(pkB, pkA, ~k, ~sidAB, ~kAB, pk(~sB))
+    , InviteSur(sidBA, spkPub, pkB, pkA)
+    , CleInvite(pkB, pkA, ~k)
+    , EchangeVers(~k, spkPub)
+    , SecretFile(~kAB, pkA)
+    , GraineEnvoi(~sB) ]->
+    [ InviteAttend(~cid, pkB, pkA, ~k, sidBA, spkPub, kBA, ~sB, ~sidAB, ~kAB)
+    , Queue(~sidAB, 'libre')
+    , Out(~sidAB)
+    , Out(blob) ]
+
+/* Même étape, avec une invitation fabriquée ou modifiée par l'attaquant (seule la source de
+   l'invitation change). */
+rule Invite_Envoie_Demande_Invitation_Attaquant:
+    let pkB    = pk(~ltkB)
+        inv    = <sidBA, kBA, h(pkA), <pkA, spkPub, sigPre>>
+        c      = aenc(~k, spkPub)
+        ks     = kdf(~k, pkB, pkA)
+        pre    = <pkB, c, sign(<'init', c, pkA, spkPub>, ~ltkB)>
+        req    = senc(<'demande', ~sidAB, ~kAB, pk(~sB)>, ks)
+        blob   = senc(<'prekeymsg', pre, req>, kBA)
+    in
+    [ In(inv), !Ltk($B, ~ltkB)
+    , Fr(~k), Fr(~sidAB), Fr(~kAB), Fr(~sB), Fr(~cid) ]
+  --[ Eq(verify(sigPre, <'prekey', spkPub>, pkA), true)
+    , InviteDemande(pkB, pkA, ~k, ~sidAB, ~kAB, pk(~sB))
+    , InviteSur(sidBA, spkPub, pkB, pkA)
+    , CleInvite(pkB, pkA, ~k)
+    , EchangeVers(~k, spkPub)
+    , SecretFile(~kAB, pkA)
+    , GraineEnvoi(~sB) ]->
+    [ InviteAttend(~cid, pkB, pkA, ~k, sidBA, spkPub, kBA, ~sB, ~sidAB, ~kAB)
+    , Queue(~sidAB, 'libre')
+    , Out(~sidAB)
+    , Out(blob) ]
+
+/* §4.2 étape 3 : l'invitant relève Q_BA, déchiffre la demande avec une pré-clé du magasin (qui
+   est consommée, règle B6), enregistre s_B sur Q_BA (KEY atomique), tire s_A et dépose
+   l'acceptation (dépôt non signé) dans Q_AB. Une seule demande par invitation : l'état Invite est
+   consommé (Stage::Invited -> Accepting). La pré-clé utilisée n'est PAS forcément celle de cette
+   invitation : le code ne le vérifie pas (voir README, « Points relevés »). */
+rule Invitant_Recoit_Demande:
+    let pkA    = pk(~ltkA)
+        spkPub = pk(~spk)
+        c      = aenc(k, spkPub)
+        ks     = kdf(k, pkB, pkA)
+        pre    = <pkB, c, sigInit>
+        req    = senc(<'demande', sidAB, kAB, spubB>, ks)
+        blobIn = senc(<'prekeymsg', pre, req>, ~kBA)
+        acc    = senc(<'acceptation', pk(~sA)>, ks)
+        blob   = senc(<'signalmsg', acc>, kAB)
+    in
+    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA)
+    , PreCleEnMagasin(~ltkA, ~spk)
+    , In(blobIn)
+    , Fr(~sA) ]
+  --[ Eq(verify(sigInit, <'init', c, pkA, spkPub>, pkB), true)
+    , InvitantAccepte(pkA, pkB, k, sidAB, kAB, spubB)
+    , InvitantRepond(pkA, pkB, k, pk(~sA))
+    , CleInvitant(pkA, pkB, k)
+    , DemandeTraiteeSur(~sidBA, k)
+    , PreCle(~spk)
+    , PreCleUtilisee(~spk, ~sidBA, pkB, k)
+    , GraineEnvoi(~sA) ]->
+    [ InvitantAttend(~cid, pkA, pkB, k, ~sidBA, spkPub, ~kBA)
+    , !QueueKey(~sidBA, spubB)
+    , Out(blob) ]
+
+/* §4.2 étape 4 : l'invité relève Q_AB, enregistre s_A (KEY atomique), dépose « prêt » signé par
+   s_B dans Q_BA. Événement ContactConnected chez l'invité. */
+rule Invite_Recoit_Acceptation:
+    let ks     = kdf(~k, pkB, pkA)
+        acc    = senc(<'acceptation', spubA>, ks)
+        blobIn = senc(<'signalmsg', acc>, ~kAB)
+        pret   = senc('pret', ks)
+        blob   = senc(<'signalmsg', pret>, kBA)
+    in
+    [ InviteAttend(~cid, pkB, pkA, ~k, sidBA, spkPub, kBA, ~sB, ~sidAB, ~kAB)
+    , In(blobIn) ]
+  --[ ConnecteInvite(pkB, pkA, ~k, spubA)
+    , ConnecteInviteSur(sidBA, spkPub, pkB, pkA)
+    , CleInvite(pkB, pkA, ~k)
+    , Connecte(~cid)
+    , Depose(sidBA, blob) ]->
+    [ !SessionInvite(~cid, pkB, pkA, ~k)
+    , !QueueKey(~sidAB, spubA)
+    , Out(<blob, sign(<'SEND', sidBA, blob>, ~sB)>) ]
+
+/* §4.2 étape 5 : l'invitant reçoit « prêt ». Événement ContactConnected chez l'invitant. */
+rule Invitant_Recoit_Pret:
+    let ks     = kdf(k, pkB, pkA)
+        pret   = senc('pret', ks)
+        blobIn = senc(<'signalmsg', pret>, ~kBA)
+    in
+    [ InvitantAttend(~cid, pkA, pkB, k, ~sidBA, spkPub, ~kBA)
+    , In(blobIn) ]
+  --[ ConnecteInvitant(pkA, pkB, k)
+    , ConnecteInvitantSur(~sidBA, spkPub, pkA, pkB)
+    , CleInvitant(pkA, pkB, k)
+    , Connecte(~cid) ]->
+    [ !SessionInvitant(~cid, pkA, pkB, k) ]
+
+/* §4.2 (code : relecture M5, core/src/messenger/inbox.rs) : un message ordinaire du contact,
+   authentifié par la session, vaut « prêt » si celui-ci s'est perdu. */
+rule Invitant_Connecte_Par_Message:
+    let ks     = kdf(k, pkB, pkA)
+        ct     = senc(<'app', 'invite', mid, m>, ks)
+        blobIn = senc(<'signalmsg', ct>, ~kBA)
+    in
+    [ InvitantAttend(~cid, pkA, pkB, k, ~sidBA, spkPub, ~kBA)
+    , In(blobIn) ]
+  --[ ConnecteInvitant(pkA, pkB, k)
+    , ConnecteInvitantSur(~sidBA, spkPub, pkA, pkB)
+    , CleInvitant(pkA, pkB, k)
+    , Connecte(~cid) ]->
+    [ !SessionInvitant(~cid, pkA, pkB, k) ]
+
+/* §4.2 « Reprise après coupure » : l'étape en attente est rejouée en redéposant le MÊME chiffré
+   (aucun nouveau chiffrement). Il n'y a pas de règle dédiée : l'attaquant, qui tient le réseau
+   et le relais, possède déjà ce chiffré et peut le présenter au destinataire autant de fois
+   qu'il veut, ou jamais. Toute trace de reprise est donc déjà une trace du modèle. Les lemmes
+   (f) disent ce que ces redépôts ne peuvent pas provoquer. */
+
+/* ====================================================================================== */
+/* Conversation établie (§4.2 « File déplacée », « Renouvellement », §6)                  */
+/* ====================================================================================== */
+
+/* ABSTRACTION pour toute cette partie : une fois la conversation établie, la couche de file
+   (§3.3) n'est plus représentée. L'expéditeur remet le chiffré de session directement à
+   l'attaquant, et le destinataire accepte tout chiffré de session que l'attaquant lui présente.
+   L'attaquant a donc plus de pouvoir qu'un relais malveillant qui connaîtrait toutes les clés de
+   file. Les règles existent en deux exemplaires, un par rôle (invité, invitant) : la clé de
+   session kdf(k, invité, invitant) n'est pas symétrique.
+   Le rejet des doublons par libsignal (clé de message effacée après usage) n'est PAS représenté :
+   dans le modèle, un même chiffré de session peut être accepté plusieurs fois. Les lemmes (c)
+   et (d) sont donc des accords non injectifs ; les lemmes (f) ne portent que sur la poignée de
+   main, où l'unicité vient de l'automate d'états maison. */
+
+/* §6 : message applicatif chiffré par la session (invite). */
+rule Envoi_Message_Invite:
+    let ct = senc(<'app', 'invite', ~mid, ~m>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), Fr(~m), Fr(~mid) ]
+  --[ MessageEnvoye(pkB, pkA, k, ~m), CleInvite(pkB, pkA, k) ]->
+    [ Out(ct) ]
+
+/* §6 : réception d'un message applicatif, conversation établie uniquement (invite). */
+rule Reception_Message_Invite:
+    let ct = senc(<'app', 'invitant', mid, m>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), In(ct) ]
+  --[ MessageRecu(pkB, pkA, k, m), CleInvite(pkB, pkA, k) ]->
+    [ ]
+
+/* §4.2 « File déplacée » (type 15), envoi (invite) : nouvelle file de réception (NEW + KEY
+   atomiques, graine d'envoi neuve), annonce chiffrée par la session. Le send_id est public. */
+rule Envoi_File_Deplacee_Invite:
+    let ct = senc(<'deplacee', 'invite', ~mid, ~sid2, ~k2, ~seed2>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), Fr(~mid), Fr(~sid2), Fr(~k2), Fr(~seed2) ]
+  --[ DeplaceeEnvoyee(pkB, pkA, k, ~sid2, ~k2, ~seed2), CleInvite(pkB, pkA, k) ]->
+    [ !QueueKey(~sid2, pk(~seed2)), Out(~sid2), Out(ct) ]
+
+/* §4.2 « File déplacée », réception (invite) : conversation établie uniquement, par la session
+   authentifiée ; le contact remplace sa file d'envoi, rien d'autre. Le remplacement n'est qu'un
+   événement du modèle (DeplaceeAcceptee). */
+rule Reception_File_Deplacee_Invite:
+    let ct = senc(<'deplacee', 'invitant', mid, sid2, k2, seed2>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), In(ct) ]
+  --[ DeplaceeAcceptee(pkB, pkA, k, sid2, k2, seed2), CleInvite(pkB, pkA, k) ]->
+    [ ]
+
+/* §4.2 « Renouvellement » (type 16), envoi (invite) : « remplace la file où je t'écris ». */
+rule Envoi_Renouvellement_Invite:
+    let ct = senc(<'renouvellement', 'invite', ~mid>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), Fr(~mid) ]
+  --[ RenouvellementEnvoye(pkB, pkA, k), CleInvite(pkB, pkA, k) ]->
+    [ Out(ct) ]
+
+/* §4.2 « Renouvellement », réception (invite) : le contact pourra répondre par une file déplacée
+   (règle Envoi_File_Deplacee_Invite). La limite d'une demande par 24 h n'est pas modélisée. */
+rule Reception_Renouvellement_Invite:
+    let ct = senc(<'renouvellement', 'invitant', mid>, kdf(k, pkB, pkA)) in
+    [ !SessionInvite(cid, pkB, pkA, k), In(ct) ]
+  --[ RenouvellementAccepte(pkB, pkA, k), CleInvite(pkB, pkA, k) ]->
+    [ ]
+
+/* §6 : message applicatif chiffré par la session (invitant). */
+rule Envoi_Message_Invitant:
+    let ct = senc(<'app', 'invitant', ~mid, ~m>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), Fr(~m), Fr(~mid) ]
+  --[ MessageEnvoye(pkA, pkB, k, ~m), CleInvitant(pkA, pkB, k) ]->
+    [ Out(ct) ]
+
+/* §6 : réception d'un message applicatif, conversation établie uniquement (invitant). */
+rule Reception_Message_Invitant:
+    let ct = senc(<'app', 'invite', mid, m>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), In(ct) ]
+  --[ MessageRecu(pkA, pkB, k, m), CleInvitant(pkA, pkB, k) ]->
+    [ ]
+
+/* §4.2 « File déplacée » (type 15), envoi (invitant) : nouvelle file de réception (NEW + KEY
+   atomiques, graine d'envoi neuve), annonce chiffrée par la session. Le send_id est public. */
+rule Envoi_File_Deplacee_Invitant:
+    let ct = senc(<'deplacee', 'invitant', ~mid, ~sid2, ~k2, ~seed2>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), Fr(~mid), Fr(~sid2), Fr(~k2), Fr(~seed2) ]
+  --[ DeplaceeEnvoyee(pkA, pkB, k, ~sid2, ~k2, ~seed2), CleInvitant(pkA, pkB, k) ]->
+    [ !QueueKey(~sid2, pk(~seed2)), Out(~sid2), Out(ct) ]
+
+/* §4.2 « File déplacée », réception (invitant) : conversation établie uniquement, par la session
+   authentifiée ; le contact remplace sa file d'envoi, rien d'autre. Le remplacement n'est qu'un
+   événement du modèle (DeplaceeAcceptee). */
+rule Reception_File_Deplacee_Invitant:
+    let ct = senc(<'deplacee', 'invite', mid, sid2, k2, seed2>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), In(ct) ]
+  --[ DeplaceeAcceptee(pkA, pkB, k, sid2, k2, seed2), CleInvitant(pkA, pkB, k) ]->
+    [ ]
+
+/* §4.2 « Renouvellement » (type 16), envoi (invitant) : « remplace la file où je t'écris ». */
+rule Envoi_Renouvellement_Invitant:
+    let ct = senc(<'renouvellement', 'invitant', ~mid>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), Fr(~mid) ]
+  --[ RenouvellementEnvoye(pkA, pkB, k), CleInvitant(pkA, pkB, k) ]->
+    [ Out(ct) ]
+
+/* §4.2 « Renouvellement », réception (invitant) : le contact pourra répondre par une file déplacée
+   (règle Envoi_File_Deplacee_Invitant). La limite d'une demande par 24 h n'est pas modélisée. */
+rule Reception_Renouvellement_Invitant:
+    let ct = senc(<'renouvellement', 'invite', mid>, kdf(k, pkB, pkA)) in
+    [ !SessionInvitant(cid, pkA, pkB, k), In(ct) ]
+  --[ RenouvellementAccepte(pkA, pkB, k), CleInvitant(pkA, pkB, k) ]->
+    [ ]
+
+/* ====================================================================================== */
+/* Lemmes auxiliaires (réutilisés par les suivants)                                        */
+/* ====================================================================================== */
+
+/* Ils sont écrits avec !KU (« l'attaquant sait construire ») plutôt qu'avec K, pour que
+   l'outil puisse les appliquer dès qu'une déduction de l'attaquant apparaît dans une preuve. */
+
+/* La partie privée d'une pré-clé d'invitation ne sort jamais de l'appareil. */
+lemma aux1_secret_pre_cle [reuse]:
+    "All spk #i. PreCle(spk) @ #i ==> not (Ex #x. !KU(spk) @ #x)"
+
+/* Le secret que l'invité chiffre pour une vraie pré-clé d'invitation reste inconnu. */
+lemma aux2_secret_echange [reuse]:
+    "All k spk #i #j. EchangeVers(k, pk(spk)) @ #i & PreCle(spk) @ #j
+      ==> not (Ex #x. !KU(k) @ #x)"
+
+/* Secret échangé, vu par l'invité : inconnu de l'attaquant si l'identité annoncée par
+   l'invitation est celle d'un utilisateur honnête dont la clé d'identité n'a pas été volée. */
+lemma aux3_secret_echange_invite [reuse]:
+    "All pkB pkA k A #i #h.
+        CleInvite(pkB, pkA, k) @ #i & Identite(A, pkA) @ #h
+      & not (Ex #c. Compromis(pkA) @ #c)
+      ==> not (Ex #x. !KU(k) @ #x)"
+
+/* Secret échangé, vu par l'invitant : inconnu de l'attaquant si le contact est un utilisateur
+   honnête dont la clé d'identité n'a pas été volée. */
+lemma aux4_secret_echange_invitant [reuse]:
+    "All pkA pkB k B #i #h.
+        CleInvitant(pkA, pkB, k) @ #i & Identite(B, pkB) @ #h
+      & not (Ex #c. Compromis(pkB) @ #c)
+      ==> not (Ex #x. !KU(k) @ #x)"
+
+/* ====================================================================================== */
+/* (a) Exécutabilité : le modèle n'est pas vide                                            */
+/* ====================================================================================== */
+
+/* Une poignée de main complète entre deux identités honnêtes, sans vol de clé ni fuite. */
+lemma a1_executable_poignee_de_main:
+  exists-trace
+    "Ex A B pkA pkB k spA #i #j #ha #hb.
+        ConnecteInvitant(pkA, pkB, k) @ #i
+      & ConnecteInvite(pkB, pkA, k, spA) @ #j
+      & Identite(A, pkA) @ #ha & Identite(B, pkB) @ #hb
+      & not (Ex p #r. Compromis(p) @ #r)
+      & not (Ex s #r. InvitationFuite(s) @ #r)"
+
+/* Un message applicatif de l'invité reçu par l'invitant. */
+lemma a2_executable_message:
+  exists-trace
+    "Ex pkA pkB k m #i #j.
+        MessageEnvoye(pkB, pkA, k, m) @ #i
+      & MessageRecu(pkA, pkB, k, m) @ #j
+      & not (Ex p #r. Compromis(p) @ #r)
+      & not (Ex s #r. InvitationFuite(s) @ #r)"
+
+/* Une file déplacée annoncée par l'invitant et acceptée par l'invité. */
+lemma a3_executable_file_deplacee:
+  exists-trace
+    "Ex pkA pkB k s q g #i #j.
+        DeplaceeEnvoyee(pkA, pkB, k, s, q, g) @ #i
+      & DeplaceeAcceptee(pkB, pkA, k, s, q, g) @ #j
+      & not (Ex p #r. Compromis(p) @ #r)
+      & not (Ex s2 #r. InvitationFuite(s2) @ #r)"
+
+/* Une demande de renouvellement de l'invité acceptée par l'invitant. */
+lemma a4_executable_renouvellement:
+  exists-trace
+    "Ex pkA pkB k #i #j.
+        RenouvellementEnvoye(pkB, pkA, k) @ #i
+      & RenouvellementAccepte(pkA, pkB, k) @ #j
+      & not (Ex p #r. Compromis(p) @ #r)
+      & not (Ex s #r. InvitationFuite(s) @ #r)"
+
+/* ====================================================================================== */
+/* (b) Secret des clés de file et des graines d'envoi (relais malveillant)                 */
+/* ====================================================================================== */
+
+/* Clé de session vue par l'invité. */
+lemma b1_secret_session_invite:
+    "All pkB pkA k A #i #h.
+        CleInvite(pkB, pkA, k) @ #i & Identite(A, pkA) @ #h
+      & not (Ex #c. Compromis(pkA) @ #c)
+      ==> not (Ex #x. K(kdf(k, pkB, pkA)) @ #x)"
+
+/* Clé de session vue par l'invitant. */
+lemma b2_secret_session_invitant:
+    "All pkA pkB k B #i #h.
+        CleInvitant(pkA, pkB, k) @ #i & Identite(B, pkB) @ #h
+      & not (Ex #c. Compromis(pkB) @ #c)
+      ==> not (Ex #x. K(kdf(k, pkB, pkA)) @ #x)"
+
+/* Clé de la file Q_AB (créée par l'invité, transmise dans la demande) : secrète si l'identité
+   annoncée par l'invitation est honnête et non compromise. */
+lemma b3_secret_cle_de_file_invite:
+    "All kAB pkA A #i #h.
+        SecretFile(kAB, pkA) @ #i & Identite(A, pkA) @ #h
+      & not (Ex #c. Compromis(pkA) @ #c)
+      ==> not (Ex #x. K(kAB) @ #x)"
+
+/* Clé de la file Q_BA (dans l'invitation) : secrète tant que l'invitation n'a pas fuité. */
+lemma b4_secret_cle_de_file_invitation:
+    "All pkA sid kBA spkPub #i.
+        InvitationCreee(pkA, sid, kBA, spkPub) @ #i
+      & not (Ex #f. InvitationFuite(sid) @ #f)
+      ==> not (Ex #x. K(kBA) @ #x)"
+
+/* Graines d'envoi de la poignée de main (s_A, s_B) : jamais transmises, toujours secrètes. */
+lemma b5_secret_graines_poignee_de_main:
+    "All g #i. GraineEnvoi(g) @ #i ==> not (Ex #x. K(g) @ #x)"
+
+/* Graine d'envoi et clé de file transmises dans une annonce « file déplacée » : secrètes si le
+   contact est honnête et que sa clé d'identité n'a pas été volée. */
+lemma b6_secret_file_deplacee:
+    "All pkX pkP k s q g P #i #h.
+        DeplaceeEnvoyee(pkX, pkP, k, s, q, g) @ #i & Identite(P, pkP) @ #h
+      & not (Ex #c. Compromis(pkP) @ #c)
+      ==> not (Ex #x. K(g) @ #x) & not (Ex #x. K(q) @ #x)"
+
+/* Contenu d'un message applicatif : secret dans les mêmes conditions. */
+lemma b7_secret_message:
+    "All pkX pkP k m P #i #h.
+        MessageEnvoye(pkX, pkP, k, m) @ #i & Identite(P, pkP) @ #h
+      & not (Ex #c. Compromis(pkP) @ #c)
+      ==> not (Ex #x. K(m) @ #x)"
+
+/* ====================================================================================== */
+/* (c) Accord à la fin de la poignée de main (relais malveillant)                          */
+/* ====================================================================================== */
+
+/* Quand l'invitant accepte une demande qui porte l'identité pkB d'un utilisateur honnête non
+   compromis, cet utilisateur a bien envoyé cette demande, pour cette identité d'invitant, avec le
+   même secret de session, la même file de retour et la même clé d'envoi. */
+lemma c1_accord_invitant [hide_lemma=aux3_secret_echange_invite]:
+    "All pkA pkB k sAB kAB spB B #a #h.
+        InvitantAccepte(pkA, pkB, k, sAB, kAB, spB) @ #a & Identite(B, pkB) @ #h
+      & not (Ex #c. Compromis(pkB) @ #c)
+      ==> (Ex #j. InviteDemande(pkB, pkA, k, sAB, kAB, spB) @ #j & #j < #a)"
+
+/* « Contact connecté » chez l'invitant vient toujours après l'acceptation d'une demande de ce
+   contact, avec le même secret de session. Avec c1 : quand l'invitant voit « contact connecté »,
+   c'est avec le détenteur de l'identité affichée. */
+lemma c1b_connecte_apres_acceptation:
+    "All pkA pkB k #i.
+        ConnecteInvitant(pkA, pkB, k) @ #i
+      ==> (Ex sAB kAB spB #a. InvitantAccepte(pkA, pkB, k, sAB, kAB, spB) @ #a & #a < #i)"
+
+/* Quand l'invité voit « contact connecté », le détenteur de l'identité annoncée par
+   l'invitation (honnête, non compromis) a bien accepté SA demande : même secret de session, et
+   la clé d'envoi enregistrée sur Q_AB est celle que l'invitant a tirée. */
+lemma c2_accord_invite:
+    "All pkB pkA k spA A #i #h.
+        ConnecteInvite(pkB, pkA, k, spA) @ #i & Identite(A, pkA) @ #h
+      & not (Ex #c. Compromis(pkA) @ #c)
+      ==> (Ex #j. InvitantRepond(pkA, pkB, k, spA) @ #j & #j < #i)"
+
+/* Authenticité d'un message applicatif reçu. */
+lemma c3_authenticite_message:
+    "All pkX pkP k m P #i #h.
+        MessageRecu(pkX, pkP, k, m) @ #i & Identite(P, pkP) @ #h
+      & not (Ex #c. Compromis(pkP) @ #c)
+      ==> (Ex #j. MessageEnvoye(pkP, pkX, k, m) @ #j & #j < #i)"
+
+/* ====================================================================================== */
+/* (d) Une file déplacée (et un renouvellement) n'est acceptée que du contact              */
+/* ====================================================================================== */
+
+lemma d1_file_deplacee_vient_du_contact:
+    "All pkX pkP k s q g P #i #h.
+        DeplaceeAcceptee(pkX, pkP, k, s, q, g) @ #i & Identite(P, pkP) @ #h
+      & not (Ex #c. Compromis(pkP) @ #c)
+      ==> (Ex #j. DeplaceeEnvoyee(pkP, pkX, k, s, q, g) @ #j & #j < #i)"
+
+lemma d2_renouvellement_vient_du_contact:
+    "All pkX pkP k P #i #h.
+        RenouvellementAccepte(pkX, pkP, k) @ #i & Identite(P, pkP) @ #h
+      & not (Ex #c. Compromis(pkP) @ #c)
+      ==> (Ex #j. RenouvellementEnvoye(pkP, pkX, k) @ #j & #j < #i)"
+
+/* ====================================================================================== */
+/* (f) Rejeu et reprise après coupure (poignée de main)                                    */
+/* ====================================================================================== */
+
+/* Une invitation ne fait traiter qu'une demande, quoi que rejoue le réseau ou le relais. */
+lemma f1_une_demande_par_invitation:
+    "All sid k1 k2 #i #j.
+        DemandeTraiteeSur(sid, k1) @ #i & DemandeTraiteeSur(sid, k2) @ #j ==> #i = #j"
+
+/* La demande d'un invité honnête (clé d'identité non volée) n'ouvre jamais deux fois la même
+   session chez l'invitant, même présentée à une autre invitation du même invitant. */
+lemma f2_demande_jamais_acceptee_deux_fois [hide_lemma=aux3_secret_echange_invite, hide_lemma=aux4_secret_echange_invitant]:
+    "All pkA pkB k s1 q1 p1 s2 q2 p2 B #i #j #h.
+        InvitantAccepte(pkA, pkB, k, s1, q1, p1) @ #i
+      & InvitantAccepte(pkA, pkB, k, s2, q2, p2) @ #j
+      & Identite(B, pkB) @ #h
+      & not (Ex #c. Compromis(pkB) @ #c)
+      ==> #i = #j"
+
+/* « Contact connecté » n'est émis qu'une fois par contact. */
+lemma f3_connecte_une_seule_fois:
+    "All cid #i #j. Connecte(cid) @ #i & Connecte(cid) @ #j ==> #i = #j"
+
+/* ====================================================================================== */
+/* (g) Ce que garantit un relais honnête                                                   */
+/* ====================================================================================== */
+
+/* Une file n'accepte qu'un dépôt non signé (§3.1, usage unique §4.1). */
+lemma g1_relais_honnete_un_depot_non_signe:
+    "All sid b1 b2 #i #j.
+        DepotNonSigne(sid, b1) @ #i & DepotNonSigne(sid, b2) @ #j ==> #i = #j"
+
+/* Un dépôt signé accepté sous une clé d'envoi de la poignée de main (graine jamais transmise)
+   a été émis, pour cette file, par le client qui détient la graine. */
+lemma g2_relais_honnete_depot_signe_vient_du_contact:
+    "All sid blob g #i #s.
+        DepotSigne(sid, blob, pk(g)) @ #i & GraineEnvoi(g) @ #s
+      ==> (Ex #j. Depose(sid, blob) @ #j & #j < #i)"
+
+/* Exécutabilité de l'automate : sur la file d'une invitation, le relais honnête accepte un
+   dépôt non signé puis un dépôt signé, et l'invitant se voit connecté. */
+lemma g3_executable_relais_honnete:
+  exists-trace
+    "Ex sid b1 b2 sp spkPub pkA pkB #i #j #c.
+        DepotNonSigne(sid, b1) @ #i
+      & DepotSigne(sid, b2, sp) @ #j
+      & ConnecteInvitantSur(sid, spkPub, pkA, pkB) @ #c
+      & not (Ex p #r. Compromis(p) @ #r)
+      & not (Ex s #r. InvitationFuite(s) @ #r)"
+
+/* ====================================================================================== */
+/* (e) Invitation interceptée : refus ou numéros de sécurité différents                    */
+/* ====================================================================================== */
+
+/* Non-vacuité : l'attaquant qui a lu le lien PEUT se substituer à l'invité (menace A6).
+   L'invitant est alors connecté à une identité qui n'est celle d'aucun utilisateur honnête :
+   le numéro de sécurité qu'il voit n'est pas celui qu'il aurait avec l'invité voulu. */
+lemma e1_substitution_possible_mais_visible:
+  exists-trace
+    "Ex pkA pkE k #i.
+        ConnecteInvitant(pkA, pkE, k) @ #i
+      & not (Ex X #h. Identite(X, pkE) @ #h)
+      & not (Ex p #c. Compromis(p) @ #c)"
+
+/* Pas d'homme du milieu invisible : si les deux côtés voient chacun l'identité honnête et non
+   compromise de l'autre (numéros de sécurité identiques des deux côtés), l'attaquant ne connaît
+   la clé de session d'aucun des deux. Avec c1 et c2 : chacun est bien en session avec l'autre. */
+lemma e3_pas_d_intermediaire_invisible:
+    "All A B pkA pkB kA kB spA #i #j #ha #hb.
+        ConnecteInvitant(pkA, pkB, kA) @ #i
+      & ConnecteInvite(pkB, pkA, kB, spA) @ #j
+      & Identite(A, pkA) @ #ha & Identite(B, pkB) @ #hb
+      & not (Ex #c. Compromis(pkA) @ #c)
+      & not (Ex #c. Compromis(pkB) @ #c)
+      ==> not (Ex #x. K(kdf(kA, pkB, pkA)) @ #x) & not (Ex #x. K(kdf(kB, pkB, pkA)) @ #x)"
+
+/* Point relevé (voir README) : la file d'une invitation n'est pas liée à sa pré-clé. Un
+   attaquant qui a lu deux invitations du même invitant peut faire aboutir la demande d'un
+   invité, faite sur l'invitation 1 (file sid1), dans le contact de l'invitation 2 (file sid2).
+   Les identités restent les bonnes (c1, c2) : ce n'est pas un homme du milieu. */
+lemma e4_demande_acceptee_sur_une_autre_invitation:
+  exists-trace
+    "Ex pkA pkB sid1 sid2 kBA1 spkPub k spA #c #j #i.
+        InvitationCreee(pkA, sid1, kBA1, spkPub) @ #c
+      & ConnecteInviteSur(sid1, spkPub, pkB, pkA) @ #j
+      & ConnecteInvite(pkB, pkA, k, spA) @ #j
+      & ConnecteInvitantSur(sid2, spkPub, pkA, pkB) @ #i
+      & ConnecteInvitant(pkA, pkB, k) @ #i
+      & not (sid1 = sid2)
+      & not (Ex p #r. Compromis(p) @ #r)"
+
+/* Lemmes auxiliaires de e2. Ils sont placés ici, à la fin du fichier, parce qu'un lemme
+   réutilisable s'applique à tous ceux qui le suivent et ralentit leurs preuves. */
+
+/* Une pré-clé du magasin ne sert qu'une fois (règle B6). */
+lemma aux5_pre_cle_usage_unique [reuse]:
+    "All spk s1 p1 k1 s2 p2 k2 #i #j.
+        PreCleUtilisee(spk, s1, p1, k1) @ #i & PreCleUtilisee(spk, s2, p2, k2) @ #j
+      ==> #i = #j"
+
+/* Un invitant connecté sur une file a consommé la pré-clé retenue, pour ce contact. */
+lemma aux6_invitant_connecte_a_consomme [reuse]:
+    "All sid spk pkA pkP #i.
+        ConnecteInvitantSur(sid, pk(spk), pkA, pkP) @ #i
+      ==> (Ex k #a. PreCleUtilisee(spk, sid, pkP, k) @ #a)"
+
+/* Le secret que l'invitant tire d'une demande a été chiffré pour cette pré-clé par un invité
+   honnête, ou bien l'attaquant le connaît (c'est lui qui a fabriqué la demande). */
+lemma aux6b_origine_du_secret_recu [reuse, hide_lemma=aux3_secret_echange_invite, hide_lemma=aux4_secret_echange_invitant]:
+    "All spk sid pkB k #a.
+        PreCleUtilisee(spk, sid, pkB, k) @ #a
+      ==> (Ex #y. !KU(k) @ #y) | (Ex #b. EchangeVers(k, pk(spk)) @ #b)"
+
+/* Un invité connecté après avoir chiffré pour une vraie pré-clé : l'invitant a consommé cette
+   pré-clé pour cet invité-là. */
+lemma aux7_invite_connecte_pre_cle_consommee [reuse, hide_lemma=aux3_secret_echange_invite, hide_lemma=aux4_secret_echange_invitant]:
+    "All sid spk pkB pkA2 #j #c.
+        ConnecteInviteSur(sid, pk(spk), pkB, pkA2) @ #j & PreCle(spk) @ #c
+      ==> (Ex sidX k #a. PreCleUtilisee(spk, sidX, pkB, k) @ #a)"
+
+/* Sur une même invitation (même file, même pré-clé), si l'invitant ET un invité se voient tous
+   deux connectés, alors l'invitant est connecté à cet invité-là. Donc si l'attaquant a pris la
+   place de l'invité sur cette invitation, l'invité n'aboutit jamais (refus). */
+lemma e2_invitation_un_seul_contact:
+    "All sid spkPub pkA pkP pkB pkA2 #i #j.
+        ConnecteInvitantSur(sid, spkPub, pkA, pkP) @ #i
+      & ConnecteInviteSur(sid, spkPub, pkB, pkA2) @ #j
+      ==> pkP = pkB"
+
+
+end

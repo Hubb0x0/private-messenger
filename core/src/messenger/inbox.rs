@@ -254,6 +254,13 @@ impl Messenger {
         now: u64,
         events: &mut Vec<Event>,
     ) -> Result<Option<Event>> {
+        // Une demande ne vaut que pour l'invitation dont elle vise les pré-clés : déplacée par le relais
+        // dans la file d'une autre invitation (ou d'un contact établi), elle est ignorée sans rien
+        // consommer ni alerter.
+        let own = self.contacts.get(id).and_then(|c| c.bundle.as_ref());
+        if self.client.targets_foreign_prekeys(wire, own) {
+            return Ok(None);
+        }
         let plain = match self.client.decrypt(id, wire) {
             Ok(plain) => plain,
             // Alerte locale uniquement : aucune action vers le réseau.

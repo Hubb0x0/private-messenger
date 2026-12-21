@@ -24,6 +24,7 @@ use pm_core::invitation::Invitation;
 use pm_core::keys::KdfParams;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::messenger::{Event, Messenger, RelayAddress, RelayLink};
+use pm_core::queue::{open_blob, seal_blob};
 use pm_core::secrets::{AuthKey, DeviceSecret, Identity, Passphrase};
 use pm_core::session::ContactId;
 use pm_core::store::Store;
@@ -60,6 +61,8 @@ struct Hostile {
     /// Identifiants de blobs inventés par le relais (leur acquittement est absorbé).
     next_fake: u8,
     bogus: Option<Bogus>,
+    /// File de dépôt dont le relais retient les dépôts : enregistrés, acquittés, jamais livrés.
+    withhold: Option<SendId>,
 }
 
 impl Hostile {
@@ -81,6 +84,7 @@ impl Hostile {
             inject: HashMap::new(),
             next_fake: 0,
             bogus: None,
+            withhold: None,
         }
     }
 
@@ -125,7 +129,12 @@ impl RelayLink for Hostile {
         self.wire.push(signed.encode().to_vec());
 
         match &command {
-            Command::Send { send_id, blob } => self.recorded.push((*send_id, blob.clone())),
+            Command::Send { send_id, blob } => {
+                self.recorded.push((*send_id, blob.clone()));
+                if self.withhold == Some(*send_id) {
+                    return Ok(Response::Ok);
+                }
+            }
             Command::Recv { recv_id, .. } => {
                 if let Some(bogus) = self.bogus.take() {
                     return Ok(match bogus {
@@ -462,4 +471,50 @@ fn stealing_current_state_does_not_reveal_past_messages() {
     // Les pré-clés de l'invitation n'existent plus nulle part : impossible de rejouer l'établissement.
     assert_eq!(stolen.client_mut().stored_prekeys(), 0);
     assert_eq!(s.alice.client_mut().stored_prekeys(), 0);
+}
+
+/// Cas 5 (relevé par le modèle formel, `formal/README.md` §6 point 1) : l'attaquant tient le relais et a
+/// lu **deux** invitations d'Alice (il a donc les deux clés de file). Il retient la demande que Bob
+/// dépose pour l'invitation 1, la rescelle pour la file de l'invitation 2 et l'y livre. Les pré-clés de
+/// l'appareil étant communes à toutes les invitations en attente, la demande se déchiffrait : Bob
+/// apparaissait dans le contact prévu pour quelqu'un d'autre. Une demande qui ne vise pas les pré-clés
+/// de **cette** invitation doit être ignorée, sans rien consommer : livrée ensuite dans la bonne file,
+/// elle aboutit normalement.
+#[test]
+fn a_request_moved_to_another_invitation_is_ignored() {
+    let mut net = Hostile::new();
+    let mut alice = Messenger::new(&Identity::generate().unwrap()).unwrap();
+    let mut bob = Messenger::new(&Identity::generate().unwrap()).unwrap();
+    let first = alice
+        .create_invitation(&mut net, &relay(RELAY_A), NOW)
+        .unwrap();
+    let second = alice
+        .create_invitation(&mut net, &relay(RELAY_A), NOW)
+        .unwrap();
+
+    net.withhold = Some(*first.send_id());
+    bob.accept_invitation(&mut net, &first, &relay(RELAY_B), "Alice", NOW)
+        .unwrap();
+    let (queue, request) = net.recorded.last().cloned().unwrap();
+    assert_eq!(&queue, first.send_id());
+    let wire = open_blob(first.queue_key(), first.send_id(), &request).unwrap();
+    let moved = seal_blob(second.queue_key(), second.send_id(), &wire).unwrap();
+    net.inject(second.send_id(), moved);
+
+    let events = alice.poll(&mut net, NOW).unwrap();
+    assert!(
+        events.is_empty(),
+        "demande acceptée sur une autre invitation : {events:?}"
+    );
+    assert_eq!(alice.pending_invitations(), 2);
+    assert!(alice.contacts().is_empty());
+
+    // Rien n'a été consommé : la même demande, livrée dans sa file, aboutit.
+    net.inject(first.send_id(), request);
+    let events = alice.poll(&mut net, NOW).unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [Event::ContactRequested { .. }]
+    ));
+    assert_eq!(alice.pending_invitations(), 1);
 }

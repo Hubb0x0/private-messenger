@@ -1776,3 +1776,19 @@ Notes : test de liaison et tests Kotlin écrits avant le code mais compilés ave
 Écart par rapport à l'étude : secret d'appareil non réenveloppé (DECISIONS). Reste pour les appareils :
 destruction réelle des clés, durée de création d'une clé, mises à jour du système (DEVICE_TESTING §15).
 
+## Tout coder en local — B7 : vérification formelle, premier modèle (1-à-1) ; RT-22
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : modèle Tamarin `formal/one_to_one.spthy` (invitation, poignée de main, message, « file
+déplacée », « renouvellement », relais malveillant) et `formal/README.md` (correspondance avec
+PROTOCOL.md, abstractions, limites, résultats). Point relevé par le modèle (demande d'invitation
+détournée vers une autre invitation) : test d'attaque sur le code, puis correction. PROTOCOL.md corrigé
+là où il s'écartait du code.
+Risques sécurité : croire prouvé ce qui ne l'est pas (README : libsignal abstrait en canal idéal, pas de
+groupes, pas d'absence de lien, pas de conformité du code) ; correction RT-22 qui casserait une reprise
+de poignée de main (tests de reprise et de relais hostile verts).
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz n.a. (aucun nouveau format) Tamarin ✅ (35 lemmes, deux exécutions) revue ✅ démo ✅ (sortie de l'outil recopiée dans `formal/README.md`). **Vérifié en local, CI et émulateur à faire.**
+Boucle : une reprise depuis l'étape 4 (test statistique du facteur, échec par hasard : DECISIONS).
+Notes : 35 lemmes « verified », aucun « falsified » ; exécution refaite à part (302 s, code 0). Test
+RT-22 **vu en échec** avant la correction. Le modèle décrit le code d'avant la correction et n'a pas été
+réécrit. Second modèle de l'étude (ProVerif, absence de lien) et groupes : non faits (hors demande).
+

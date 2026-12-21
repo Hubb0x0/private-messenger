@@ -1,9 +1,10 @@
-# Protocole — v0 (brouillon de conception)
+# Protocole
 
-Ce document décrit le protocole pour les auditeurs. **v0 = conception**, rien n'est encore implémenté :
-chaque section indique la tâche qui l'implémentera. Toute divergence entre le code et ce document est un
-défaut (checklist de revue, section 7). Les valeurs numériques marquées *(provisoire)* seront figées à
-l'implémentation et consignées dans `DECISIONS.md`.
+Ce document décrit le protocole pour les auditeurs. Il a commencé comme un brouillon de conception ;
+**toutes les sections sont aujourd'hui implémentées**, sauf mention contraire dans la section elle-même.
+Toute divergence entre le code et ce document est un défaut (checklist de revue, section 7). Les valeurs
+numériques sont consignées dans `DECISIONS.md`. Un premier modèle formel du 1-à-1 (§3, §4) est dans
+`formal/` ; il a servi à corriger plusieurs phrases de ce document.
 
 Conventions : « DOIT / NE DOIT PAS » au sens de la RFC 2119. Entiers en big-endian.
 
@@ -213,8 +214,16 @@ Invitation v2 = version u8 (= 2)
 - **Clé de file** : c'est un secret **partagé avec le seul contact** ; elle voyage dans l'invitation (canal
   choisi par l'utilisateur) ou chiffrée de bout en bout dans la demande, jamais vers le relais. Quiconque
   intercepte le lien avant Bob peut s'y substituer : le numéro de sécurité le révèle (§2, menace A6).
-- **Usage unique** garanti par le relais : une file n'accepte qu'un seul dépôt non signé. Il n'y a donc pas
-  de champ `nonce`. Une seconde acceptation est refusée et l'accepteur détruit aussitôt sa file de réponse.
+- **Usage unique** : assuré par le **client** de l'invitant, même face à un relais malveillant — une
+  invitation ne fait traiter qu'une demande (son état « invité » et ses pré-clés sont consommés et
+  effacés ; lemmes `f1`, `f2` du modèle formel). Le relais honnête ajoute seulement que le second
+  déposant est refusé tout de suite (une file n'accepte qu'un dépôt non signé), et l'accepteur détruit
+  alors sa file de réponse. Il n'y a donc pas de champ `nonce`.
+- **Une demande ne vaut que pour son invitation.** Les pré-clés d'un appareil sont communes à toutes ses
+  invitations en attente ; l'invitant DOIT donc ignorer, sans rien consommer ni alerter, un message
+  PreKey qui vise des pré-clés encore détenues autres que celles du bundle de l'invitation (ou du
+  contact) dont il relève la file. Sans cela, quelqu'un qui a lu deux invitations du même invitant
+  pouvait faire aboutir la demande faite pour l'une dans le contact de l'autre (red team RT-22).
 - **Expiration** : vérifiée par l'accepteur (`Expired`) ; l'invitant détruit la file (`DEL`) au premier
   relevé après expiration. Le relais l'aurait de toute façon supprimée après inactivité.
 
@@ -244,7 +253,12 @@ type 16 renouvellement: (vide)
 4. Bob relève `Q_AB`, enregistre `s_A` (`KEY`) et dépose dans `Q_BA`, **signé** par `s_B`, le message
    **prêt**. Événement local `ContactConnected`.
 5. Alice reçoit **prêt** : `ContactConnected`. Les messages applicatifs ne sont acceptés et envoyés qu'à
-   partir de cet état (`NotReady` sinon).
+   partir de cet état (`NotReady` sinon). Un message applicatif du contact reçu alors que « prêt »
+   manque encore (perdu, ou arrivé après) vaut « prêt » : il prouve la même chose, la session du
+   contact (relecture indépendante, M5).
+
+Une demande ou une « file déplacée » dont le `send_id` est déjà celui d'une autre file d'envoi de
+l'appareil est ignorée (relecture indépendante, M2) : deux contacts ne partagent jamais une file.
 
 **Reprise après coupure** (plan de travail, partie 4). Une étape de la poignée de main comporte des
 commandes vers un ou deux relais ; le réseau peut tomber entre deux d'entre elles, ou après qu'un relais a
@@ -676,7 +690,7 @@ réglage). Les **réveils groupés** (UnifiedPush) sont une option, **désactiv�
 ### 11.1 Relais de réveil
 
 Binaire distinct (`pm-wake`), joint par Tor, même cadre de blocs (§5) et même session (`HELLO`, nonce,
-signature sur `"pm-relay-v1" ‖ nonce ‖ cmd ‖ corps`, preuve de travail §9) que le relais de messages. Le
+signature sur `"pm-relay-v2" ‖ nonce ‖ cmd ‖ corps` comme au §3.2, preuve de travail §9) que le relais de messages. Le
 relais de messages répond `ERR refusé` à toute commande de réveil ; le relais de réveil répond `ERR
 refusé` à toute commande de file. Le client refuse un relais de réveil qui héberge l'une de ses files ou
 qui est son relais par défaut.

@@ -780,3 +780,11 @@ par `tests/courier_deps.rs`, mémoire vérifiée par `tests/courier_process.rs`)
 - Réveil d'un contact : difficulté annoncée au-delà de `MAX_WAKE_POW_BITS` (22) refusée sans calcul,
   délai total `WAKE_TIMEOUT` (15 s) : un relais de réveil hostile choisi par un contact ne peut pas geler
   l'application (red team RT-04).
+
+## Vérification formelle (`formal/`, jamais livré)
+
+Premier modèle Tamarin du 1-à-1 (`formal/one_to_one.spthy`, B7) : invitation, poignée de main, message,
+« file déplacée », « renouvellement », face à un relais entièrement malveillant. 35 lemmes vérifiés par
+l'outil (Tamarin 1.10.0, Maude 3.5), aucun falsifié. Ce que le modèle représente, ce qu'il abstrait
+(libsignal est un canal authentifié idéal) et ce qu'il ne prouve pas : `formal/README.md`. Aucun code
+de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dans la CI.

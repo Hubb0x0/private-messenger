@@ -525,3 +525,13 @@ téléphone déverrouillé ou accès système), sans pouvoir réécrire le keyst
   d'effacements. Rien ne sort de l'appareil.
 - **Non vérifié sur appareil** : destruction réelle d'une clé du keystore (StrongBox, TEE), comportement
   après une mise à jour du système, durée de création d'une clé à chaque avance.
+
+## Demande d'invitation détournée (RT-22) et modèle formel (B7)
+
+Un attaquant qui tient le relais et a lu deux invitations du même invitant ne peut plus faire aboutir
+la demande de l'une dans le contact de l'autre (corrigé, `docs/REDTEAM.md` RT-22). La limite documentée
+de l'invitation reste : qui lit le lien avant l'invité peut prendre sa place, et seul le numéro de
+sécurité le révèle. Le modèle formel (`formal/`) établit, pour le 1-à-1 et dans ses abstractions, le
+secret des clés de file, des graines d'envoi et des messages, et l'accord des deux côtés en fin de
+poignée de main, face à un relais malveillant. Il ne dit rien du temps, des volumes, de la
+disponibilité, des groupes, ni de la conformité du code au modèle.

@@ -2139,3 +2139,19 @@ dont le message détaille chaque tâche. B2, B3, B6, B7 et l'étude C ont chacun
   affirme que l'ancienne copie porte une époque plus petite que celle vue par l'appareil. Le fait de
   départ reste vérifié dans le test (le contact supprimé réapparaît).
 
+## Tout coder en local — B7 : vérification formelle (premier modèle, 1-à-1)
+
+- **Outils, hors du dépôt et hors du build** : Tamarin 1.10.0 (GPL-3.0) et Maude 3.5 (GPL-2.0), binaires
+  des publications officielles, installés dans un dossier temporaire. Ce ne sont pas des dépendances
+  du projet : rien n'est lié, livré ni lancé par la CI. Le modèle (`formal/one_to_one.spthy`) est un
+  texte sous la licence du projet.
+- Le modèle a été écrit par un sous-agent, puis l'exécution refaite à part (même fichier, mêmes 35
+  lemmes vérifiés).
+- **RT-22** (révélé par le lemme `e4`) : corrigé par une comparaison d'identifiants de pré-clés avant
+  le déchiffrement (`Client::targets_foreign_prekeys`) ; les identifiants sont lus par libsignal
+  (`PreKeySignalMessage`, `PreKeyBundle`), aucun calcul cryptographique n'est ajouté. Le modèle n'a pas
+  été réécrit après la correction (dit dans `formal/README.md`).
+- PROTOCOL.md corrigé là où le modèle a montré un écart avec le code : en-tête (« rien n'est
+  implémenté » était faux), usage unique (assuré par le client), règles M5 et M2, préfixe de signature
+  du §11.1 (`pm-relay-v1` était une erreur du texte ; le code n'a que `pm-relay-v2`).
+

@@ -144,7 +144,7 @@ Détail et tests dans `docs/REDTEAM.md` (21 constats numérotés, plus la relect
 | — | Boîte de groupe déplacée : un membre ajouté après le déplacement dépose d'abord dans l'ancienne boîte | Limite documentée (PROTOCOL §8). |
 | — | Image Docker du relais non reproductible ; recette F-Droid non testée ; jeu d'APK pour Accrescent absent | `docs/DISTRIBUTION.md`. |
 | — | Accessibilité et anglais : jamais essayés avec TalkBack sur un appareil ; traduction non relue par une personne de langue maternelle anglaise | `docs/ACCESSIBILITY.md`. |
-| — | Vérification formelle de la partie maison du protocole : non faite | Étude : `docs/studies/P5_2_VERIFICATION_FORMELLE.md`. |
+| — | Vérification formelle de la partie maison du protocole : **premier modèle seulement** (1-à-1, Tamarin, 35 lemmes vérifiés) ; groupes, absence de lien et conformité du code non couverts | `formal/README.md` (abstractions, limites, points relevés) ; étude : `docs/studies/P5_2_VERIFICATION_FORMELLE.md`. |
 | — | Ancienneté du correctif de l'OS, clavier tiers, service d'accessibilité : seulement signalés | Hors périmètre du modèle de menace (appareil compromis). |
 
 ## 4 bis A. Relecture indépendante et découpage (suite du plan, partie B)

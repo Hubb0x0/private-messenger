@@ -396,6 +396,29 @@ impl Client {
         Ok(wire)
     }
 
+    /// Vrai si `wire` est un message `PreKey` qui vise des pré-clés encore détenues **autres** que
+    /// celles de `own` (le bundle de l'invitation du contact qui le reçoit, s'il en a encore un). Les
+    /// pré-clés de l'appareil sont communes à toutes les invitations en attente : sans ce contrôle,
+    /// une demande préparée pour une invitation se déchiffrerait dans la file d'une autre (relevé par
+    /// le modèle formel, `formal/README.md`). Aucun calcul cryptographique : comparaison d'identifiants.
+    pub fn targets_foreign_prekeys(&self, wire: &[u8], own: Option<&PublicKeyBundle>) -> bool {
+        let Ok(WireKind::PreKey) = parse_wire(wire) else {
+            return false;
+        };
+        let Some(Ok(m)) = wire.get(1..).map(PreKeySignalMessage::try_from) else {
+            return false;
+        };
+        let (signed, kyber) = (m.signed_pre_key_id(), m.kyber_pre_key_id());
+        let live = self.signed.contains(signed) && kyber.is_some_and(|k| self.kyber.contains(k));
+        if !live {
+            return false;
+        }
+        let own_ids = own
+            .and_then(|b| b.to_libsignal().ok())
+            .and_then(|b| Some((b.signed_pre_key_id().ok()?, b.kyber_pre_key_id().ok()?)));
+        own_ids != kyber.map(|k| (signed, k))
+    }
+
     /// Déchiffre un message filaire reçu du contact.
     pub fn decrypt(&mut self, contact: &ContactId, wire: &[u8]) -> Result<Vec<u8>> {
         let kind = parse_wire(wire)?;
