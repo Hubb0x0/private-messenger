@@ -1675,3 +1675,16 @@ Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz ✅
 Notes : les deux candidats ont tenu 10 min de fuzzing, arithmétique vérifiée. `opus-rs` écarté : son
 code publié est plein d'`unsafe`, contrairement à son README. `ruopus` retenu : aucun `unsafe` compilé
 pour arm64, aucune dépendance. L'heure de fuzzing par candidat proposée dans l'étude n'a pas été faite.
+
+## Tout coder en local — B2 : verrouillage d'urgence
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : `AppModel.emergencyLock` (fermeture immédiate du coffre, état effacé, fin du processus principal) ;
+geste « trois appuis sur volume bas » (`PanicGesture`, `MainActivity.onKeyDown`) ; bouton de la
+notification du facteur (`EmergencyLockReceiver`, non exporté) ; bouton et explication dans les
+réglages. Fichiers : `EmergencyLock.kt`, `AppModel.kt`, `PmApplication.kt`, `MainActivity.kt`,
+`FacteurService.kt`, manifeste, textes, tests `AppTest`, `PanicGestureTest`.
+Risques sécurité : aucune donnée effacée ; récepteur non exporté, intention immuable sans donnée ; les
+clés ne quittent vraiment la mémoire que par la mort du processus (zéroïsation Rust au mieux avant).
+Résultat boucle : build ✅ tests ✅ (Robolectric) clippy n.a. (aucun Rust) audit n.a. semgrep ✅ fuzz n.a. revue ✅ démo ⏳ (appareil : DEVICE_TESTING §10)
+Notes : tests écrits avec le code (non vus en échec avant). « Aucune clé en mémoire » repose sur la fin
+du processus : vérifiable seulement sur appareil. Geste choisi par moi (volume bas ×3) : à confirmer.

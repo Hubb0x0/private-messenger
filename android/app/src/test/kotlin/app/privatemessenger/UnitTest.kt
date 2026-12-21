@@ -10,6 +10,25 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+class PanicGestureTest {
+    @org.junit.Test
+    fun only_three_presses_inside_the_window_complete_the_gesture() {
+        var now = 0L
+        val g = PanicGesture { now }
+        org.junit.Assert.assertFalse(g.press())
+        now += 700
+        org.junit.Assert.assertFalse(g.press())
+        now += 900 // 1 600 ms depuis le premier : trop lent
+        org.junit.Assert.assertFalse(g.press())
+        now += 500 // les trois derniers tiennent en 1 400 ms
+        org.junit.Assert.assertTrue(g.press())
+        // Le compteur repart de zéro.
+        org.junit.Assert.assertFalse(g.press())
+        org.junit.Assert.assertFalse(g.press())
+        org.junit.Assert.assertTrue(g.press())
+    }
+}
+
 class UnitTest {
     /** Keystore de test : clé AES en mémoire, ou refus de création comme Android 14 sans verrouillage d'écran. */
     private class FakeWrapKeys(private val refuse: Boolean) : WrapKeys {

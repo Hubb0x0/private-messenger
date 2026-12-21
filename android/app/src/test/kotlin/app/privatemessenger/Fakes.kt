@@ -589,6 +589,13 @@ class TestApplication : PmApplication() {
     var microphoneGivenBack = 0
     var clock = 0L
 
+    /** Nombre de fins du processus principal demandées (verrouillage d'urgence). */
+    var ended = 0
+
+    override fun endMainProcess() {
+        ended++
+    }
+
     /** Clavier et services d'accessibilité « actifs sur le téléphone » (aucun par défaut). */
     var threats = LocalThreats.NONE
 

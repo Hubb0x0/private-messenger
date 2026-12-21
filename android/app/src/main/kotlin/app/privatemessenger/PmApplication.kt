@@ -41,7 +41,20 @@ open class PmApplication : Application() {
             mediaDispatcher(),
             createVoice(media),
             createThreats(),
+            { endMainProcess() },
         )
+    }
+
+    /**
+     * Fin du processus principal (verrouillage d'urgence) : la tâche quitte les applications récentes,
+     * puis le processus est tué — sa mémoire est rendue au système. Le facteur et le bac à sable sont
+     * d'autres processus : ils ne sont pas touchés. Remplacé dans les tests.
+     */
+    protected open fun endMainProcess() {
+        runCatching {
+            getSystemService(android.app.ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+        }
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /** Textes affichés : ressources de l'application, dans sa langue (y compris dans les tests). */

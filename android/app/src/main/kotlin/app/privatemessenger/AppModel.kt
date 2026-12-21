@@ -176,6 +176,8 @@ class AppModel(
     private val voice: VoiceKit? = null,
     /** Clavier et services d'accessibilité actifs sur le téléphone. */
     private val threats: LocalThreatSource? = null,
+    /** Termine le processus principal après un verrouillage d'urgence (sa mémoire est rendue au système). */
+    private val endProcess: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -386,6 +388,26 @@ class AppModel(
             runCatching { b.syncCourier(mode) }
             b.close()
         }
+    }
+
+    /**
+     * Verrouillage d'urgence : ferme le coffre **tout de suite** (sans confier la table au facteur ni
+     * attendre les appels en cours), efface l'état affiché, retire la notification de message, puis
+     * termine le processus principal : les clés ne restent pas en mémoire. Aucune donnée n'est effacée ;
+     * la prochaine ouverture demande la phrase de passe. Sans coffre ouvert : termine seulement le
+     * processus.
+     */
+    fun emergencyLock() {
+        val b = backend
+        if (b != null) {
+            backend = null
+            loops.forEach { it.cancel() }
+            loops = emptyList()
+            hideState()
+            runCatching { b.close() }
+        }
+        notifier?.clearMessages()
+        endProcess()
     }
 
     /** Verrouillage automatique : toujours la fermeture du coffre. */

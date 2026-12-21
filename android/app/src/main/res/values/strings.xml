@@ -257,6 +257,10 @@
     <string name="notif_new_message">New message</string>
     <string name="notif_possible_message">Possible new message</string>
     <string name="notif_courier_title">Courier active</string>
+    <string name="notif_emergency_lock">Lock now</string>
+    <string name="settings_emergency_title">Emergency lock</string>
+    <string name="settings_emergency_text">Press “volume down” three times quickly, on any screen, or use the “Lock now” button of the permanent notification: the vault closes at once and the app stops, so no key stays in memory. Nothing is erased; you will need your passphrase to come back.</string>
+    <string name="settings_emergency_button">Lock now (emergency)</string>
     <string name="notif_courier_text">Encrypted drop-offs and collections over Tor</string>
 
     <!-- Erreurs -->

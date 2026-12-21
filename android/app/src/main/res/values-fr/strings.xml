@@ -257,6 +257,10 @@
     <string name="notif_new_message">Nouveau message</string>
     <string name="notif_possible_message">Nouveau message possible</string>
     <string name="notif_courier_title">Facteur actif</string>
+    <string name="notif_emergency_lock">Verrouiller maintenant</string>
+    <string name="settings_emergency_title">Verrouillage d\'urgence</string>
+    <string name="settings_emergency_text">Appuyez trois fois rapidement sur « volume bas », sur n\'importe quel écran, ou utilisez le bouton « Verrouiller maintenant » de la notification permanente : le coffre se ferme aussitôt et l\'application s\'arrête, aucune clé ne reste en mémoire. Rien n\'est effacé ; il faudra votre phrase de passe pour revenir.</string>
+    <string name="settings_emergency_button">Verrouiller maintenant (urgence)</string>
     <string name="notif_courier_text">Dépôts et relèves chiffrés par Tor</string>
 
     <!-- Erreurs -->

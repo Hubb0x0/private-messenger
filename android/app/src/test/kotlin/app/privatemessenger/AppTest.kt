@@ -5,6 +5,8 @@ import app.privatemessenger.facteur.FacteurStats
 import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
 import android.os.SystemClock
+import android.content.Intent
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
@@ -398,6 +400,57 @@ class AppTest {
         rule.runOnUiThread { model.verifyScanned(alice, state.qr.copyOf()) }
         rule.waitForIdle()
         assertTrue(state.contacts.single().verified)
+    }
+
+    @Test
+    fun emergency_lock_closes_the_vault_at_once_ends_the_process_and_erases_nothing() {
+        onboard()
+        addContact()
+        rule.runOnUiThread { model.back() }
+        click("settings")
+        rule.onNodeWithTag("emergency-text").assertTextContains("Rien n'est effacé", substring = true)
+        val syncs = state.calls.count { it == "syncCourier" }
+        click("emergency-lock")
+        assertFalse(model.unlocked)
+        assertTrue(model.contacts.isEmpty() && model.history.isEmpty())
+        assertTrue("coffre fermé", app.factory.opened.first().closed)
+        assertEquals("processus principal terminé", 1, app.ended)
+        assertEquals("fermeture immédiate : rien n'est confié au facteur avant", syncs, state.calls.count { it == "syncCourier" })
+        // Rien n'est effacé : la phrase de passe rouvre le même coffre.
+        assertTrue(app.factory.exists())
+        type("passphrase", PASS)
+        click("unlock")
+        rule.onNodeWithTag("contact-Alice").assertIsDisplayed()
+    }
+
+    @Test
+    fun three_quick_volume_down_presses_lock_in_emergency_from_any_screen() {
+        onboard()
+        fun press() = rule.runOnUiThread {
+            rule.activity.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN))
+        }
+        press()
+        press()
+        assertTrue("deux appuis ne suffisent pas", model.unlocked)
+        press()
+        assertFalse(model.unlocked)
+        assertEquals(1, app.ended)
+    }
+
+    @Test
+    fun the_notification_button_locks_in_emergency_and_is_harmless_when_already_locked() {
+        onboard()
+        val intent = Intent(app, EmergencyLockReceiver::class.java).setAction(EmergencyLockReceiver.ACTION)
+        rule.runOnUiThread { EmergencyLockReceiver().onReceive(app, intent) }
+        assertFalse(model.unlocked)
+        assertEquals(1, app.ended)
+        // Déjà verrouillé : le processus est seulement terminé, rien d'autre.
+        rule.runOnUiThread { EmergencyLockReceiver().onReceive(app, intent) }
+        assertEquals(2, app.ended)
+        assertTrue(app.factory.exists())
+        // Une autre action est ignorée.
+        rule.runOnUiThread { EmergencyLockReceiver().onReceive(app, Intent("autre")) }
+        assertEquals(2, app.ended)
     }
 
     @Test

@@ -192,3 +192,22 @@ d'écran est retiré. À faire sur la tablette puis sur le Pixel, avec un coffre
    - « Clé de l'appareil indisponible » : noter « clé détruite » ; le coffre est perdu, comme l'écran de
      création l'annonce.
 4. Reporter le résultat dans `docs/THREAT_MODEL.md` (secret d'appareil).
+
+## 10. Verrouillage d'urgence (tout coder en local, B2)
+
+À faire sur la tablette puis sur le Pixel, application déverrouillée avec au moins un contact.
+
+1. **Geste.** Dans une conversation, appuyer trois fois vite sur « volume bas ». Attendu : l'application
+   se ferme et disparaît des applications récentes. `adb shell pidof app.privatemessenger` ne rend plus
+   que le processus `:facteur` (vérifier avec `adb shell ps -A | grep privatemessenger`).
+2. **Rien d'effacé.** Rouvrir : la phrase de passe est demandée, les contacts et messages sont là.
+3. **Notification.** Application déverrouillée en arrière-plan : déplier la notification permanente,
+   toucher « Verrouiller maintenant ». Même résultat. Application déjà verrouillée : rien de visible.
+4. **Mémoire** (appareil de test rooté ou build debug) : avant le geste, noter le PID du processus
+   principal ; après, vérifier que ce PID n'existe plus. C'est la seule preuve que les clés ont quitté
+   la mémoire : un processus mort n'a plus de pages. Ne pas conclure d'un simple retour à l'écran de
+   phrase de passe.
+5. **Faux déclenchements.** Baisser le volume normalement (appuis espacés, appui long) pendant l'écoute
+   d'un message vocal : aucun verrouillage.
+6. **Facteur.** Après le geste, envoyer un message depuis l'autre téléphone, attendre un créneau,
+   rouvrir : le message arrive (le facteur a continué).

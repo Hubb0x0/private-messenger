@@ -353,6 +353,16 @@ Tor), dans son propre processus.
   Verrouiller (manuel ou automatique) confie la table à jour au facteur, **ferme le coffre** et efface
   l'état affiché ; déverrouiller le rouvre (phrase de passe), traite ce que le facteur a relevé, puis
   entretient les files (`maintain`).
+- **Verrouillage d'urgence** (`EmergencyLock.kt`, `AppModel.emergencyLock`) : trois appuis sur « volume
+  bas » en moins de 1,5 s sur n'importe quel écran (les appuis ne sont pas consommés), le bouton
+  « Verrouiller maintenant » de la notification permanente du facteur (récepteur non exporté, intention
+  sans donnée), ou le bouton des réglages. Effet : le coffre est fermé **tout de suite** (sans confier la
+  table au facteur ni attendre les appels en cours), l'état affiché et la notification de message sont
+  retirés, la tâche quitte les applications récentes et **le processus principal est tué** : sa mémoire,
+  clés comprises, est rendue au système. **Aucune donnée n'est effacée** ; la prochaine ouverture demande
+  la phrase de passe. Le facteur (autre processus, sans clé de message) continue. Limites : ne protège
+  pas contre quelqu'un qui obtient ensuite la phrase de passe ; l'effacement réel des pages mémoire par
+  le système ne se vérifie que sur appareil (DEVICE_TESTING §10).
 - **Écran** : `FLAG_SECURE` (ni capture, ni enregistrement, ni aperçu dans les applications récentes) ;
   aperçu des récents désactivé aussi sur Android 13+.
 - **Clavier incognito** : tous les champs sont des `EditText` avec `IME_FLAG_NO_PERSONALIZED_LEARNING`,

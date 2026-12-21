@@ -3,6 +3,8 @@ package app.privatemessenger
 
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -16,6 +18,7 @@ import app.privatemessenger.ui.App
  */
 class MainActivity : ComponentActivity() {
     private val model: AppModel get() = (application as PmApplication).model
+    private val panic = PanicGesture { SystemClock.elapsedRealtime() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -36,6 +39,14 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
         if (isObscured(ev)) true else super.dispatchTouchEvent(ev)
+
+    /** Verrouillage d'urgence : trois appuis rapides sur « volume bas » (jamais consommés). */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.repeatCount == 0 && panic.press()) {
+            model.emergencyLock()
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 
     override fun onUserInteraction() {
         super.onUserInteraction()

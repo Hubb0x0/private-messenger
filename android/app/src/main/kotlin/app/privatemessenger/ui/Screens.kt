@@ -1035,6 +1035,16 @@ private fun SettingsScreen(model: AppModel) {
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.settings_title), onBack = { model.back() })
         Page {
+            Text(stringResource(R.string.settings_emergency_title), fontWeight = FontWeight.Bold)
+            Text(
+                stringResource(R.string.settings_emergency_text),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("emergency-text"),
+            )
+            OutlinedButton(onClick = { model.emergencyLock() }, Modifier.testTag("emergency-lock")) {
+                Text(stringResource(R.string.settings_emergency_button))
+            }
+
             Text(stringResource(R.string.settings_invitation_relay), fontWeight = FontWeight.Bold)
             IncognitoField(relay, stringResource(R.string.common_onion_hint), "relay-setting", initial = s.relay)
             OutlinedButton(onClick = { model.setRelay(relay.text()) }) { Text(stringResource(R.string.settings_save_relay)) }

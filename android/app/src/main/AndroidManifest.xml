@@ -90,6 +90,13 @@
             android:isolatedProcess="true"
             android:exported="false" />
         <!--
+          Verrouillage d'urgence (bouton de la notification du facteur) : non exporté, processus
+          principal ; ne peut que fermer le coffre et terminer ce processus.
+        -->
+        <receiver
+            android:name=".EmergencyLockReceiver"
+            android:exported="false" />
+        <!--
           Relance du facteur au démarrage (RT-17) : non exporté (seul le système l'atteint), dans le
           processus du facteur ; ne démarre le facteur que s'il a déjà servi.
         -->

@@ -205,6 +205,14 @@ class FacteurService : Service() {
             .setContentTitle(getString(R.string.notif_courier_title))
             .setContentText(getString(R.string.notif_courier_text))
             .setOngoing(true)
+            // Verrouillage d'urgence depuis le volet de notifications (aucune donnée dans l'intention).
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(R.string.notif_emergency_lock),
+                    app.privatemessenger.EmergencyLockReceiver.pending(this),
+                ).build(),
+            )
             .build()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
