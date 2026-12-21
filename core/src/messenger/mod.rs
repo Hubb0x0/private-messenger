@@ -92,6 +92,17 @@ pub trait RelayLink {
         Ok(())
     }
 
+    /// Appelé pendant une relève, après le traitement d'un blob et **avant** son acquittement, avec
+    /// l'état de la messagerie et les événements produits jusque-là dans cette relève (relecture
+    /// indépendante, M1). Une implémentation qui persiste doit enregistrer **ensemble** l'état et les
+    /// événements (historique), puis vider `events` : ce qu'elle a pris ne sera pas rendu par
+    /// [`Messenger::poll`]. Une erreur empêche l'acquittement : le blob sera relu. Par défaut : rien
+    /// (les événements restent dans `events` et sont rendus par la relève).
+    fn deliver(&mut self, state: &Messenger, events: &mut Vec<Event>) -> Result<()> {
+        let _ = (state, events);
+        Ok(())
+    }
+
     /// Rend (et retire) les blobs pas encore déposés dans la file `send_id` : appelé quand le contact a
     /// remplacé cette file (`Handshake::Move`), pour les resceller pour la nouvelle. Par défaut : aucun
     /// (le lien dépose immédiatement). Le lien du facteur (`crate::courier::ChannelLink`) les reprend

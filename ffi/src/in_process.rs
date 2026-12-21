@@ -23,6 +23,8 @@ pub struct InProcessRelay {
     reachable: Arc<AtomicBool>,
     /// Vrai : le prochain dépôt accepté est suivi d'un arrêt brutal simulé (tests de reprise).
     crash_after_send: Arc<AtomicBool>,
+    /// Vrai : le prochain acquittement accepté est suivi d'un arrêt brutal simulé (M1).
+    crash_after_ack: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for InProcessRelay {
@@ -51,6 +53,7 @@ impl InProcessRelay {
             wake: Arc::new(Mutex::new(wake)),
             reachable: Arc::new(AtomicBool::new(true)),
             crash_after_send: Arc::new(AtomicBool::new(false)),
+            crash_after_ack: Arc::new(AtomicBool::new(false)),
         }))
     }
 
@@ -66,6 +69,13 @@ impl InProcessRelay {
     /// RT-11) ; fonctionnalité de test `in-process-relay` uniquement.
     pub fn crash_after_next_send(&self) {
         self.crash_after_send.store(true, Ordering::SeqCst);
+    }
+
+    /// Simule un arrêt brutal de l'application juste après le prochain acquittement d'un blob reçu
+    /// (relève portant un accusé) : tests « aucun message perdu si l'application est tuée après la
+    /// réception » (relecture indépendante, M1) ; fonctionnalité de test uniquement.
+    pub fn crash_after_next_ack(&self) {
+        self.crash_after_ack.store(true, Ordering::SeqCst);
     }
 
     /// Nombre de pushs vides que le relais de réveil enverrait dans l'heure (tests : vérifie qu'un
@@ -86,6 +96,7 @@ struct Link {
     wake: Arc<Mutex<WakeState>>,
     reachable: Arc<AtomicBool>,
     crash_after_send: Arc<AtomicBool>,
+    crash_after_ack: Arc<AtomicBool>,
 }
 
 /// Arrêt brutal simulé (voir [`InProcessRelay::crash_after_next_send`]).
@@ -133,6 +144,7 @@ impl RelayLink for Link {
             return Ok(state.handle(&signed, &nonce, now()));
         }
         let is_send = matches!(command, Command::Send { .. });
+        let is_ack = matches!(command, Command::Recv { ack: Some(_), .. });
         let response = {
             let mut state = self.messages.lock().map_err(|_| pm_core::Error::Network)?;
             let nonce = state.session_nonce();
@@ -143,6 +155,9 @@ impl RelayLink for Link {
             && response == Response::Ok
             && self.crash_after_send.swap(false, Ordering::SeqCst)
         {
+            std::panic::resume_unwind(Box::new(SimulatedCrash));
+        }
+        if is_ack && self.crash_after_ack.swap(false, Ordering::SeqCst) {
             std::panic::resume_unwind(Box::new(SimulatedCrash));
         }
         Ok(response)
@@ -244,6 +259,7 @@ fn link(relay: &InProcessRelay) -> Box<Link> {
         wake: Arc::clone(&relay.wake),
         reachable: Arc::clone(&relay.reachable),
         crash_after_send: Arc::clone(&relay.crash_after_send),
+        crash_after_ack: Arc::clone(&relay.crash_after_ack),
     })
 }
 

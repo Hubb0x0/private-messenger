@@ -424,3 +424,81 @@ fn an_interrupted_step_survives_a_restart_at_every_cut() {
         assert!(bob.is_connected(&alice_at_bob).unwrap());
     }
 }
+
+/// Lien dont l'enregistrement avant acquittement (`deliver`) peut échouer.
+struct Recording<'a> {
+    net: &'a mut Net,
+    broken: bool,
+    /// Événements reçus par `deliver` au moment de chaque acquittement envoyé.
+    seen_before_ack: Vec<usize>,
+    delivered: usize,
+}
+
+impl RelayLink for Recording<'_> {
+    fn request(
+        &mut self,
+        relay: &RelayAddress,
+        command: Command,
+        key: Option<&AuthKey>,
+    ) -> pm_core::Result<Response> {
+        if matches!(command, Command::Recv { ack: Some(_), .. }) {
+            self.seen_before_ack.push(self.delivered);
+        }
+        self.net.request(relay, command, key)
+    }
+
+    fn deliver(&mut self, _: &Messenger, events: &mut Vec<Event>) -> pm_core::Result<()> {
+        if self.broken {
+            return Err(Error::Storage);
+        }
+        self.delivered += texts(events).len();
+        Ok(())
+    }
+}
+
+/// Relecture indépendante, M1 : un message reçu est remis au lien (`deliver`) avant que son blob soit
+/// acquitté ; si l'enregistrement échoue, aucun acquittement ne part, et le message est quand même
+/// rendu une fois à l'appelant.
+#[test]
+fn m1_a_received_message_is_delivered_before_its_blob_is_acknowledged() {
+    let mut net = Net::new(None);
+    let Outcome {
+        mut alice,
+        mut bob,
+        alice_at_bob,
+        ..
+    } = handshake(&mut net, 4);
+    bob.send(&mut net, &alice_at_bob, &text("un")).unwrap();
+    bob.send(&mut net, &alice_at_bob, &text("deux")).unwrap();
+
+    // Enregistrement en panne : rien n'est acquitté, le premier message est rendu quand même.
+    let mut link = Recording {
+        net: &mut net,
+        broken: true,
+        seen_before_ack: Vec::new(),
+        delivered: 0,
+    };
+    let events = alice.poll(&mut link, NOW).unwrap();
+    assert_eq!(texts(&events), ["un"]);
+    assert!(
+        link.seen_before_ack.is_empty(),
+        "blob acquitté sans enregistrement"
+    );
+
+    // Enregistrement rétabli : chaque acquittement part après la remise du message correspondant.
+    let mut link = Recording {
+        net: &mut net,
+        broken: false,
+        seen_before_ack: Vec::new(),
+        delivered: 0,
+    };
+    let events = alice.poll(&mut link, NOW).unwrap();
+    // « un » est relu (doublon rejeté par libsignal) puis acquitté ; « deux » est rendu une fois.
+    assert_eq!(texts(&events), ["deux"]);
+    assert!(!link.seen_before_ack.is_empty());
+    assert_eq!(
+        link.seen_before_ack.last(),
+        Some(&1),
+        "« deux » remis avant son acquittement"
+    );
+}

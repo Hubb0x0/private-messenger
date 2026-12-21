@@ -590,11 +590,31 @@ impl PrivateMessenger {
 struct Durable<'a> {
     link: &'a mut dyn MessengerLink,
     store: &'a Store,
+    /// Relève : instant de la relève et événements déjà enregistrés dans l'historique (M1).
+    recording: Option<(u64, Vec<MessengerEvent>)>,
 }
 
 impl<'a> Durable<'a> {
     fn new(link: &'a mut dyn MessengerLink, store: &'a Store) -> Self {
-        Self { link, store }
+        Self {
+            link,
+            store,
+            recording: None,
+        }
+    }
+
+    /// Lien d'une relève : l'historique et l'état sont enregistrés avant chaque acquittement.
+    fn recording(link: &'a mut dyn MessengerLink, store: &'a Store, at: u64) -> Self {
+        Self {
+            link,
+            store,
+            recording: Some((at, Vec::new())),
+        }
+    }
+
+    /// Événements déjà enregistrés pendant la relève.
+    fn into_recorded(self) -> Vec<MessengerEvent> {
+        self.recording.map(|(_, out)| out).unwrap_or_default()
     }
 }
 
@@ -610,6 +630,33 @@ impl RelayLink for Durable<'_> {
 
     fn checkpoint(&mut self, state: &Messenger) -> pm_core::Result<()> {
         state.save(self.store)
+    }
+
+    /// Relecture indépendante, M1 : les messages reçus entrent dans l'historique dans la même
+    /// transaction que l'état qui a servi à les déchiffrer, avant que leur blob soit acquitté. Un arrêt
+    /// brutal ne perd donc aucun message, et n'en double aucun : soit tout est écrit (le blob relu
+    /// sera rejeté comme doublon), soit rien (il sera déchiffré à nouveau).
+    fn deliver(&mut self, state: &Messenger, events: &mut Vec<Event>) -> pm_core::Result<()> {
+        let Some((at, out)) = self.recording.as_mut() else {
+            return Ok(());
+        };
+        let (store, at) = (self.store, *at);
+        let recorded = store.atomically(|| {
+            let mut recorded = Vec::new();
+            for e in events.iter().cloned() {
+                // Toute erreur ici annule la transaction : rien n'est acquitté.
+                if let Some(e) =
+                    record_event(store, state, e, at).map_err(|_| pm_core::Error::Storage)?
+                {
+                    recorded.push(e);
+                }
+            }
+            state.save(store)?;
+            Ok(recorded)
+        })?;
+        events.clear();
+        out.extend(recorded);
+        Ok(())
     }
 
     fn take_pending(&mut self, send_id: &pm_proto::SendId) -> pm_core::Result<Vec<pm_proto::Blob>> {
@@ -668,171 +715,180 @@ impl Inner {
 
     /// Traduit un événement et tient l'historique à jour.
     fn record(&mut self, event: Event, at: u64) -> Result<Option<MessengerEvent>> {
-        Ok(Some(match event {
-            Event::ContactRequested { contact } => MessengerEvent::ContactRequested {
+        record_event(&self.store, &self.messenger, event, at)
+    }
+}
+
+/// Traduit un événement et tient l'historique à jour.
+fn record_event(
+    store: &Store,
+    messenger: &Messenger,
+    event: Event,
+    at: u64,
+) -> Result<Option<MessengerEvent>> {
+    Ok(Some(match event {
+        Event::ContactRequested { contact } => MessengerEvent::ContactRequested {
+            contact: hex(contact.as_bytes()),
+        },
+        Event::ContactConnected { contact } => {
+            // Minuterie par défaut appliquée à la nouvelle conversation : visible dans l'historique
+            // comme un réglage ordinaire (entrée locale, rien n'est envoyé ici).
+            let seconds = messenger.ephemeral(&contact)?;
+            if seconds != 0 {
+                let note = AppMessage::new(
+                    MessageId::random()?,
+                    None,
+                    0,
+                    Body::SetEphemeral { seconds },
+                )?;
+                store.save_message(&StoredMessage {
+                    contact: contact.clone(),
+                    outgoing: true,
+                    at,
+                    expires_at: None,
+                    message: note,
+                    attachment: None,
+                })?;
+            }
+            MessengerEvent::ContactConnected {
                 contact: hex(contact.as_bytes()),
-            },
-            Event::ContactConnected { contact } => {
-                // Minuterie par défaut appliquée à la nouvelle conversation : visible dans l'historique
-                // comme un réglage ordinaire (entrée locale, rien n'est envoyé ici).
-                let seconds = self.messenger.ephemeral(&contact)?;
-                if seconds != 0 {
-                    let note = AppMessage::new(
-                        MessageId::random()?,
-                        None,
-                        0,
-                        Body::SetEphemeral { seconds },
-                    )?;
-                    self.store.save_message(&StoredMessage {
-                        contact: contact.clone(),
-                        outgoing: true,
+            }
+        }
+        Event::IdentityChanged { contact } => MessengerEvent::IdentityChanged {
+            contact: hex(contact.as_bytes()),
+        },
+        Event::Message { contact, message } => {
+            let id = hex(contact.as_bytes());
+            match message.body() {
+                // Un contact ne modifie et n'efface que ses propres messages (`outgoing = false`).
+                Body::Edit { target, text } => {
+                    if !store.edit_message(&contact, target, false, text)? {
+                        return Ok(None);
+                    }
+                    MessengerEvent::MessageEdited {
+                        contact: id,
+                        target: hex(target.as_bytes()),
+                    }
+                }
+                Body::Delete { target } => {
+                    if !store.delete_message(&contact, target, false)? {
+                        return Ok(None);
+                    }
+                    MessengerEvent::MessageDeleted {
+                        contact: id,
+                        target: hex(target.as_bytes()),
+                    }
+                }
+                _ => {
+                    let Some(v) = view(&message, false, at, None) else {
+                        return Ok(None);
+                    };
+                    store.save_message(&StoredMessage {
+                        contact,
+                        outgoing: false,
                         at,
-                        expires_at: None,
-                        message: note,
+                        expires_at: message.expires_at(at),
+                        message,
                         attachment: None,
                     })?;
-                }
-                MessengerEvent::ContactConnected {
-                    contact: hex(contact.as_bytes()),
+                    MessengerEvent::Message {
+                        contact: id,
+                        message: v,
+                    }
                 }
             }
-            Event::IdentityChanged { contact } => MessengerEvent::IdentityChanged {
+        }
+        Event::Attachment {
+            contact,
+            header,
+            data,
+        } => {
+            let Some(v) = view(&header, false, at, Some(&data)) else {
+                return Ok(None);
+            };
+            store.save_message(&StoredMessage {
+                contact: contact.clone(),
+                outgoing: false,
+                at,
+                expires_at: header.expires_at(at),
+                message: header,
+                attachment: Some(data),
+            })?;
+            MessengerEvent::Message {
                 contact: hex(contact.as_bytes()),
-            },
-            Event::Message { contact, message } => {
-                let id = hex(contact.as_bytes());
-                match message.body() {
-                    // Un contact ne modifie et n'efface que ses propres messages (`outgoing = false`).
-                    Body::Edit { target, text } => {
-                        if !self.store.edit_message(&contact, target, false, text)? {
-                            return Ok(None);
-                        }
-                        MessengerEvent::MessageEdited {
-                            contact: id,
-                            target: hex(target.as_bytes()),
-                        }
-                    }
-                    Body::Delete { target } => {
-                        if !self.store.delete_message(&contact, target, false)? {
-                            return Ok(None);
-                        }
-                        MessengerEvent::MessageDeleted {
-                            contact: id,
-                            target: hex(target.as_bytes()),
-                        }
-                    }
-                    _ => {
-                        let Some(v) = view(&message, false, at, None) else {
-                            return Ok(None);
-                        };
-                        self.store.save_message(&StoredMessage {
-                            contact,
-                            outgoing: false,
-                            at,
-                            expires_at: message.expires_at(at),
-                            message,
-                            attachment: None,
-                        })?;
-                        MessengerEvent::Message {
-                            contact: id,
-                            message: v,
-                        }
-                    }
-                }
+                message: v,
             }
-            Event::Attachment {
-                contact,
-                header,
-                data,
-            } => {
-                let Some(v) = view(&header, false, at, Some(&data)) else {
-                    return Ok(None);
-                };
-                self.store.save_message(&StoredMessage {
-                    contact: contact.clone(),
+        }
+        Event::InactivityWarning {
+            contact,
+            deletes_at,
+        } => MessengerEvent::InactivityWarning {
+            contact: hex(contact.as_bytes()),
+            deletes_at,
+        },
+        Event::ContactExpired { contact } => {
+            store.delete_conversation(&contact)?;
+            MessengerEvent::ContactExpired {
+                contact: hex(contact.as_bytes()),
+            }
+        }
+        Event::QueueLost { contact } => MessengerEvent::QueueLost {
+            contact: hex(contact.as_bytes()),
+        },
+        Event::QueueRestored { contact } => MessengerEvent::QueueRestored {
+            contact: hex(contact.as_bytes()),
+        },
+        Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {
+            contact: hex(contact.as_bytes()),
+        },
+        Event::GroupJoined { group } => MessengerEvent::GroupJoined {
+            group: hex(group.as_bytes()),
+        },
+        Event::GroupMessage {
+            group,
+            sender,
+            message,
+        } => {
+            let Some(v) = view(&message, false, at, None) else {
+                return Ok(None);
+            };
+            // Historique du groupe : seuls les textes y entrent (les groupes n'envoient rien d'autre).
+            if matches!(message.body(), Body::Text(_)) {
+                let name = messenger
+                    .group_members(&group)
+                    .ok()
+                    .and_then(|members| members.into_iter().find(|m| m.index == sender))
+                    .map(|m| m.name)
+                    .unwrap_or_default();
+                store.save_group_message(&StoredGroupMessage {
+                    group: group.clone(),
                     outgoing: false,
+                    sender: name,
                     at,
-                    expires_at: header.expires_at(at),
-                    message: header,
-                    attachment: Some(data),
+                    message,
                 })?;
-                MessengerEvent::Message {
-                    contact: hex(contact.as_bytes()),
-                    message: v,
-                }
             }
-            Event::InactivityWarning {
-                contact,
-                deletes_at,
-            } => MessengerEvent::InactivityWarning {
-                contact: hex(contact.as_bytes()),
-                deletes_at,
-            },
-            Event::ContactExpired { contact } => {
-                self.store.delete_conversation(&contact)?;
-                MessengerEvent::ContactExpired {
-                    contact: hex(contact.as_bytes()),
-                }
-            }
-            Event::QueueLost { contact } => MessengerEvent::QueueLost {
-                contact: hex(contact.as_bytes()),
-            },
-            Event::QueueRestored { contact } => MessengerEvent::QueueRestored {
-                contact: hex(contact.as_bytes()),
-            },
-            Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {
-                contact: hex(contact.as_bytes()),
-            },
-            Event::GroupJoined { group } => MessengerEvent::GroupJoined {
+            MessengerEvent::GroupMessage {
                 group: hex(group.as_bytes()),
-            },
-            Event::GroupMessage {
-                group,
                 sender,
-                message,
-            } => {
-                let Some(v) = view(&message, false, at, None) else {
-                    return Ok(None);
-                };
-                // Historique du groupe : seuls les textes y entrent (les groupes n'envoient rien d'autre).
-                if matches!(message.body(), Body::Text(_)) {
-                    let name = self
-                        .messenger
-                        .group_members(&group)
-                        .ok()
-                        .and_then(|members| members.into_iter().find(|m| m.index == sender))
-                        .map(|m| m.name)
-                        .unwrap_or_default();
-                    self.store.save_group_message(&StoredGroupMessage {
-                        group: group.clone(),
-                        outgoing: false,
-                        sender: name,
-                        at,
-                        message,
-                    })?;
-                }
-                MessengerEvent::GroupMessage {
-                    group: hex(group.as_bytes()),
-                    sender,
-                    message: v,
-                }
+                message: v,
             }
-            Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
+        }
+        Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
+            group: hex(group.as_bytes()),
+        },
+        Event::GroupRemoved { group } => {
+            // Retiré du groupe : son historique disparaît avec lui.
+            store.delete_group_history(&group)?;
+            MessengerEvent::GroupRemoved {
                 group: hex(group.as_bytes()),
-            },
-            Event::GroupRemoved { group } => {
-                // Retiré du groupe : son historique disparaît avec lui.
-                self.store.delete_group_history(&group)?;
-                MessengerEvent::GroupRemoved {
-                    group: hex(group.as_bytes()),
-                }
             }
-            Event::WakeLost => MessengerEvent::WakeLost,
-            // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
-            #[allow(unreachable_patterns)]
-            _ => return Ok(None),
-        }))
-    }
+        }
+        Event::WakeLost => MessengerEvent::WakeLost,
+        // Variantes futures du cœur : ignorées tant que la liaison ne les connaît pas.
+        #[allow(unreachable_patterns)]
+        _ => return Ok(None),
+    }))
 }
 
 #[uniffi::export]
@@ -991,10 +1047,16 @@ impl PrivateMessenger {
     pub fn poll(&self) -> Result<Vec<MessengerEvent>> {
         self.run(|i| {
             let at = now();
-            let events = i
-                .messenger
-                .poll(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
-            i.record_all(events, at)
+            let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
+            let result = i.messenger.poll(&mut link, at);
+            let mut out = link.into_recorded();
+            match result {
+                Ok(events) => out.extend(i.record_all(events, at)?),
+                // Une partie de la relève est déjà enregistrée : elle est rendue, la suite reprendra.
+                Err(_) if !out.is_empty() => {}
+                Err(e) => return Err(e.into()),
+            }
+            Ok(out)
         })
     }
 
@@ -1003,10 +1065,16 @@ impl PrivateMessenger {
     pub fn handle_wake(&self) -> Result<Vec<MessengerEvent>> {
         self.run(|i| {
             let at = now();
-            let events = i
-                .messenger
-                .handle_wake(&mut Durable::new(i.link.as_mut(), &i.store), at)?;
-            i.record_all(events, at)
+            let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
+            let result = i.messenger.handle_wake(&mut link, at);
+            let mut out = link.into_recorded();
+            match result {
+                Ok(events) => out.extend(i.record_all(events, at)?),
+                // Une partie de la relève est déjà enregistrée : elle est rendue, la suite reprendra.
+                Err(_) if !out.is_empty() => {}
+                Err(e) => return Err(e.into()),
+            }
+            Ok(out)
         })
     }
 

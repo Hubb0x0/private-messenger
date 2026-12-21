@@ -517,7 +517,7 @@ correction ; le test reste.
 |---|---|---|---|---|
 | G1 | haute | Un membre retiré peut encore faire accepter un message d'une ancienne époque : il détourne la boîte du nouveau venu qui a pris sa feuille, ou parle sous son nom | **corrigé** : un message d'une ancienne époque n'est retenu que si la feuille appartient au même membre ; une annonce de boîte d'une ancienne époque n'est jamais suivie | `group::tests::g1_a_removed_member_cannot_act_as_the_newcomer_who_took_its_leaf` |
 | G2 | haute | Un membre en retard de deux changements (ou pas encore entré) perd le commit après 32 relèves de l'administrateur et reste désynchronisé | **corrigé** : les dépôts essaient aussi les graines des trois époques passées et celle de la carte ; le commit arrive tout de suite | `groups::g2_a_member_two_epochs_behind_still_gets_the_commit` |
-| M1 | haute (fiabilité) | Les blobs sont acquittés avant que l'état et l'historique soient enregistrés : un arrêt brutal en pleine relève perd des messages, un `Move` ou un « prêt » | **atténué** (voir ci-dessous), reste ouvert pour les messages ordinaires | `messenger::tests::m1_*` |
+| M1 | haute (fiabilité) | Les blobs sont acquittés avant que l'état et l'historique soient enregistrés : un arrêt brutal en pleine relève perd des messages, un `Move` ou un « prêt » | **corrigé** (voir ci-dessous) | `messenger::tests::m1_*`, `handshake_resume::m1_a_received_message_is_delivered_before_its_blob_is_acknowledged`, `vault_attacks::m1_a_crash_right_after_an_acknowledgement_loses_no_message`, `…_no_group_message` |
 | M2 | moyenne-haute | Identifiants de file en double (choisis par un contact ou un relais) : le facteur refuse toute la table | **corrigé** : annonce ignorée si l'identifiant sert déjà ; table toujours sans doublon | `messenger::tests::m2_duplicate_queue_identifiers_never_reach_the_courier_table` |
 | G3 | moyenne-haute | La boîte injoignable d'un seul membre ralentit toutes les relèves et peut évincer des dépôts honnêtes | **atténué** (voir ci-dessous) | `groups::g3_*` |
 | M3 | moyenne | `Renew` n'est limité que sur réussite : un contact peut déclencher des créations de file (preuve de travail) à volonté | **corrigé** : la limite compte les tentatives | `messenger::tests::m3_renew_requests_are_rate_limited_even_when_they_fail` |
@@ -533,12 +533,17 @@ correction ; le test reste.
 **M1, ce qui est fait et ce qui reste.** Les messages qui changent l'état d'une conversation (`Move`,
 « prêt », fin de poignée de main constatée par un message ordinaire) sont maintenant enregistrés avant
 que leur blob soit acquitté, et un échec d'enregistrement empêche l'acquittement
-(`m1_state_changing_messages_are_saved_before_they_are_acknowledged`). Reste ouvert : un message
-ordinaire déchiffré puis acquitté pendant une relève est perdu si l'application est tuée avant la fin de
-cette relève (l'historique est écrit après). La correction propre est un acquittement en deux temps
-(« dû » dans l'état, envoyé à la relève suivante) ; elle touche le cœur de la relève et sera faite après
-le découpage en modules. Gravité : perte d'un message dans une fenêtre de quelques secondes, sans gain
-pour un attaquant.
+(`m1_state_changing_messages_are_saved_before_they_are_acknowledged`). Ensuite (décision du
+propriétaire, question 6), les messages ordinaires : avant **chaque** acquittement, le cœur remet au
+lien l'état et les événements produits (`RelayLink::deliver`) ; la liaison les écrit dans le coffre dans
+**une seule transaction** (historique et état ensemble, `Store::atomically`), et seulement ensuite le
+blob est acquitté. Un arrêt brutal à n'importe quel instant donne donc soit « tout écrit » (le blob relu
+est rejeté comme doublon), soit « rien écrit » (il est déchiffré à nouveau) : aucun message perdu, aucun
+doublé. Même règle pour les messages et les invitations de groupe (une invitation n'est acquittée
+qu'une fois le groupe rejoint et enregistré). Les tests tuent l'application juste après un acquittement
+et rouvrent le coffre. Coût : une écriture du coffre par blob relevé. Limite : si le coffre ne peut plus
+être écrit du tout (disque plein), le message est rendu à l'écran mais pas conservé ; l'erreur est
+signalée.
 
 **G3, ce qui est fait et ce qui reste.** Après un échec de réseau vers un relais, les autres dépôts en
 attente pour ce relais attendent la relève suivante (`g3_an_unreachable_box_costs_one_attempt_per_poll`).

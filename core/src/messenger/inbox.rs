@@ -152,6 +152,8 @@ impl Messenger {
                         Ok(None) | Err(_) => {}
                     }
                 }
+                // M1 : état et événements enregistrés avant que le blob soit acquitté.
+                link.deliver(self, events)?;
                 ack = Some(blob_id);
             }
             // Relève interrompue par la borne : le dernier blob traité est acquitté à part.
@@ -222,6 +224,7 @@ impl Messenger {
                     Ok(None) | Err(_) => {}
                 }
             }
+            link.deliver(self, events)?;
             ack = Some(blob_id);
         }
         if let (Some(blob_id), Some((q, _))) = (

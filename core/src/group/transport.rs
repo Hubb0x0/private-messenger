@@ -511,6 +511,9 @@ impl Messenger {
                 if let Some(bytes) = bytes {
                     self.on_group_message(link, &id, bytes, events);
                 }
+                // M1 : état (réassemblage compris) et événements enregistrés avant l'acquittement,
+                // porté par la relève suivante.
+                link.deliver(self, events)?;
             }
             if let (Some(blob_id), Some(state)) = (ack, self.groups.groups.get(&id)) {
                 crate::messenger::acknowledge(link, &state.inbox, blob_id)?;
@@ -534,6 +537,7 @@ impl Messenger {
                 if let Some(bytes) = bytes {
                     self.on_group_message(link, &id, bytes, events);
                 }
+                link.deliver(self, events)?;
             }
             let old = self
                 .groups
@@ -545,37 +549,56 @@ impl Messenger {
             }
         }
         let mut i = 0usize;
-        while let Some(pending) = self.groups.pending.get_mut(i) {
+        while i < self.groups.pending.len() {
             let mut joined = None;
             let mut ack = None;
             for _ in 0..MAX_BLOBS_PER_POLL {
+                let Some(pending) = self.groups.pending.get_mut(i) else {
+                    break;
+                };
                 let Some(bytes) =
                     next_message(link, &pending.inbox, &mut pending.reassembly, &mut ack)?
                 else {
                     break;
                 };
-                let Some(bytes) = bytes else { continue };
-                match try_welcome(&self.groups.provider, &bytes) {
-                    Some(mls) => {
-                        joined = Some(mls);
-                        break;
-                    }
-                    None => {
-                        if pending.early.len() < MAX_EARLY {
-                            pending.early.push(bytes);
+                if let Some(bytes) = bytes {
+                    match try_welcome(&self.groups.provider, &bytes) {
+                        Some(mls) => {
+                            joined = Some(mls);
+                            break;
+                        }
+                        None => {
+                            if pending.early.len() < MAX_EARLY {
+                                pending.early.push(bytes);
+                            }
                         }
                     }
                 }
-            }
-            if let Some(blob_id) = ack {
-                crate::messenger::acknowledge(link, &pending.inbox, blob_id)?;
+                // M1 : trames en attente enregistrées avant l'acquittement (relève suivante).
+                link.deliver(self, events)?;
             }
             let Some(mls) = joined else {
+                if let (Some(blob_id), Some(pending)) = (ack, self.groups.pending.get(i)) {
+                    crate::messenger::acknowledge(link, &pending.inbox, blob_id)?;
+                }
                 i = i.saturating_add(1);
                 continue;
             };
+            // M1 : l'invitation n'est acquittée qu'une fois le groupe rejoint et enregistré. Si elle
+            // est refusée, sa boîte est détruite : rien à acquitter.
             let pending = self.groups.pending.remove(i);
+            let recv_id = pending.inbox.recv_id;
             self.join(link, mls, pending, events);
+            link.deliver(self, events)?;
+            let inbox = self
+                .groups
+                .groups
+                .values()
+                .map(|s| &s.inbox)
+                .find(|q| q.recv_id == recv_id);
+            if let (Some(blob_id), Some(inbox)) = (ack, inbox) {
+                crate::messenger::acknowledge(link, inbox, blob_id)?;
+            }
         }
         Ok(())
     }

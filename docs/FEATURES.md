@@ -133,6 +133,9 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
 
 ### Sessions 1-à-1 (`pm_core::session`)
 - `Client::new(identité)` : client libsignal (état persisté par `Messenger::save`, tâche 19).
+- Réception sans perte (relecture indépendante, M1) : pendant une relève, l'état et les messages reçus
+  sont écrits dans le coffre en une transaction avant l'acquittement de chaque blob
+  (`RelayLink::deliver`, `Store::atomically`). L'application tuée juste après la réception ne perd rien.
 - `Client::prekey_bundle()` : génère un bundle de pré-clés neuf (unique, signée, Kyber1024) et n'en
   renvoie que la partie publique (`PublicKeyBundle`).
 - `Client::start_session(contact, bundle)` : établit une session PQXDH ; refuse une identité modifiée.

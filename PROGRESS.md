@@ -1608,3 +1608,15 @@ une connexion prouvée ne doit jamais être évincée ; aucun changement de prot
 Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. (aucun format nouveau) revue ✅ démo ✅ (test d'attaque sur le vrai serveur TCP)
 Notes : le test inversé a été écrit avant le code, mais c'est l'ancien test « ouvert » qui tient lieu
 d'échec constaté avant correction. Limite restante : connexions payées par preuve de travail (RT-06).
+
+## Tout coder en local — A2 : M1, aucune perte de message à la réception
+Statut : terminée (vérifié en local, CI et émulateur à faire)
+Plan : test d'arrêt brutal juste après un acquittement (échoue d'abord : « un » perdu) ; `RelayLink::deliver`
+appelé avant chaque acquittement (1-à-1, file en fin de vie, boîtes de groupe, invitations de groupe) ;
+liaison : historique + état dans une transaction (`Store::atomically`). Fichiers :
+`core/src/messenger/{mod,inbox}.rs`, `core/src/group/transport.rs`, `core/src/store.rs`,
+`ffi/src/{lib,in_process}.rs`, tests `redteam/tests/vault_attacks.rs`, `core/tests/handshake_resume.rs`.
+Risques sécurité : ne pas doubler un message (transaction) ; ne pas acquitter sur échec d'écriture ;
+aucun changement de format ni de protocole.
+Résultat boucle : build ✅ tests ✅ clippy ✅ audit ✅ semgrep ✅ fuzz n.a. revue ✅ démo ✅ (tests d'arrêt brutal sur le coffre réel)
+Notes : coût d'une écriture du coffre par blob relevé, non mesuré sur téléphone (à faire sur appareil).

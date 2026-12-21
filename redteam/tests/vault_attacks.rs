@@ -169,6 +169,92 @@ fn rt11_a_crash_after_sending_never_reuses_a_message_key() {
     assert_eq!(texts, ["premier", "second"]);
 }
 
+fn texts_of(history: &[pm_ffi::MessageView]) -> Vec<String> {
+    history
+        .iter()
+        .filter_map(|m| match &m.content {
+            pm_ffi::Content::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Relecture indépendante, M1 — L'application est tuée juste après avoir acquitté un message reçu.
+/// Avant la correction, l'historique n'était écrit qu'à la fin de la relève : un message déchiffré et
+/// acquitté pendant la relève disparaissait du relais sans jamais entrer dans le coffre. Chaque message
+/// doit être dans l'historique après le redémarrage, une seule fois.
+#[test]
+fn m1_a_crash_right_after_an_acknowledgement_loses_no_message() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, alice) = connect(&a, &b);
+    for t in ["un", "deux", "trois"] {
+        a.send_text(bob.clone(), t.into(), None).unwrap();
+    }
+    relay.crash_after_next_ack();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = b.poll();
+    }));
+    assert!(crashed.is_err(), "arrêt brutal simulé");
+    drop(b);
+
+    let b = reopen(db.path(), &relay);
+    let _ = b.poll();
+    assert_eq!(
+        texts_of(&b.history(alice.clone()).unwrap()),
+        ["un", "deux", "trois"]
+    );
+    // Et la conversation continue normalement dans les deux sens.
+    a.send_text(bob, "quatre".into(), None).unwrap();
+    b.poll().unwrap();
+    b.send_text(alice.clone(), "reçu".into(), None).unwrap();
+    assert_eq!(a.poll().unwrap().len(), 1);
+    assert_eq!(texts_of(&b.history(alice).unwrap()).len(), 5);
+}
+
+/// M1, groupes : même garantie pour un message de groupe.
+#[test]
+fn m1_a_crash_right_after_an_acknowledgement_loses_no_group_message() {
+    const RELAY: &str = "relais.test:5223";
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, alice) = connect(&a, &b);
+    b.share_group_key(alice, RELAY.into(), "Bob".into())
+        .unwrap();
+    a.poll().unwrap();
+    let g = a.create_group(RELAY.into(), "Alice".into()).unwrap();
+    a.add_member(g.clone(), bob).unwrap();
+    assert!(
+        b.poll()
+            .unwrap()
+            .contains(&MessengerEvent::GroupJoined { group: g.clone() })
+    );
+    a.poll().unwrap();
+    for t in ["un", "deux", "trois"] {
+        a.send_group_text(g.clone(), t.into()).unwrap();
+    }
+    relay.crash_after_next_ack();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = b.poll();
+    }));
+    assert!(crashed.is_err(), "arrêt brutal simulé");
+    drop(b);
+    let b = reopen(db.path(), &relay);
+    let _ = b.poll();
+    let texts: Vec<String> = b
+        .group_history(g)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| match m.message.content {
+            pm_ffi::Content::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["un", "deux", "trois"]);
+}
+
 /// Coffre altéré hors ligne (adversaire qui a accès aux fichiers, A3) : un octet modifié n'importe où
 /// dans la base, ou une base tronquée, ne donne jamais un état **différent** accepté (ni panique) :
 /// SQLCipher authentifie chaque page lue, l'instantané a sa propre empreinte. Une page jamais lue (page

@@ -581,6 +581,16 @@ impl Store {
         Ok(())
     }
 
+    /// Exécute `f` dans une seule transaction : tout est écrit, ou rien (relecture indépendante, M1 :
+    /// un message reçu entre dans l'historique en même temps que l'état qui a servi à le déchiffrer).
+    /// Ne pas imbriquer, et ne pas appeler [`Store::take_attachment`] dans `f`.
+    pub fn atomically<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// Remplace l'instantané de l'état (écriture atomique ; l'ancien est écrasé, `secure_delete`).
     pub(crate) fn save_state(&self, snapshot: &[u8]) -> Result<()> {
         self.conn.execute(
