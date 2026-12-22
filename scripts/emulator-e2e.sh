@@ -132,7 +132,7 @@ prepare() { # série
   "$ADB" -s "$serial" root > /dev/null 2>&1
   sleep 3
   "$ADB" -s "$serial" wait-for-device
-  "$ADB" -s "$serial" shell "svc power stayon true; input keyevent 82; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; dumpsys deviceidle whitelist +$PKG" > /dev/null 2>&1
+  "$ADB" -s "$serial" shell "svc power stayon true; input keyevent 82; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global hide_error_dialogs 1; dumpsys deviceidle whitelist +$PKG" > /dev/null 2>&1
 }
 # Verrouillage d'écran des émulateurs. Jusqu'à Android 14, le keystore refuse la clé du coffre (« utilisable
 # seulement téléphone déverrouillé ») sans verrouillage d'écran : l'application demande alors d'en définir un.
@@ -168,18 +168,17 @@ install() {
 
 # --- Vérifications faites depuis l'ordinateur ---
 
-# FLAG_SECURE : la capture d'écran de l'application est noire (seules les barres du système restent).
-check_flag_secure() {
-  local serial=$1 raw
+# Vrai si la bande centrale de la capture d'écran est entièrement noire (hors barres du système).
+capture_is_black() { # série
+  local raw rc
   raw=$(mktemp)
-  "$ADB" -s "$serial" exec-out screencap > "$raw" 2> /dev/null
-  python3 - "$raw" <<'PY' || { rm -f "$raw"; fail "FLAG_SECURE : la capture d'écran montre l'application sur $(name_of "$serial")"; }
+  "$ADB" -s "$1" exec-out screencap > "$raw" 2> /dev/null
+  python3 - "$raw" <<'PY'
 import struct, sys
 data = open(sys.argv[1], "rb").read()
 w, h = struct.unpack("<II", data[:8])
 pixels = data[len(data) - w * h * 4:]
 assert w > 0 and h > 0 and len(pixels) == w * h * 4, "capture illisible"
-# Bande centrale de l'écran (hors barres du système) : tout doit être noir.
 for y in range(h * 3 // 10, h * 7 // 10, 7):
     row = pixels[y * w * 4:(y + 1) * w * 4]
     for x in range(w // 10, w * 9 // 10, 5):
@@ -187,7 +186,48 @@ for y in range(h * 3 // 10, h * 7 // 10, 7):
         if r > 8 or g > 8 or b > 8:
             sys.exit(1)
 PY
+  rc=$?
   rm -f "$raw"
+  return $rc
+}
+focused() { "$ADB" -s "$1" shell dumpsys window 2> /dev/null | grep -m1 mCurrentFocus | tr -d '\r'; }
+
+# Témoin du contrôle de capture : sur un écran non protégé (Réglages d'Android), la capture n'est pas
+# noire. Si elle l'était, le contrôle FLAG_SECURE ne prouverait rien.
+check_capture_witness() { # série
+  "$ADB" -s "$1" shell am start -W -a android.settings.SETTINGS > /dev/null 2>&1
+  sleep 3
+  local focus
+  focus=$(focused "$1")
+  if [ "${focus#*com.android.settings}" = "$focus" ]; then
+    CHECK_MSG="témoin de capture impossible : Réglages pas au premier plan sur $(name_of "$1") (${focus##*u0 })"
+  elif capture_is_black "$1"; then
+    CHECK_MSG="témoin de capture : l'écran des Réglages paraît noir sur $(name_of "$1") ; le contrôle ne voit rien"
+  else
+    CHECK_MSG=""
+  fi
+  "$ADB" -s "$1" shell input keyevent KEYCODE_HOME > /dev/null 2>&1
+  [ -z "$CHECK_MSG" ]
+}
+
+# FLAG_SECURE : la capture d'écran de l'application est noire (seules les barres du système restent).
+# Le contrôle n'est jamais sauté : si une autre fenêtre est au premier plan (boîte du système sur un
+# émulateur chargé, par exemple), il est refait jusqu'à trois fois, puis compté comme un échec.
+check_flag_secure() { # série ; rend 1 avec CHECK_MSG en cas d'échec
+  local serial=$1 focus attempt
+  for attempt in 1 2 3; do
+    focus=$(focused "$serial")
+    case "$focus" in
+      *"$PKG/"*)
+        if capture_is_black "$serial"; then CHECK_MSG=""; return 0; fi
+        CHECK_MSG="FLAG_SECURE : la capture d'écran montre l'application sur $(name_of "$serial")"
+        return 1
+        ;;
+    esac
+    sleep 10
+  done
+  CHECK_MSG="FLAG_SECURE non vérifié sur $(name_of "$serial") : la fenêtre au premier plan n'est pas l'application (${focus##*u0 })"
+  return 1
 }
 
 # Aucune connexion réseau depuis le processus principal : ses descripteurs ne contiennent aucune
@@ -203,8 +243,9 @@ check_isolation() {
     [ -n \"\$facteur\" ] && echo \"sockets_facteur=\$(count \$facteur)\"
   " 2>&1 | tr -d '\r')
   echo "$report" > "$OUT/isolement-$(name_of "$serial").txt"
-  echo "$report" | grep -qx 'sockets_main=0' || fail "le processus principal a une socket Internet (ou est absent) sur $(name_of "$serial")"
-  echo "$report" | grep -Eq '^sockets_facteur=[1-9]' || fail "témoin : le facteur n'a aucune socket Internet sur $(name_of "$serial")"
+  CHECK_MSG=""
+  echo "$report" | grep -qx 'sockets_main=0' || { CHECK_MSG="le processus principal a une socket Internet (ou est absent) sur $(name_of "$serial")"; return 1; }
+  echo "$report" | grep -Eq '^sockets_facteur=[1-9]' || { CHECK_MSG="témoin : le facteur n'a aucune socket Internet sur $(name_of "$serial")"; return 1; }
 }
 
 # --- Scénarios ---
@@ -256,11 +297,19 @@ sc_isolement() {
   start tx "$B" send contact Alice text isolement-1 linger 10
   await tx 'pm_step=linger' 8
   sleep 20
-  check_flag_secure "$B"
-  check_isolation "$B"
+  local failed=() name
+  for name in capture_witness:A flag_secure:B isolation:B; do
+    if "check_${name%%:*}" "$([ "${name##*:}" = A ] && echo "$A" || echo "$B")"; then
+      say "  contrôle ${name%%:*} : réussi"
+    else
+      say "  contrôle ${name%%:*} : ÉCHEC ($CHECK_MSG)"
+      failed+=("$CHECK_MSG")
+    fi
+  done
   step "$A" expect contact Bob text isolement-1 timeout 10
   release "$B"
   finish tx
+  [ "${#failed[@]}" -eq 0 ] || fail "${failed[*]}"
 }
 
 sc_verrouille() {
