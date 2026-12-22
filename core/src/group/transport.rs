@@ -203,7 +203,7 @@ fn deposit_any(
 }
 
 /// Destinataire d'un envoi : sa carte et la graine qui signe les dépôts dans sa boîte.
-type Target = (MemberCard, Zeroizing<[u8; SEED_LEN]>);
+pub(super) type Target = (MemberCard, Zeroizing<[u8; SEED_LEN]>);
 
 /// Cartes des membres (sauf `except`) avec la graine d'envoi de l'époque courante.
 pub(super) fn epoch_targets(
@@ -231,10 +231,20 @@ pub(super) fn fan_out(
     targets: &[Target],
     bytes: &[u8],
 ) -> Result<()> {
-    let frames = split_frames(bytes)?;
+    fan_out_frames(link, outbox, previous, targets, &split_frames(bytes)?)
+}
+
+/// [`fan_out`] pour des blocs déjà découpés.
+pub(super) fn fan_out_frames(
+    link: &mut dyn RelayLink,
+    outbox: &mut Vec<Outgoing>,
+    previous: &[(SendId, Zeroizing<[u8; SEED_LEN]>)],
+    targets: &[Target],
+    frames: &[Vec<u8>],
+) -> Result<()> {
     let mut offline = false;
     for (card, seed) in targets {
-        for frame in &frames {
+        for frame in frames {
             let outcome = deposit_any(link, card, seed, &[], previous, frame);
             let retry = match outcome {
                 Ok(Deposit::Later { offline: now }) => {
@@ -291,7 +301,7 @@ fn next_message(
 }
 
 impl Messenger {
-    /// Envoie un message au groupe (texte, modification ou suppression, sans expiration ;
+    /// Envoie un message au groupe (texte, modification ou suppression, avec la durée éphémère du groupe ;
     /// [`Error::InvalidParams`] sinon, rien n'est envoyé).
     pub fn send_group(
         &mut self,
@@ -301,7 +311,10 @@ impl Messenger {
     ) -> Result<()> {
         let groups = &mut self.groups;
         let state = groups.groups.get_mut(group).ok_or(Error::NotFound)?;
-        if !allowed_in_group(message) {
+        // Un contenu porte toujours la durée choisie pour ce groupe, comme dans une conversation à deux.
+        if !allowed_in_group(message)
+            || (message.is_content() && message.expire_secs() != state.ephemeral)
+        {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
@@ -561,6 +574,7 @@ impl Messenger {
                 // Au pire, elle expirera d'elle-même sur le relais.
                 let _ = delete_queue(link, &old.inbox);
             }
+            state.expire_media(now);
             let epoch = state.mls.epoch().as_u64();
             let daily = state.retiring.as_mut().is_some_and(|old| {
                 let due = now >= old.announced_at.saturating_add(REANNOUNCE_SECS);
@@ -646,7 +660,7 @@ impl Messenger {
                     break;
                 };
                 if let Some(bytes) = bytes {
-                    self.on_group_message(link, &id, bytes, events);
+                    self.on_group_message(link, &id, bytes, now, events);
                 }
                 // M1 : état (réassemblage compris) et événements enregistrés avant l'acquittement,
                 // porté par la relève suivante.
@@ -672,7 +686,7 @@ impl Messenger {
                     break;
                 };
                 if let Some(bytes) = bytes {
-                    self.on_group_message(link, &id, bytes, events);
+                    self.on_group_message(link, &id, bytes, now, events);
                 }
                 link.deliver(self, events)?;
             }
@@ -725,7 +739,7 @@ impl Messenger {
             // est refusée, sa boîte est détruite : rien à acquitter.
             let pending = self.groups.pending.remove(i);
             let recv_id = pending.inbox.recv_id;
-            self.join(link, mls, pending, events);
+            self.join(link, mls, pending, now, events);
             link.deliver(self, events)?;
             let inbox = self
                 .groups

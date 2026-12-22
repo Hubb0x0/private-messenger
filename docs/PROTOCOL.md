@@ -616,9 +616,19 @@ Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « 
   Réassemblage borné (8 messages partiels par boîte). Ajout : le Welcome est déposé dans la boîte du
   nouveau membre (indiquée par son key package) **avant** le commit aux anciens membres ; retrait : le
   membre retiré reçoit aussi le commit, constate qu'il n'est plus actif, efface le groupe et sa boîte.
-- **Contenu** : seuls texte, modification et suppression (sans éphémère) circulent dans un groupe ; tout
-  autre type est refusé à l'envoi et ignoré à la réception, sauf l'annonce de boîte déplacée ci-dessous,
-  que seule l'application émet.
+- **Contenu** : texte, modification, suppression, photo ou vocal (en-tête et morceaux, formats du §7) ;
+  tout autre type, fichiers compris, est refusé à l'envoi et ignoré à la réception, sauf l'annonce de boîte
+  déplacée ci-dessous, que seule l'application émet. Durée éphémère : celle de l'expéditeur, portée par
+  chaque message.
+- **Photo ou vocal** (RT-24) : un message MLS par morceau, chacun dans un seul bloc, complétés par des blocs
+  factices jusqu'à `GROUP_MEDIA_DEPOSITS` = **32 dépôts par membre**, toujours. Rien n'est déposé tout de
+  suite : le facteur reçoit les boîtes des membres (« files étalées », §12.1) et y dépose les blocs dans
+  l'ordre, à des délais exponentiels de moyenne 2 minutes, propres à chaque boîte. Si la boîte refuse la
+  clé (membre en retard d'une époque), il essaie les clés d'époques passées fournies (4 au plus), et
+  abandonne la boîte après 48 refus. Place vérifiée avant l'envoi : tout ou rien. Les boîtes quittent la
+  table du facteur trois jours après le dernier envoi. Réception : un média en cours par feuille MLS,
+  oublié après trois jours. Les textes doublent les blocs en attente : le cliquet de chaque expéditeur
+  tolère 1 024 messages en désordre et 2 048 d'avance (5 et 1 000 par défaut dans OpenMLS).
 - **Boîte déplacée** (« renouveler toutes mes files », `Messenger::renew_all_queues`) : le membre demande
   au facteur une boîte de réserve urgente (§4.2, M7), sur un autre relais si sa liste en offre un ; à
   l'entretien suivant il l'adopte, y enregistre la clé d'envoi de l'époque courante, puis l'annonce
@@ -824,9 +834,9 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 5)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 6)
 
-Trame ≤ 512 Kio : `version u8 (= 5) | type u8 | corps`. Un bloc du protocole relais y est écrit
+Trame ≤ 512 Kio : `version u8 (= 6) | type u8 | corps`. Un bloc du protocole relais y est écrit
 `taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
@@ -835,7 +845,9 @@ Demandes                              corps
 1 SetTable     mode u8 (1 Discret, 2 Équilibré, 3 Rapide) | n_recv u16 (≤ 512) |
                n × (relay_len u8 | relay | recv_id 32 | graine 32 | rapide u8 (0 ou 1)) |
                n_send u16 (≤ 512) |
-               n × (relay_len u8 | relay | send_id 32 | graine 32 | rapide u8 (0 ou 1)) |
+               n × (relay_len u8 | relay | send_id 32 | graine 32 |
+                    rythme u8 (0 général, 1 rapide, 2 étalé) |
+                    si étalé : n_passées u8 (≤ 4) | n_passées × graine 32) |
                n_réserves u16 (≤ 512) |
                n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8 |
                     urgente u8 (0 ou 1)) |
@@ -849,11 +861,13 @@ Demandes                              corps
 7 TakePending  send_id 32
 8 Spares       (vide)
 9 Retire       recv_id 32 (file de la table)
+10 Room        send_id 32 (file de la table)
 Réponses
 0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
 0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc) |
 0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé |
-0x8b Réserves (n u16 ≤ 512 | n × (clé publique du destinataire 32 | recv_id 32 | send_id 32))
+0x8b Réserves (n u16 ≤ 512 | n × (clé publique du destinataire 32 | recv_id 32 | send_id 32)) |
+0x8c Place (blobs acceptés pour cette file u16 | en tout u16)
 ```
 
 Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui

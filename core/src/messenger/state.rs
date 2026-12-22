@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
-use crate::message::{AppMessage, AttachmentInfo, Body};
+use crate::message::{AppMessage, AttachmentInfo, Body, CHUNK_LEN};
 use crate::secrets::{AuthSeed, QueueKey};
 use crate::snapshot::{Reader, Writer};
 use crate::wake::WakeAddress;
@@ -14,11 +14,11 @@ use crate::wake::WakeAddress;
 use super::{MAX_INCOMING_ATTACHMENTS, MAX_NAME_LEN, MAX_UNSENT, RelayAddress};
 
 /// Pièce jointe en cours de réception.
-pub(super) struct Incoming {
-    pub(super) header: AppMessage,
-    pub(super) info: AttachmentInfo,
-    pub(super) next: u16,
-    pub(super) data: Vec<u8>,
+pub(crate) struct Incoming {
+    pub(crate) header: AppMessage,
+    pub(crate) info: AttachmentInfo,
+    pub(crate) next: u16,
+    pub(crate) data: Vec<u8>,
 }
 
 /// File dont on est le destinataire.
@@ -392,13 +392,39 @@ impl Stage {
 }
 
 impl Incoming {
-    fn write(&self, w: &mut Writer) -> Result<()> {
+    /// Début d'une pièce jointe (`None` si le message n'est pas un en-tête).
+    pub(crate) fn start(header: AppMessage) -> Option<Self> {
+        let Body::Attachment(info) = header.body() else {
+            return None;
+        };
+        Some(Self {
+            info: info.clone(),
+            header,
+            next: 0,
+            data: Vec::new(),
+        })
+    }
+
+    /// Range un bloc : `Some(true)` si la pièce jointe est complète, `None` si le bloc n'est pas exactement
+    /// celui attendu (ordre, longueur) — la pièce jointe doit alors être abandonnée.
+    pub(crate) fn push(&mut self, index: u16, data: &[u8]) -> Option<bool> {
+        let size = usize::try_from(self.info.size()).ok()?;
+        let expected = size.saturating_sub(self.data.len()).min(CHUNK_LEN);
+        if index != self.next || data.len() != expected {
+            return None;
+        }
+        self.data.extend_from_slice(data);
+        self.next = self.next.checked_add(1)?;
+        Some(self.next >= self.info.chunks())
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
         w.raw(&self.header.encode()?);
         w.u16(self.next);
         w.bytes(&self.data)
     }
 
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
         let header = AppMessage::decode(r.take(crate::message::APP_MESSAGE_LEN)?)
             .map_err(|_| Error::Corrupted)?;
         let Body::Attachment(info) = header.body() else {

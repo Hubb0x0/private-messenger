@@ -6,6 +6,7 @@
 //!   aux créneaux, gardés chiffrés jusqu'au déverrouillage).
 //! - Les dépôts dans les files de conversation confiées au facteur sont mis dans sa sortie : il les
 //!   dépose à ses créneaux, à la place des factices (aucune trace de l'heure réelle d'écriture).
+//! - Les photos et vocaux de groupe sont mis dans sa sortie, à étaler ([`RelayLink::spread`], RT-24).
 //! - Toute autre commande (création de file, poignées de main, groupes, réveils) est préparée par le
 //!   facteur, **signée ici** avec le nonce de sa session (les clés ne quittent jamais ce processus), puis
 //!   soumise par lui.
@@ -13,7 +14,7 @@
 use std::collections::HashSet;
 
 pub use pm_courier::{Mode, Table};
-use pm_courier::{RecvEntry, Reply, Request, Seed, SendEntry, SpareIds};
+use pm_courier::{Pace, RecvEntry, Reply, Request, Seed, SendEntry, SpareIds};
 use pm_proto::pow::MAX_WAKE_POW_BITS;
 use pm_proto::{AuthKey, Blob, Command, RecvId, Response, SendId, SignedCommand};
 
@@ -53,6 +54,9 @@ pub struct ChannelLink<C: Channel> {
     channel: C,
     recv: HashSet<RecvId>,
     send: HashSet<SendId>,
+    /// Boîtes de groupe étalées : seuls les médias y passent par le facteur ([`RelayLink::spread`]) ; un
+    /// texte de groupe y est toujours déposé tout de suite.
+    spread: HashSet<SendId>,
 }
 
 impl<C: Channel> std::fmt::Debug for ChannelLink<C> {
@@ -68,6 +72,7 @@ impl<C: Channel> ChannelLink<C> {
             channel,
             recv: HashSet::new(),
             send: HashSet::new(),
+            spread: HashSet::new(),
         }
     }
 
@@ -82,11 +87,15 @@ impl<C: Channel> ChannelLink<C> {
     /// file ou de contact). Les files retirées perdent leurs blobs en attente dans le facteur.
     pub fn set_table(&mut self, table: Table) -> Result<()> {
         let recv = table.recv.iter().map(|e| e.recv_id).collect();
-        let send = table.send.iter().map(|e| e.send_id).collect();
+        let (spread, send): (Vec<_>, Vec<_>) =
+            table.send.iter().partition(|e| e.pace == Pace::Spread);
+        let ids = |l: Vec<&SendEntry>| l.into_iter().map(|e| e.send_id).collect();
+        let (spread, send) = (ids(spread), ids(send));
         match self.call(&Request::SetTable(table))? {
             Reply::Ok => {
                 self.recv = recv;
                 self.send = send;
+                self.spread = spread;
                 Ok(())
             }
             _ => Err(Error::Network),
@@ -180,6 +189,36 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
         }
     }
 
+    fn spread_room(&mut self, boxes: &[SendId]) -> Result<Option<usize>> {
+        let mut least = usize::MAX;
+        for id in boxes {
+            if !self.spread.contains(id) {
+                return Err(Error::Network);
+            }
+            let Reply::Room { queue, total } = self.call(&Request::Room { send_id: *id })? else {
+                return Err(Error::Network);
+            };
+            let share = usize::from(total).checked_div(boxes.len()).unwrap_or(0);
+            least = least.min(usize::from(queue)).min(share);
+        }
+        Ok(Some(least))
+    }
+
+    fn spread(&mut self, send_id: &SendId, blob: Blob) -> Result<()> {
+        let enqueue = Request::Enqueue {
+            send_id: *send_id,
+            blob,
+        };
+        if !self.spread.contains(send_id) {
+            return Err(Error::Network);
+        }
+        match self.call(&enqueue)? {
+            Reply::Ok => Ok(()),
+            Reply::Full => Err(Error::TooManyPending),
+            _ => Err(Error::Network),
+        }
+    }
+
     fn creates_spares(&self) -> bool {
         true
     }
@@ -234,7 +273,8 @@ pub(crate) fn send_entry(relay: &RelayAddress, send_id: SendId, seed: &[u8; 32])
         relay: relay.clone(),
         send_id,
         seed: Seed::from_bytes(seed),
-        fast: false,
+        pace: Pace::General,
+        previous: Vec::new(),
     }
 }
 

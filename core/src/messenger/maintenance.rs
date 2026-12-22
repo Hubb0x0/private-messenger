@@ -18,7 +18,8 @@ impl Messenger {
     /// marque « Rapide » de sa conversation, **rien d'autre** (ni clé de file, ni identité, ni session,
     /// ni nom, ni identifiant de contact).
     /// Files relevées : conversations (y compris invitations en attente et anciennes files en fin de
-    /// grâce) et boîtes de groupe ; files où déposer : conversations établies.
+    /// grâce) et boîtes de groupe ; files où déposer : conversations établies, et boîtes des membres d'un
+    /// groupe où une photo ou un vocal vient d'être envoyé.
     pub fn courier_table(&self, mode: crate::courier::Mode) -> crate::courier::Table {
         use crate::courier::{recv_entry, send_entry};
         let mut recv = Vec::new();
@@ -35,11 +36,15 @@ impl Messenger {
             }
             if let (Stage::Ready, Some(q)) = (c.stage, &c.send) {
                 let mut entry = send_entry(&q.relay, q.send_id, q.auth.expose());
-                entry.fast = c.fast;
+                if c.fast {
+                    entry.pace = pm_courier::Pace::Fast;
+                }
                 send.push(entry);
             }
         }
         recv.extend(self.groups.courier_entries());
+        // Boîtes des membres, le temps d'un envoi étalé (RT-24) : seulement pour les groupes concernés.
+        send.extend(self.groups.spread_entries());
         // Relecture indépendante, M2 : jamais deux fois le même identifiant (le facteur refuserait
         // la table entière ; un relais ou un contact malveillant bloquerait ainsi toute mise à jour).
         let mut seen = HashSet::new();

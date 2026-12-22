@@ -7,7 +7,7 @@ use openmls::prelude::{
     BasicCredential, Capabilities, CredentialWithKey, ExtensionType, GroupId as MlsGroupId,
     KeyPackage, LeafNodeIndex, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
     MlsMessageBodyIn, MlsMessageIn, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, ProcessedMessageContent,
-    ProtocolMessage, Sender, StagedWelcome,
+    ProtocolMessage, Sender, SenderRatchetConfiguration, StagedWelcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider;
@@ -26,8 +26,8 @@ use super::frames::{Reassembly, split_frames};
 use super::state::{GroupState, PendingJoin};
 use super::transport::{create_inbox, epoch_seed, epoch_targets, fan_out, rekey_inbox};
 use super::{
-    CIPHERSUITE, GROUP_ID_LEN, GroupId, MAX_EARLY, MAX_EARLY_AHEAD, MAX_GROUP_MEMBERS,
-    MAX_PAST_EPOCHS, MAX_PENDING_JOINS, MEMBER_EXTENSION,
+    CIPHERSUITE, GROUP_ID_LEN, GroupId, MAX_EARLY, MAX_EARLY_AHEAD, MAX_FORWARD, MAX_GROUP_MEMBERS,
+    MAX_PAST_EPOCHS, MAX_PENDING_JOINS, MEMBER_EXTENSION, OUT_OF_ORDER,
 };
 
 fn capabilities() -> Capabilities {
@@ -40,8 +40,14 @@ fn capabilities() -> Capabilities {
     )
 }
 
-fn join_config() -> MlsGroupJoinConfig {
+/// Tolérance à l'ordre d'arrivée des messages d'un membre (voir [`OUT_OF_ORDER`]).
+fn ratchet_config() -> SenderRatchetConfiguration {
+    SenderRatchetConfiguration::new(OUT_OF_ORDER, MAX_FORWARD)
+}
+
+pub(super) fn join_config() -> MlsGroupJoinConfig {
     MlsGroupJoinConfig::builder()
+        .sender_ratchet_configuration(ratchet_config())
         .use_ratchet_tree_extension(true)
         .max_past_epochs(MAX_PAST_EPOCHS)
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
@@ -66,14 +72,13 @@ fn is_admin(mls: &MlsGroup) -> bool {
     mls.own_leaf_index().u32() == 0
 }
 
-/// Contenus admis dans un groupe : texte, modification, suppression, sans expiration (l'éphémère et les
-/// pièces jointes de groupe ne sont pas encore pris en charge).
+/// Contenus d'un seul message admis dans un groupe : texte, modification, suppression. Les photos et les
+/// messages vocaux passent par `attachments` ; tout le reste est ignoré.
 pub(super) fn allowed_in_group(m: &AppMessage) -> bool {
-    m.expire_secs() == 0
-        && matches!(
-            m.body(),
-            Body::Text(_) | Body::Edit { .. } | Body::Delete { .. }
-        )
+    matches!(
+        m.body(),
+        Body::Text(_) | Body::Edit { .. } | Body::Delete { .. }
+    )
 }
 
 /// Vrai si `adds` nouveaux membres tiennent dans un groupe qui en compte `members`.
@@ -217,6 +222,7 @@ impl Messenger {
                 .with_leaf_node_extensions(card.extensions()?)
                 .map_err(|_| Error::Crypto)?
                 .max_past_epochs(MAX_PAST_EPOCHS)
+                .sender_ratchet_configuration(ratchet_config())
                 .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
                 .build();
             let mls = MlsGroup::new_with_group_id(
@@ -236,6 +242,7 @@ impl Messenger {
                 return Err(e);
             }
         };
+        let ephemeral = self.default_ephemeral();
         self.groups.groups.insert(
             id.clone(),
             GroupState {
@@ -251,6 +258,10 @@ impl Messenger {
                 own_card: None,
                 retiring: None,
                 spare: None,
+                former: Vec::new(),
+                incoming: Vec::new(),
+                ephemeral,
+                spread_until: 0,
             },
         );
         // Clé de l'époque 0 ; sans réseau, la relève suivante l'enregistrera.
@@ -385,6 +396,7 @@ impl Messenger {
         link: &mut dyn RelayLink,
         mut mls: MlsGroup,
         pending: PendingJoin,
+        now: u64,
         events: &mut Vec<Event>,
     ) {
         let own = mls.own_leaf_node().and_then(MemberCard::of_leaf);
@@ -399,6 +411,7 @@ impl Messenger {
             let _ = delete_queue(link, &pending.inbox);
             return;
         };
+        let ephemeral = self.default_ephemeral();
         self.groups.groups.insert(
             id.clone(),
             GroupState {
@@ -414,6 +427,10 @@ impl Messenger {
                 own_card: None,
                 retiring: None,
                 spare: None,
+                former: Vec::new(),
+                incoming: Vec::new(),
+                ephemeral,
+                spread_until: 0,
             },
         );
         if let Some(state) = self.groups.groups.get_mut(&id) {
@@ -421,7 +438,7 @@ impl Messenger {
         }
         events.push(Event::GroupJoined { group: id.clone() });
         for bytes in pending.early {
-            self.on_group_message(link, &id, bytes, events);
+            self.on_group_message(link, &id, bytes, now, events);
         }
     }
 
@@ -432,6 +449,7 @@ impl Messenger {
         link: &mut dyn RelayLink,
         id: &GroupId,
         bytes: Vec<u8>,
+        now: u64,
         events: &mut Vec<Event>,
     ) {
         let groups = &mut self.groups;
@@ -512,10 +530,16 @@ impl Messenger {
                         }
                         state.moved.retain(|(l, _)| l != leaf);
                         state.moved.push((*leaf, new));
+                        // Un média en route vers l'ancienne boîte continue d'y arriver : son
+                        // propriétaire la relève encore pendant la grâce.
+                        state.former.retain(|(l, _)| l != leaf);
+                        state.former.push((*leaf, old));
                     }
                     return;
                 }
-                if allowed_in_group(&message) {
+                if let Some(event) = state.on_media_part(id, sender.u32(), &message, now) {
+                    events.push(event);
+                } else if allowed_in_group(&message) {
                     events.push(Event::GroupMessage {
                         group: id.clone(),
                         sender: sender.u32(),
@@ -564,7 +588,7 @@ impl Messenger {
                 events.push(Event::GroupMembersChanged { group: id.clone() });
                 let early = std::mem::take(&mut state.early);
                 for bytes in early {
-                    self.on_group_message(link, id, bytes, events);
+                    self.on_group_message(link, id, bytes, now, events);
                 }
             }
             _ => {}

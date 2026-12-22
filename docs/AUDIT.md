@@ -13,7 +13,7 @@ ci-dessous et de la section « Abandon d'iOS ».
 | Protection (THREAT_MODEL) | État |
 |---|---|
 | Chiffrement de bout en bout 1-à-1 (libsignal PQXDH + Double Ratchet) | **implémenté** (tâche 4), état persistant dans le coffre (tâche 19) |
-| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; écrans Android (partie 4 du plan de travail) : texte seulement ; boîtes de groupe renouvelables (partie 4, point 8) |
+| Groupes (MLS) | **implémenté** dans le cœur et la liaison (tâche 18), magasin d'état durci (tâche 25) ; écrans Android (partie 4 du plan de travail) : textes, photos et vocaux (RT-24) ; boîtes de groupe renouvelables (partie 4, point 8) |
 | Vérification des clés, alerte de changement | **implémenté** (tâche 6), affiché dans l'application Android (tâche 20) |
 | Format de message de taille fixe | **implémenté** (tâche 5) |
 | Files anonymes par contact, invitations à usage unique, chiffrement de file | **implémenté** (tâches 7, 8), testé de bout en bout sur TCP local (tâche 10) |

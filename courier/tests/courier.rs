@@ -15,7 +15,7 @@ use pm_courier::courier::{
 };
 use pm_courier::ipc::MAX_TAKEN;
 use pm_courier::{
-    Courier, Mode, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
+    Courier, Mode, Pace, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
 };
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
@@ -190,7 +190,8 @@ fn table(mode: Mode, recv: &[&Queue], send: &[&Queue]) -> Table {
                 relay: relay(),
                 send_id: q.send_id,
                 seed: Seed::from_bytes(&q.sender),
-                fast: false,
+                pace: Pace::General,
+                previous: Vec::new(),
             })
             .collect(),
         ..Table::default()
@@ -312,7 +313,7 @@ fn a_fast_conversation_sends_at_once_without_dummies_among_discreet_ones() {
     let mut net = FakeNet::new();
     let (fast, slow) = (queue(&mut net, 1), queue(&mut net, 2));
     let mut t = table(Mode::Discreet, &[], &[&fast, &slow]);
-    t.send[0].fast = true;
+    t.send[0].pace = Pace::Fast;
     let mut c = Courier::new();
     set(&mut c, &mut net, t, 0);
     let enqueue = Request::Enqueue {
@@ -356,7 +357,7 @@ fn switching_one_conversation_never_moves_the_slots_of_the_others() {
     let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
     let with = |fast: bool| {
         let mut t = table(Mode::Discreet, &[], &[&a, &b]);
-        t.send[0].fast = fast;
+        t.send[0].pace = if fast { Pace::Fast } else { Pace::General };
         t
     };
     let mut c = Courier::new();
@@ -1368,6 +1369,32 @@ fn longest_gaps(net: &FakeNet, times: &[(usize, u64)], id: RecvId) -> Vec<u64> {
     gaps
 }
 
+/// Changer le rythme seul, ou les pauses leurres seules, refait tous les tirages : sinon une file garderait
+/// l'ancien rythme jusqu'à son prochain créneau (mutant survivant du 2026-12-22).
+#[test]
+fn changing_the_mode_or_the_decoy_pauses_alone_redraws_every_slot() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let mut c = Courier::new();
+    let next = |c: &mut Courier, net: &mut FakeNet, mode, pauses| {
+        let mut t = table(mode, &[&q], &[]);
+        t.decoy_pauses = pauses;
+        set(c, net, t, 0);
+        c.next_in_ms(0)
+    };
+    // Un tirage peut retomber sur la même milliseconde : cinq essais, tous identiques = pas de tirage.
+    let redrawn = |c: &mut Courier, net: &mut FakeNet, other: (Mode, u8)| {
+        (0..5).any(|_| {
+            let before = next(c, net, Mode::Discreet, 0);
+            next(c, net, other.0, other.1) != before
+        })
+    };
+    assert!(redrawn(&mut c, &mut net, (Mode::Balanced, 0)));
+    assert!(redrawn(&mut c, &mut net, (Mode::Discreet, 3)));
+    let same = next(&mut c, &mut net, Mode::Discreet, 0);
+    assert_eq!(next(&mut c, &mut net, Mode::Discreet, 0), same);
+}
+
 /// Option RT-17 : pauses leurres. Désactivées par défaut (aucun silence d'une heure) ; activées, chaque
 /// file s'interrompt seule, de 1 h à 8 h, à des instants qui lui sont propres.
 #[test]
@@ -1623,4 +1650,204 @@ fn a_fast_slot_emptied_before_its_time_sends_nothing() {
         c.save().unwrap();
     }
     assert!(net.seen.is_empty(), "{:?}", net.seen);
+}
+
+// --- Files étalées : médias de groupe (RT-24) ---
+
+fn spread(net: &mut FakeNet, n: u8) -> (Queue, Table) {
+    let q = queue(net, n);
+    let mut t = table(Mode::Discreet, &[], &[&q]);
+    t.send[0].pace = Pace::Spread;
+    (q, t)
+}
+
+fn enqueue(c: &mut Courier, net: &mut FakeNet, q: &Queue, b: u8, now: u64) -> Reply {
+    let request = Request::Enqueue {
+        send_id: q.send_id,
+        blob: blob(b),
+    };
+    c.apply(net, request, now)
+}
+
+#[test]
+fn a_spread_queue_sends_one_blob_at_a_time_in_order_and_never_a_dummy() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    let mut now = 5;
+    // Pauses leurres actives : elles ne touchent pas une file étalée.
+    let t = Table {
+        decoy_pauses: 3,
+        ..t
+    };
+    set(&mut c, &mut net, t, now);
+    assert_eq!(c.next_in_ms(now), None, "rien n'attend : aucun créneau");
+    assert_eq!(c.expected_slots_per_hour(), 0);
+    let start = now;
+    for b in 0..40 {
+        assert_eq!(enqueue(&mut c, &mut net, &q, b, now), Reply::Ok);
+    }
+    assert!(drain(&mut net, &q).is_empty(), "rien ne part à la remise");
+    let mut got = Vec::new();
+    for left in (0..40).rev() {
+        step(&mut c, &mut net, &mut now);
+        let new = drain(&mut net, &q);
+        assert_eq!(new.len(), 1, "un seul blob par créneau");
+        got.extend(new);
+        assert_eq!(c.pending_len(), left);
+    }
+    assert_eq!(got, (0..40).map(blob).collect::<Vec<_>>());
+    assert_eq!(
+        c.next_in_ms(now),
+        None,
+        "plus aucun créneau, jamais de factice"
+    );
+    // 40 tirages exponentiels de 120 s : 80 min en moyenne, écart-type 12,6 min.
+    let minutes = (now - start) / 60_000;
+    assert!((30..160).contains(&minutes), "étalement : {minutes} min");
+}
+
+#[test]
+fn a_new_blob_does_not_move_the_next_slot_of_a_spread_queue() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, t, 0);
+    enqueue(&mut c, &mut net, &q, 1, 0);
+    let due = c.next_in_ms(0).unwrap();
+    for b in 2..20 {
+        enqueue(&mut c, &mut net, &q, b, 0);
+        assert_eq!(c.next_in_ms(0), Some(due));
+    }
+}
+
+#[test]
+fn two_members_receive_the_same_media_at_unrelated_times() {
+    let mut net = FakeNet::new();
+    let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
+    let mut t = table(Mode::Discreet, &[], &[&a, &b]);
+    for e in &mut t.send {
+        e.pace = Pace::Spread;
+    }
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t, now);
+    for n in 0..30 {
+        enqueue(&mut c, &mut net, &a, n, now);
+        enqueue(&mut c, &mut net, &b, n, now);
+    }
+    let (mut at_a, mut at_b) = (Vec::new(), Vec::new());
+    while c.pending_len() > 0 {
+        step(&mut c, &mut net, &mut now);
+        at_a.extend(drain(&mut net, &a).iter().map(|_| now));
+        at_b.extend(drain(&mut net, &b).iter().map(|_| now));
+    }
+    assert_eq!((at_a.len(), at_b.len()), (30, 30));
+    let close = at_a
+        .iter()
+        .filter(|x| at_b.iter().any(|y| x.abs_diff(*y) < 1_000))
+        .count();
+    assert!(
+        close <= 5,
+        "dépôts simultanés dans deux boîtes : {close}/30"
+    );
+}
+
+#[test]
+fn a_spread_queue_tries_the_spare_seeds_and_keeps_the_order_when_refused() {
+    let mut net = FakeNet::new();
+    let (q, mut t) = spread(&mut net, 1);
+    // La boîte a encore la clé d'une époque passée : bonne graine en dernier.
+    let good = t.send[0].seed.clone();
+    t.send[0].seed = Seed::from_bytes(&[7; 32]);
+    t.send[0].previous = vec![Seed::from_bytes(&[8; 32]), good];
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t.clone(), now);
+    enqueue(&mut c, &mut net, &q, 1, now);
+    enqueue(&mut c, &mut net, &q, 2, now);
+    step(&mut c, &mut net, &mut now);
+    assert_eq!(drain(&mut net, &q), vec![blob(1)]);
+
+    // Aucune graine valable : le blob reste en tête, puis part quand la table est mise à jour.
+    let mut wrong = t.clone();
+    wrong.send[0].previous = Vec::new();
+    set(&mut c, &mut net, wrong, now);
+    step(&mut c, &mut net, &mut now);
+    assert!(drain(&mut net, &q).is_empty());
+    assert_eq!(c.pending_len(), 1);
+    // État enregistré et relu entre-temps : rien n'est perdu.
+    let mut c = Courier::load(&c.save().unwrap(), now).unwrap();
+    set(&mut c, &mut net, t, now);
+    step(&mut c, &mut net, &mut now);
+    assert_eq!(drain(&mut net, &q), vec![blob(2)]);
+}
+
+#[test]
+fn a_member_gone_for_good_does_not_keep_blobs_forever() {
+    let mut net = FakeNet::new();
+    let (q, mut t) = spread(&mut net, 1);
+    t.send[0].seed = Seed::from_bytes(&[7; 32]);
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t, now);
+    enqueue(&mut c, &mut net, &q, 1, now);
+    for n in 1..=pm_courier::courier::MAX_SPREAD_REFUSALS {
+        assert_eq!(c.pending_len(), 1, "refus {n}");
+        step(&mut c, &mut net, &mut now);
+    }
+    assert_eq!(c.pending_len(), 0);
+    assert_eq!(c.next_in_ms(now), None);
+    // Les essais refusés sont espacés (30 min en moyenne), pas au rythme des dépôts.
+    assert!(now > 8 * 3_600_000, "{now}");
+}
+
+#[test]
+fn an_unreachable_relay_loses_nothing_and_counts_as_no_refusal() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t, now);
+    enqueue(&mut c, &mut net, &q, 1, now);
+    net.down = true;
+    for _ in 0..100 {
+        step(&mut c, &mut net, &mut now);
+    }
+    net.down = false;
+    step(&mut c, &mut net, &mut now);
+    assert_eq!(drain(&mut net, &q), vec![blob(1)]);
+}
+
+#[test]
+fn removing_a_member_destroys_what_was_waiting_for_its_box() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, t, 0);
+    enqueue(&mut c, &mut net, &q, 1, 0);
+    set(&mut c, &mut net, table(Mode::Discreet, &[], &[]), 0);
+    assert_eq!(c.pending_len(), 0);
+    assert_eq!(c.next_in_ms(0), None);
+}
+
+#[test]
+fn the_room_left_is_exact() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    let room = Request::Room { send_id: q.send_id };
+    let ask =
+        |c: &mut Courier, net: &mut FakeNet| c.apply(net, Request::Room { send_id: q.send_id }, 0);
+    assert_eq!(c.apply(&mut net, room, 0), Reply::Refused, "file inconnue");
+    set(&mut c, &mut net, t, 0);
+    let max = |queue: u16, total: u16| Reply::Room { queue, total };
+    assert_eq!(ask(&mut c, &mut net), max(512, 1024));
+    enqueue(&mut c, &mut net, &q, 1, 0);
+    assert_eq!(ask(&mut c, &mut net), max(511, 1023));
+    for _ in 1..512 {
+        assert_eq!(enqueue(&mut c, &mut net, &q, 1, 0), Reply::Ok);
+    }
+    assert_eq!(ask(&mut c, &mut net), max(0, 512));
+    assert_eq!(enqueue(&mut c, &mut net, &q, 1, 0), Reply::Full);
 }

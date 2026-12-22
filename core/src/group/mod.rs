@@ -22,10 +22,12 @@
 //! - `card` : carte de membre (extension de la feuille MLS) et sa lecture stricte ;
 //! - `frames` : découpage d'un message MLS en blocs de taille fixe et réassemblage ;
 //! - `state` : état des groupes (`Groups`, `GroupState`, clés en attente) et son format d'instantané ;
+//! - `attachments` : photos et messages vocaux de groupe (envoi étalé, réassemblage), durée éphémère ;
 //! - `transport` : boîtes de groupe, graines d'époque, dépôts vers les membres, relève, messages en avance ;
 //! - `membership` : création, ajout, retrait, départ, invitation (`Welcome`) et traitement des commits ;
 //! - `tests` : tests unitaires.
 
+mod attachments;
 mod card;
 mod frames;
 mod membership;
@@ -37,6 +39,7 @@ mod transport;
 use openmls::prelude::Ciphersuite;
 
 use crate::error::{Error, Result};
+use crate::message::CHUNK_LEN;
 use crate::messenger::Messenger;
 use crate::queue::MAX_BLOB_PAYLOAD;
 use crate::session::ContactId;
@@ -86,6 +89,20 @@ const REANNOUNCE_SECS: u64 = 86_400;
 const PAST_SEED_EPOCHS: usize = 3;
 /// Borne de la liste des graines passées.
 const MAX_PREVIOUS: usize = PAST_SEED_EPOCHS * MAX_GROUP_MEMBERS;
+/// Dépôts d'une photo ou d'un message vocal dans la boîte de chaque membre : toujours ce nombre (en-tête,
+/// blocs, puis blocs factices), pour que le relais n'apprenne rien de la taille (RT-24).
+pub const GROUP_MEDIA_DEPOSITS: usize = 32;
+/// Taille maximale d'une photo ou d'un message vocal de groupe, métadonnées retirées.
+pub const MAX_GROUP_MEDIA_LEN: usize = (GROUP_MEDIA_DEPOSITS - 1) * CHUNK_LEN;
+/// Durée pendant laquelle les boîtes des membres restent confiées au facteur après un envoi étalé, et
+/// pendant laquelle un média reçu en partie est gardé.
+const SPREAD_SECS: u64 = 3 * 86_400;
+/// Messages d'un même membre qui peuvent en doubler d'autres (un texte part tout de suite, un média
+/// s'étale sur une heure) : clés de message sautées gardées par OpenMLS. Seize médias en route (la file
+/// d'un membre dans le facteur), et autant de textes par-dessus.
+const OUT_OF_ORDER: u32 = 1024;
+/// Avance maximale d'un message sur le dernier lu du même membre.
+const MAX_FORWARD: u32 = 2048;
 /// Libellé de l'exporteur MLS qui dérive la graine d'envoi d'une boîte pour l'époque courante (RT-12).
 const INBOX_SENDER_LABEL: &str = "pm-inbox-sender-v1";
 /// Nombre maximal de groupes relus d'un instantané (garde-fou).

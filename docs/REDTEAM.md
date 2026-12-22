@@ -39,6 +39,8 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-20 | Décodeur Opus : panique sur un message vocal piégé | basse | contenu (processus isolé), décodeur remplacé | voir la section RT-20 |
 | RT-21 | Places des deux relais occupées gratuitement (connexions muettes, puis `RECV` ou `WAKE_TOUCH` signés d'une seule file) | haute (disponibilité) | corrigé après réouverture ; reste un débit de plusieurs milliers de connexions par seconde | `relay_attacks.rs::rt21_*` (6), `wake_attacks.rs::rt21_*` (2), `admission/src/tests/mod.rs` |
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
+| RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
+| RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -677,8 +679,43 @@ indéfiniment hors ligne. Une photo déjà ouverte restait aussi en mémoire.
   correction).
 - **Reste** : l'affichage peut durer jusqu'à la relève suivante (période de `timing.pollMs`).
 
+### RT-24 — Un média de groupe repéré par une rafale de dépôts (moyenne, atténué, **pas supprimé**)
+
+Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux de groupe.
+- **Attaquant** : le relais qui héberge la boîte d'un membre. Il voit l'heure de chaque dépôt.
+- **Gain** : savoir qu'une photo ou un vocal a circulé, et quand.
+- **Atténuation** : nombre fixe de dépôts (32) quelle que soit la taille, étalés par le facteur avec des
+  délais exponentiels indépendants par boîte.
+- **Mesure** (`redteam/tests/group_media_timing.rs`, 600 journées simulées, meilleure fenêtre et meilleur
+  seuil choisis après coup au profit de l'attaquant ; hasard = 50 %) :
+
+| Délai moyen entre deux dépôts | Durée de l'envoi | Média repéré |
+|---|---|---|
+| 0,5 s (rafale) | 16 s | 100 % |
+| 10 s | 5 min | 100 % |
+| 30 s | 16 min | 95 % |
+| 60 s | 32 min | 85 % |
+| **120 s (retenu)** | **64 min** | **75 %** |
+| 300 s | 2 h 40 | 69 % |
+| 600 s | 5 h 20 | 68 % |
+
+- **Reste** : 75 %, loin du hasard, avec un modèle de discussion supposé (un groupe plus calme sera plus
+  facile à lire). Attendre plus longtemps n'apporte presque rien : c'est le nombre de dépôts de la journée
+  qui trahit. Seuls des dépôts factices réguliers dans les boîtes de groupe feraient mieux, au prix de
+  données et de batterie ; non fait. L'écran du groupe dit que cela peut se remarquer.
+- **Tests** : `rt24_spreading_a_group_media_hides_it_better_than_a_burst_but_not_completely`,
+  `every_photo_costs_the_same_deposits_and_a_larger_one_is_refused`,
+  `without_an_up_to_date_courier_table_nothing_leaves_in_a_burst`,
+  `the_courier_knows_the_members_boxes_only_during_a_media`,
+  `rt24_a_member_disturbs_only_its_own_incoming_media`.
+- **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
+  pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
+  dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
 ## Scénarios essayés sans faille trouvée
 
+- **Vue unique de groupe rejouée** (2026-12-22) : renvoyer un média sous l'identifiant d'une vue unique déjà
+  ouverte pour la faire réapparaître. L'identifiant déjà présent est ignoré.
 - **Vocaux désactivés** (2026-12-22) : ouvrir le microphone malgré le réglage, par appel direct du modèle,
   après un verrouillage ou pendant un enregistrement. Refusé :
   `turning_voice_messages_off_removes_the_button_and_never_asks_for_the_microphone`,
@@ -726,6 +763,12 @@ de 256 bits). Deuxième passe (`--iterate`, 42 mutants
 restants) : 27 détectés, 11 délais dépassés (le test de résolution à la difficulté maximale ne termine
 plus quand la vérification est faussée : détection par délai), **4 survivants, tous équivalents**
 (les trois ci-dessus et `MAX_BODY_LEN`).
+
+Séries du 2026-12-22 (code ajouté depuis la relecture indépendante, 320 mutants : reprise de survivants,
+Tor, liaison, preuve de travail, facteur, sauvegarde, présentations) : 282 détectés ou arrêtés par délai,
+6 survivants, 32 non compilables. Les 6 ont reçu un test (tailles limites relues dans l'état, génération
+de groupe, changement des seules pauses leurres). Le nouveau code de la partie 1 a sa propre série : voir
+`PROGRESS.md`, partie 1.3.
 
 **Fuzzing avec AddressSanitizer et fuzzing structuré.** Nouvelles cibles `app_message_structured`
 (valeurs générées par `arbitrary` : encodage de taille fixe, aller-retour exact) et `relay_sessions`

@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::ipc::{MAX_TAKEN, Reply, Request, SpareIds};
-use crate::table::{MAX_QUEUES, Mode, Table};
+use crate::table::{MAX_QUEUES, Mode, SPREAD_MEAN_MS, Table};
 
 /// Blobs relevés gardés au plus par file (au-delà, la file n'est plus relevée jusqu'au déverrouillage).
 pub const MAX_INBOX_PER_QUEUE: usize = 512;
@@ -49,8 +49,8 @@ pub const CATCH_UP_EXCHANGES: u8 = 8;
 pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
-/// Version du format d'état enregistré (2 : réserves et retraits).
-const STATE_VERSION: u8 = 5;
+/// Version du format d'état enregistré (6 : files étalées des groupes).
+const STATE_VERSION: u8 = 6;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
@@ -65,6 +65,16 @@ const RETIRE_DRAIN_ROUNDS: usize = 64;
 const PAUSE_MIN_MS: u64 = 3_600_000;
 const PAUSE_MAX_MS: u64 = 8 * 3_600_000;
 const DAY_MS: u64 = 86_400_000;
+/// Blobs étalés au plus dans la sortie, toutes boîtes de groupe confondues : la moitié de la sortie reste
+/// toujours libre pour les conversations.
+pub const MAX_SPREAD_TOTAL: usize = MAX_PENDING_TOTAL / 2;
+/// Dépôts étalés au plus entre deux enregistrements de l'état (un média de groupe en attente pèse
+/// plusieurs mégaoctets). Après un arrêt brutal, au plus autant de blobs repartent en double : les
+/// membres les écartent comme rejeux.
+const SPREAD_SAVE_EVERY: u8 = 8;
+/// Refus de suite au bout desquels les blobs d'une file étalée sont abandonnés (une journée environ,
+/// au rythme de [`RETRY_MEAN_MS`]) : le membre a quitté le groupe sans prévenir.
+pub const MAX_SPREAD_REFUSALS: u8 = 48;
 
 /// Relais injoignable (sans détail).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +126,15 @@ struct Created {
     send_id: SendId,
     /// Clé d'expéditeur enregistrée (KEY) : la réserve est prête à être annoncée.
     keyed: bool,
+}
+
+/// Issue d'un créneau de dépôt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deposit {
+    /// Rythme ordinaire : le créneau suivant est tiré normalement.
+    Usual,
+    /// Boîte étalée qui refuse, ou pleine : nouvel essai bien plus tard.
+    Later,
 }
 
 /// Résultat d'un échange de relève.
@@ -198,6 +217,10 @@ pub struct Courier {
     catch_up: HashSet<RecvId>,
     /// Tours de vidage déjà faits pour une file en cours de retrait (en mémoire).
     retire_rounds: HashMap<RecvId, usize>,
+    /// Refus de suite de chaque file étalée (en mémoire).
+    refusals: HashMap<SendId, u8>,
+    /// Dépôts étalés pas encore enregistrés.
+    spread_unsaved: u8,
     dirty: bool,
 }
 
@@ -255,6 +278,8 @@ impl Courier {
             owed: HashMap::new(),
             catch_up: HashSet::new(),
             retire_rounds: HashMap::new(),
+            refusals: HashMap::new(),
+            spread_unsaved: 0,
             dirty: false,
         }
     }
@@ -342,7 +367,13 @@ impl Courier {
     /// Repousse `at` après une pause leurre si une pause commence avant (dépôts et relèves seulement).
     fn after_pause(&mut self, slot: Slot, at: u64, now: u64) -> u64 {
         let n = u64::from(self.table.decoy_pauses);
-        if n == 0 || !matches!(slot, Slot::Recv(_) | Slot::Send(_)) {
+        // Une file étalée n'a pas de rythme continu à interrompre : jamais de pause leurre.
+        let steady = match slot {
+            Slot::Recv(_) => true,
+            Slot::Send(id) => !self.table.is_spread(&id),
+            Slot::Spare(_) | Slot::Retire(_) => false,
+        };
+        if n == 0 || !steady {
             return at;
         }
         let mean = DAY_MS.checked_div(n).unwrap_or(DAY_MS);
@@ -364,6 +395,12 @@ impl Courier {
     fn schedule(&mut self, slot: Slot, now: u64) {
         let mean = match slot {
             Slot::Recv(id) => Some(self.table.recv_mode(&id).recv_mean_ms()),
+            // File étalée : un créneau seulement tant que quelque chose attend.
+            Slot::Send(id) if self.table.is_spread(&id) => self
+                .outbox
+                .get(&id)
+                .is_some_and(|q| !q.is_empty())
+                .then_some(SPREAD_MEAN_MS),
             Slot::Send(id) => match self.table.send_mode(&id).send_mean_ms() {
                 Some(m) => Some(m),
                 // Mode Rapide : créneau immédiat tant que quelque chose attend, aucun sinon.
@@ -429,7 +466,7 @@ impl Courier {
             if self
                 .table
                 .send_entry(&e.send_id)
-                .is_some_and(|old| old.fast != e.fast)
+                .is_some_and(|old| old.pace != e.pace)
             {
                 switched.push(Slot::Send(e.send_id));
             }
@@ -449,6 +486,7 @@ impl Courier {
         self.retired.retain(|id, _| table.recv_entry(id).is_some());
         // Les files retirées de la table perdent leurs blobs (suppression d'un contact : destruction).
         self.outbox.retain(|id, _| table.send_entry(id).is_some());
+        self.refusals.retain(|id, _| table.send_entry(id).is_some());
         let inbox_ids: Vec<RecvId> = self.inbox.keys().copied().collect();
         for id in inbox_ids {
             if self.recv_target(&id).is_none() {
@@ -528,16 +566,40 @@ impl Courier {
                     return Reply::Refused;
                 }
                 let total = self.pending_len();
+                if self.table.is_spread(&send_id) && self.spread_len() >= MAX_SPREAD_TOTAL {
+                    return Reply::Full;
+                }
                 let q = self.outbox.entry(send_id).or_default();
                 if q.len() >= MAX_PENDING_PER_QUEUE || total >= MAX_PENDING_TOTAL {
                     return Reply::Full;
                 }
                 q.push_back(blob);
                 self.dirty = true;
-                if self.table.send_mode(&send_id) == Mode::Fast {
-                    self.schedule(Slot::Send(send_id), now);
+                let slot = Slot::Send(send_id);
+                if self.table.is_spread(&send_id) {
+                    // Le premier blob ne part pas tout de suite, et les suivants ne déplacent rien.
+                    if !self.due.contains_key(&slot) {
+                        self.schedule(slot, now);
+                    }
+                } else if self.table.send_mode(&send_id) == Mode::Fast {
+                    self.schedule(slot, now);
                 }
                 Reply::Ok
+            }
+            Request::Room { send_id } => {
+                if self.table.send_entry(&send_id).is_none() {
+                    return Reply::Refused;
+                }
+                let held = self.outbox.get(&send_id).map_or(0, VecDeque::len);
+                let left = |max: usize, used: usize| max.saturating_sub(used);
+                let mut total = left(MAX_PENDING_TOTAL, self.pending_len());
+                if self.table.is_spread(&send_id) {
+                    total = total.min(left(MAX_SPREAD_TOTAL, self.spread_len()));
+                }
+                Reply::Room {
+                    queue: u16::try_from(left(MAX_PENDING_PER_QUEUE, held)).unwrap_or(u16::MAX),
+                    total: u16::try_from(total).unwrap_or(u16::MAX),
+                }
             }
             Request::Recv { recv_id } => {
                 if self.recv_target(&recv_id).is_none() {
@@ -622,6 +684,15 @@ impl Courier {
         !self.owed.is_empty()
     }
 
+    /// Blobs étalés en attente (médias de groupe).
+    fn spread_len(&self) -> usize {
+        self.outbox
+            .iter()
+            .filter(|(id, _)| self.table.is_spread(id))
+            .map(|(_, q)| q.len())
+            .fold(0, usize::saturating_add)
+    }
+
     /// Exécute **au plus un échange** : la suite d'un créneau de relève en cours s'il y en a une, sinon
     /// le début d'un créneau échu (une file), puis indique quand revenir. L'appelant enregistre l'état
     /// ([`Courier::save`]) entre deux appels : un blob n'est acquitté auprès du relais qu'ensuite.
@@ -660,10 +731,10 @@ impl Courier {
                     got.add(self.owed_exchange(net, &id), self.is_fast(&id));
                     self.schedule(slot, now);
                 }
-                Slot::Send(id) => {
-                    self.deposit(net, &id);
-                    self.schedule(slot, now);
-                }
+                Slot::Send(id) => match self.deposit(net, &id) {
+                    Deposit::Usual => self.schedule(slot, now),
+                    Deposit::Later => self.retry(slot, now),
+                },
                 Slot::Spare(p) => {
                     self.due.remove(&slot);
                     match self.create_spare(net, &p) {
@@ -678,7 +749,15 @@ impl Courier {
             }
             // Chaque créneau, réel ou factice, demande un enregistrement : les dates d'écriture du fichier
             // d'état suivent le rythme des créneaux et ne trahissent pas les vrais dépôts.
-            self.dirty = true;
+            // Exception : les dépôts étalés, tous réels, enregistrés par paquets.
+            let spread = matches!(slot, Slot::Send(id) if self.table.is_spread(&id));
+            if spread {
+                self.spread_unsaved = self.spread_unsaved.saturating_add(1);
+            }
+            if !spread || self.spread_unsaved >= SPREAD_SAVE_EVERY || self.spread_len() == 0 {
+                self.spread_unsaved = 0;
+                self.dirty = true;
+            }
         }
         Tick {
             next_in_ms: self.next_in_ms(now),
@@ -719,6 +798,9 @@ impl Courier {
             total = total.saturating_add(per(1, mean));
         }
         for e in &self.table.send {
+            if self.table.is_spread(&e.send_id) {
+                continue;
+            }
             if let Some(mean) = self.table.send_mode(&e.send_id).send_mean_ms() {
                 total = total.saturating_add(per(1, mean));
             }
@@ -910,9 +992,57 @@ impl Courier {
         }
     }
 
-    fn deposit(&mut self, net: &mut dyn Network, id: &SendId) {
+    /// Dépôt dans la boîte d'un membre de groupe : le plus ancien blob, signé par la graine de l'époque
+    /// courante, puis par les graines de rechange tant que le relais refuse. L'ordre est conservé : un blob
+    /// refusé reste en tête. Trop de refus de suite : tout ce qui attend pour cette boîte est abandonné.
+    fn deposit_spread(&mut self, net: &mut dyn Network, id: &SendId) -> Deposit {
+        let Some(blob) = self.outbox.get(id).and_then(|q| q.front().cloned()) else {
+            return Deposit::Usual;
+        };
         let Some(entry) = self.table.send_entry(id) else {
-            return;
+            return Deposit::Usual;
+        };
+        let refused = Ok(Response::Err(pm_proto::ErrorCode::Refused));
+        let mut sent = refused.clone();
+        for seed in std::iter::once(&entry.seed).chain(&entry.previous) {
+            let command = Command::Send {
+                send_id: *id,
+                blob: blob.clone(),
+            };
+            sent = net.request(&entry.relay, command, Some(&seed.key()));
+            if sent != refused {
+                break;
+            }
+        }
+        if sent == Ok(Response::Ok) {
+            self.refusals.remove(id);
+            if let Some(q) = self.outbox.get_mut(id) {
+                q.pop_front();
+            }
+            return Deposit::Usual;
+        }
+        if sent == Err(Unreachable) {
+            return Deposit::Usual;
+        }
+        if sent == refused {
+            let count = self.refusals.entry(*id).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count >= MAX_SPREAD_REFUSALS {
+                self.refusals.remove(id);
+                self.outbox.remove(id);
+                self.dirty = true;
+                return Deposit::Usual;
+            }
+        }
+        Deposit::Later
+    }
+
+    fn deposit(&mut self, net: &mut dyn Network, id: &SendId) -> Deposit {
+        if self.table.is_spread(id) {
+            return self.deposit_spread(net, id);
+        }
+        let Some(entry) = self.table.send_entry(id) else {
+            return Deposit::Usual;
         };
         let (relay, key) = (entry.relay.clone(), entry.seed.key());
         let real = self.outbox.get(id).and_then(|q| q.front().cloned());
@@ -920,9 +1050,9 @@ impl Courier {
             Some(b) => b,
             None if self.table.send_mode(id).sends_dummies() => match random_blob() {
                 Some(b) => b,
-                None => return,
+                None => return Deposit::Usual,
             },
-            None => return,
+            None => return Deposit::Usual,
         };
         let sent = net.request(&relay, Command::Send { send_id: *id, blob }, Some(&key));
         // Échec (relais injoignable, file refusée) : le vrai blob reste en tête et repart au prochain
@@ -933,6 +1063,7 @@ impl Courier {
             }
             self.dirty = true;
         }
+        Deposit::Usual
     }
 
     /// État à enregistrer (table, blobs en attente, blobs relevés), **sans aucun horodatage**. Contient

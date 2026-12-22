@@ -1919,10 +1919,23 @@ Après trois échecs sur un point : noté, puis suivant.
 
 - **Partie 1, sur `claude/redteam`** : [x] répondre à un message (vérifié en local, CI et
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
-  [ ] photos et vocaux dans les groupes. Rapport.
+  [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
   [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
   [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
+
+## Partie 1.3 — Photos et vocaux dans les groupes
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `courier/src/{table,ipc,courier}.rs`, `core/src/group/`, `core/src/store.rs` (schéma v7),
+`core/src/courier.rs`, `ffi/src/lib.rs`, `redteam/tests/group_media_timing.rs`, application Android (écran du
+groupe, `Voice.kt`, `AppModel.kt`), documentation.
+Risques sécurité : média repéré par le rythme des dépôts (RT-24, mesuré) ; boîtes des membres confiées au
+facteur ; perte de messages en désordre.
+Tests vus en échec avant correction : texte qui double seize médias (0 reçu sur 16, puis 6, puis 16).
+Vérifications locales (2026-12-22) : boucle complète verte ; 131 tests Robolectric ; APK de publication conforme,
+50 865 370 octets (+84 Kio par rapport à la partie 1.2) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
+plantage : `courier_ipc` 38 419 exécutions (lent : grosses trames), `courier_state` 548 781, `snapshot` 15 277 866,
+`group_frames` 8 691 121. Mutants du nouveau code (350) : série en cours, résultat à ajouter ici.

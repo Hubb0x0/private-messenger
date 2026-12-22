@@ -174,7 +174,7 @@ mod courier_sim {
     use std::collections::{BinaryHeap, VecDeque};
 
     use pm_courier::{
-        Courier, Mode, Network, Prepared, Request, Seed, SendEntry, Table, Unreachable,
+        Courier, Mode, Network, Pace, Prepared, Request, Seed, SendEntry, Table, Unreachable,
     };
     use pm_proto::{AuthKey, BLOB_LEN, Blob, Command, RelayAddress, Response, SendId};
     use rand::rngs::StdRng;
@@ -268,14 +268,16 @@ mod courier_sim {
                     relay: relay.clone(),
                     send_id: ids[side],
                     seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 1; 32]),
-                    fast,
+                    pace: if fast { Pace::Fast } else { Pace::General },
+                    previous: Vec::new(),
                 }];
                 if fast {
                     send.push(SendEntry {
                         relay: relay.clone(),
                         send_id: neighbour_ids[side],
                         seed: Seed::from_bytes(&[u8::try_from(side).unwrap() + 3; 32]),
-                        fast: false,
+                        pace: Pace::General,
+                        previous: Vec::new(),
                     });
                 }
                 let table = Table {

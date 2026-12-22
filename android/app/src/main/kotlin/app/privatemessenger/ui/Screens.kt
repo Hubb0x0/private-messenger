@@ -702,9 +702,6 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
         val data = resolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_IMAGE_SOURCE_BYTES + 1) }
         if (data != null) model.sendAttachment(contactId, mime, uri.lastPathSegment?.substringAfterLast('/'), data)
     }
-    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.startRecording() else model.microphoneRefused()
-    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         val data = saving
         saving = null
@@ -839,48 +836,11 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             }
         }
         ReplyBar(replying, model.history) { replying = null }
-        if (model.viewOnce) {
-            Text(
-                stringResource(R.string.conversation_view_once_notice),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp).testTag("view-once-on"),
-            )
-        }
-        if (model.recording) {
-            // Enregistrement : rien d'autre à l'écran que l'arrêt, l'abandon et l'avertissement.
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Text(
-                    stringResource(R.string.conversation_voice_warning),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("voice-warning"),
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.conversation_recording), Modifier.weight(1f))
-                    TextButton(
-                        onClick = { model.finishRecording(contactId, send = false) },
-                        modifier = Modifier.testTag("voice-cancel"),
-                    ) { Text(stringResource(R.string.conversation_discard)) }
-                    Button(
-                        onClick = { model.finishRecording(contactId, send = true) },
-                        modifier = Modifier.testTag("voice-send"),
-                    ) { Text(stringResource(R.string.common_send)) }
-                }
-            }
-        }
+        ViewOnceNotice(model)
+        RecordingBar(model, group = false) { model.finishRecording(contactId, it) }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.conversation_message_hint), "message-input", multiLine = true) }
-            if (model.canRecord && !model.recording && editing == null) {
-                val recordLabel = stringResource(R.string.conversation_record)
-                TextButton(
-                    onClick = {
-                        // Le microphone n'est demandé qu'ici, au moment d'enregistrer.
-                        if (MicrophonePermission.granted(context)) model.startRecording()
-                        else microphone.launch(MicrophonePermission.NAME)
-                    },
-                    enabled = !model.busy,
-                    modifier = Modifier.testTag("voice-record").semantics { contentDescription = recordLabel },
-                ) { Text("🎤", Modifier.clearAndSetSemantics { }) }
-            }
+            if (editing == null) RecordButton(model)
             Button(
                 onClick = {
                     val target = editing
@@ -1198,12 +1158,72 @@ private fun OnceView(
     }
 }
 
+/** Rappel tant que la vue unique est demandée pour le prochain envoi. */
+@Composable
+private fun ViewOnceNotice(model: AppModel) {
+    if (!model.viewOnce) return
+    Text(
+        stringResource(R.string.conversation_view_once_notice),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp).testTag("view-once-on"),
+    )
+}
+
+/** Bouton d'enregistrement d'un vocal ; absent si l'envoi de vocaux est désactivé ou impossible. */
+@Composable
+private fun RecordButton(model: AppModel) {
+    val context = LocalContext.current
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.startRecording() else model.microphoneRefused()
+    }
+    if (!model.canRecord || model.recording) return
+    val label = stringResource(R.string.conversation_record)
+    TextButton(
+        onClick = {
+            // Le microphone n'est demandé qu'ici, au moment d'enregistrer.
+            if (MicrophonePermission.granted(context)) model.startRecording()
+            else microphone.launch(MicrophonePermission.NAME)
+        },
+        enabled = !model.busy,
+        modifier = Modifier.testTag("voice-record").semantics { contentDescription = label },
+    ) { Text("🎤", Modifier.clearAndSetSemantics { }) }
+}
+
+/** Enregistrement en cours : rien d'autre que l'arrêt, l'abandon et l'avertissement. */
+@Composable
+private fun RecordingBar(model: AppModel, group: Boolean, onFinish: (Boolean) -> Unit) {
+    if (!model.recording) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text(
+            stringResource(R.string.conversation_voice_warning),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("voice-warning"),
+        )
+        if (group) {
+            Text(
+                stringResource(R.string.groups_voice_limit, AppModel.GROUP_VOICE_MS / 1000),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("voice-limit"),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.conversation_recording), Modifier.weight(1f))
+            TextButton(onClick = { onFinish(false) }, modifier = Modifier.testTag("voice-cancel")) {
+                Text(stringResource(R.string.conversation_discard))
+            }
+            Button(onClick = { onFinish(true) }, modifier = Modifier.testTag("voice-send")) {
+                Text(stringResource(R.string.common_send))
+            }
+        }
+    }
+}
+
 /** Ce qu'il faut pour afficher un message vocal. */
 private class VoiceView(val seconds: Int?, val playing: Boolean, val onPlay: () -> Unit)
 
 // --- Groupes ---
 
-/** Rappel affiché partout où l'on écrit dans un groupe, tant que les groupes envoient immédiatement. */
+/** Rappel affiché partout où l'on écrit dans un groupe, tant que les textes de groupe partent immédiatement. */
 @Composable
 private fun GroupsLessDiscreet() {
     Text(
@@ -1282,11 +1302,47 @@ private fun GroupScreen(model: AppModel, groupId: String) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<ByteArray?>(null) }
+    val context = LocalContext.current
+    val photoName = stringResource(R.string.conversation_attachment_filename)
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val resolver = context.contentResolver
+        val data = resolver.openInputStream(uri)?.use { it.readNBytesCompat(AppModel.MAX_IMAGE_SOURCE_BYTES + 1) }
+        if (data != null) model.sendGroupPhoto(groupId, resolver.getType(uri).orEmpty(), data)
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val data = saving
+        saving = null
+        if (uri != null && data != null) context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+    }
     Column(Modifier.fillMaxSize()) {
         Header(group?.name ?: stringResource(R.string.groups_title_default), onBack = { model.back() }) {
             Box {
                 SymbolButton("⋮", stringResource(R.string.groups_menu), "group-menu") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.groups_photo)) },
+                        onClick = { menu = false; pick.launch(arrayOf("image/jpeg", "image/png")) },
+                        modifier = Modifier.testTag("group-photo"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (model.viewOnce) R.string.conversation_view_once_yes else R.string.conversation_view_once_no)) },
+                        onClick = { menu = false; model.toggleViewOnce() },
+                        modifier = Modifier.testTag("view-once-toggle"),
+                    )
+                    EPHEMERAL_CHOICES.forEach { secs ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (secs == 0L) stringResource(R.string.groups_ephemeral_off)
+                                    else stringResource(R.string.groups_ephemeral_choice, duration(secs)),
+                                )
+                            },
+                            onClick = { menu = false; model.setGroupEphemeral(groupId, secs.toUInt()) },
+                            modifier = Modifier.testTag("group-ephemeral-$secs"),
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.groups_rename_local)) },
                         onClick = { menu = false; renaming = true },
@@ -1301,6 +1357,13 @@ private fun GroupScreen(model: AppModel, groupId: String) {
             }
         }
         GroupsLessDiscreet()
+        if (model.groupEphemeral != 0u) {
+            Text(
+                stringResource(R.string.groups_ephemeral_on, duration(model.groupEphemeral.toLong())),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp).testTag("group-ephemeral-on"),
+            )
+        }
         val listState = rememberLazyListState()
         LaunchedEffect(model.groupHistory.size) {
             val last = model.groupMembers.size + model.groupCandidates.size + model.groupHistory.size + 1
@@ -1357,7 +1420,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
             }
             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
             items(model.groupHistory, key = { it.message.id }) { entry ->
-                val text = (entry.message.content as? Content.Text)?.text ?: return@items
+                val message = entry.message
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("group-message")) {
                     Text(
                         stringResource(
@@ -1372,23 +1435,57 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                         style = MaterialTheme.typography.labelSmall,
                     )
                     entry.message.quote?.let { Quote(it) }
-                    Text(text)
-                    TextButton(onClick = { replying = entry.message.id }, modifier = Modifier.testTag("group-reply")) {
-                        Text(stringResource(R.string.conversation_reply))
+                    when (val c = message.content) {
+                        is Content.Text -> Text(c.text)
+                        is Content.Attachment -> {
+                            val opened = model.openedImages[message.id]
+                            val voice = VoiceView(
+                                seconds = c.takeIf { it.kind == AttachmentType.VOICE && !it.viewOnce }
+                                    ?.let { remember(message.id) { model.voiceSeconds(it.data) } },
+                                playing = model.playing == message.id,
+                                onPlay = { model.playVoice(message.id) },
+                            )
+                            if (c.viewOnce) {
+                                OnceView(c, message.outgoing, opened, voice.playing, { model.openOnce(message.id) }) { model.closeImage(message.id) }
+                            } else {
+                                AttachmentView(c, opened, voice, { model.openImage(message.id) }) { data ->
+                                    saving = data
+                                    save.launch(c.name ?: photoName)
+                                }
+                            }
+                            if (message.outgoing) {
+                                Text(stringResource(R.string.groups_media_slow), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("group-media-slow"))
+                            }
+                        }
+                        is Content.EphemeralTimer -> Unit
+                    }
+                    message.expiresAt?.let {
+                        Text(
+                            stringResource(R.string.conversation_time_expires, time(message.at.toLong()), time(it.toLong())),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (replyable(message)) {
+                        TextButton(onClick = { replying = message.id }, modifier = Modifier.testTag("group-reply")) {
+                            Text(stringResource(R.string.conversation_reply))
+                        }
                     }
                 }
             }
         }
         ReplyBar(replying, model.groupHistory.map { it.message }) { replying = null }
+        ViewOnceNotice(model)
+        RecordingBar(model, group = true) { model.finishGroupRecording(groupId, it) }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.groups_message_hint), "group-input", multiLine = true) }
+            RecordButton(model)
             Button(
                 onClick = {
                     val text = input.takeText()
                     model.sendGroup(groupId, text, replying)
                     if (text.isNotBlank()) replying = null
                 },
-                enabled = !model.busy,
+                enabled = !model.busy && !model.recording,
                 modifier = Modifier.testTag("group-send"),
             ) { Text(stringResource(R.string.common_send)) }
         }

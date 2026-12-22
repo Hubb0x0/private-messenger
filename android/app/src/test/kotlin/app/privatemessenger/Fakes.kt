@@ -34,6 +34,8 @@ class FakeState {
     val events = mutableListOf<MessengerEvent>()
     var inactivity: UInt? = null
     var defaultEphemeral = 0u
+    var groupMediaFull = false
+    val groupMedia = mutableListOf<ByteArray>()
 
     /** Contenus à vue unique encore dans le « coffre » (identifiant du message → octets). */
     val once = mutableMapOf<String, ByteArray>()
@@ -108,6 +110,7 @@ class FakeState {
 class FakeGroup {
     val members = mutableListOf<MemberView>()
     val history = mutableListOf<GroupMessageView>()
+    var ephemeral = 0u
     var nextIndex = 0u
 }
 
@@ -464,6 +467,38 @@ class FakeBackend(private val s: FakeState) : Backend {
         return id
     }
 
+    override fun sendGroupAttachment(group: String, kind: AttachmentType, data: ByteArray, viewOnce: Boolean): String {
+        val g = group(group)
+        if (kind == AttachmentType.FILE || data.size > AppModel.GROUP_MEDIA_BYTES) throw MessengerException.InvalidInput()
+        if (s.groupMediaFull) throw MessengerException.TooManyPending()
+        s.calls += "sendGroupAttachment"
+        s.groupMedia += data
+        val id = s.nextId()
+        // Vue unique : l'expéditeur ne garde aucune copie.
+        val kept = if (viewOnce) ByteArray(0) else data
+        val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
+        val content = Content.Attachment(kind, mime, null, kept, viewOnce, viewOnce)
+        g.history += GroupMessageView("", MessageView(id, true, 1_700_000_000uL, null, null, null, content))
+        return id
+    }
+
+    override fun openGroupOnce(group: String, message: String): ByteArray {
+        val list = group(group).history
+        val i = list.indexOfFirst { it.message.id == message && !it.message.outgoing }
+        val data = s.once.remove(message)
+        if (i < 0 || data == null) throw MessengerException.NotFound()
+        val m = list[i].message
+        list[i] = list[i].copy(message = m.copy(content = (m.content as Content.Attachment).copy(opened = true)))
+        s.calls += "openGroupOnce"
+        return data
+    }
+
+    override fun groupEphemeral(group: String): UInt = group(group).ephemeral
+
+    override fun setGroupEphemeral(group: String, seconds: UInt) {
+        group(group).ephemeral = seconds
+    }
+
     override fun leaveGroup(group: String) {
         group(group)
         s.calls += "leaveGroup"
@@ -672,7 +707,10 @@ class FakeRecorder : VoiceRecorder {
     var result: ByteArray? = FakeVoiceCodec.message(2_300)
     override var available = true
 
-    override fun start(): Boolean {
+    var limitMs = 0
+
+    override fun start(maxMs: Int): Boolean {
+        limitMs = maxMs
         calls += "start"
         microphoneOpen = startResult
         return startResult

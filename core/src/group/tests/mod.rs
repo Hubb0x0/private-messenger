@@ -6,7 +6,7 @@ use super::membership::try_welcome;
 use super::state::GroupState;
 use super::transport::epoch_seed;
 use super::*;
-use crate::message::{AppMessage, Body, MessageId};
+use crate::message::{AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId};
 use crate::messenger::{Event, RelayAddress, RelayLink};
 use crate::mls_storage::{MlsProvider, SafeStorage};
 use crate::queue::{open_blob, seal_blob};
@@ -199,7 +199,7 @@ fn a_commit_from_a_non_administrator_is_ignored() {
         .unwrap();
     let forged = bundle.into_commit().tls_serialize_detached().unwrap();
     let mut events = Vec::new();
-    carol.on_group_message(&mut net, &g, forged, &mut events);
+    carol.on_group_message(&mut net, &g, forged, 0, &mut events);
     assert!(events.is_empty());
     assert_eq!(carol.group_epoch(&g).unwrap(), epoch, "commit non appliqué");
     // Le groupe reste utilisable.
@@ -257,14 +257,14 @@ fn g4_far_future_messages_do_not_poison_the_early_buffer() {
     };
     let mut events = Vec::new();
     for i in 0..40u8 {
-        carol.on_group_message(&mut net, &g, with_epoch(1 << 60, i), &mut events);
+        carol.on_group_message(&mut net, &g, with_epoch(1 << 60, i), 0, &mut events);
     }
     assert!(
         carol.groups.groups[&g].early.is_empty(),
         "époque lointaine jetée"
     );
     for i in 0..40u8 {
-        carol.on_group_message(&mut net, &g, with_epoch(current + 1, i), &mut events);
+        carol.on_group_message(&mut net, &g, with_epoch(current + 1, i), 0, &mut events);
     }
     let early = &carol.groups.groups[&g].early;
     assert_eq!(early.len(), MAX_EARLY);
@@ -311,14 +311,14 @@ fn a_box_notice_for_someone_else_is_ignored() {
     for leaf in [0u32, 2] {
         let forged = forge(st, &groups.provider, leaf, 1, &own);
         let mut events = Vec::new();
-        carol.on_group_message(&mut net, &g, forged, &mut events);
+        carol.on_group_message(&mut net, &g, forged, 0, &mut events);
         assert!(events.is_empty());
         assert!(carol.groups.groups[&g].moved.is_empty(), "feuille {leaf}");
     }
     // Pour la sienne (1) : acceptée, sans événement.
     let honest = forge(st, &groups.provider, 1, 1, &own);
     let mut events = Vec::new();
-    carol.on_group_message(&mut net, &g, honest, &mut events);
+    carol.on_group_message(&mut net, &g, honest, 0, &mut events);
     assert!(events.is_empty());
     let moved = &carol.groups.groups[&g].moved;
     assert_eq!(moved.len(), 1);
@@ -328,7 +328,7 @@ fn a_box_notice_for_someone_else_is_ignored() {
     other.send_id = SendId::from_bytes([0x5a; 32]);
     for (seq, expected) in [(1, &own.send_id), (2, &other.send_id)] {
         let again = forge(st, &groups.provider, 1, seq, &other);
-        carol.on_group_message(&mut net, &g, again, &mut events);
+        carol.on_group_message(&mut net, &g, again, 0, &mut events);
         let moved = &carol.groups.groups[&g].moved;
         assert_eq!(moved.len(), 1);
         assert!(moved[0].1.send_id == *expected, "numéro {seq}");
@@ -387,7 +387,7 @@ fn g1_a_removed_member_cannot_act_as_the_newcomer_who_took_its_leaf() {
     );
     for late in [late_notice, late_text] {
         let mut events = Vec::new();
-        bob.on_group_message(&mut net, &g, late, &mut events);
+        bob.on_group_message(&mut net, &g, late, 0, &mut events);
         assert!(events.is_empty(), "rien n'est affiché au nom de Dave");
         assert!(
             bob.groups.groups[&g].moved.is_empty(),
@@ -416,7 +416,7 @@ fn a_removed_member_colluding_with_the_relay_reads_nothing_new() {
         .push(parse_frame(&frame).unwrap())
         .unwrap();
     let mut events = Vec::new();
-    carol.on_group_message(&mut net, &g, mls, &mut events);
+    carol.on_group_message(&mut net, &g, mls, 0, &mut events);
     assert!(events.is_empty(), "nouvelle époque illisible");
     // Puis son retrait arrive : le message mis de côté disparaît avec le groupe.
     assert_eq!(
@@ -570,4 +570,74 @@ fn a_group_is_full_at_exactly_its_maximum() {
     assert!(has_room(MAX_GROUP_MEMBERS, 0));
     assert!(has_room(MAX_GROUP_MEMBERS - 2, 2));
     assert!(!has_room(MAX_GROUP_MEMBERS - 1, 2));
+}
+
+/// RT-24, côté réception : un membre hostile ne fait entrer ni fichier ni média trop grand, et ne peut
+/// ni compléter ni faire perdre le média d'un autre membre.
+#[test]
+fn rt24_a_member_disturbs_only_its_own_incoming_media() {
+    let (_, _, mut bob, _, g) = world();
+    let st = bob.groups.groups.get_mut(&g).unwrap();
+    let message = |body| AppMessage::new(MessageId::random().unwrap(), None, 0, body).unwrap();
+    let header = |kind, size: usize| {
+        let size = u32::try_from(size).unwrap();
+        let info = AttachmentInfo::new(kind, size, "image/png", None).unwrap();
+        message(Body::Attachment(info))
+    };
+    let chunk = |of: &AppMessage, index, len: usize| {
+        message(Body::Chunk {
+            attachment: of.id(),
+            index,
+            data: vec![7; len],
+        })
+    };
+    let full = crate::message::CHUNK_LEN;
+    for bad in [
+        header(AttachmentKind::File, 10),
+        header(AttachmentKind::Image, MAX_GROUP_MEDIA_LEN + 1),
+    ] {
+        assert!(st.on_media_part(&g, 0, &bad, NOW).is_none());
+        assert!(st.incoming.is_empty());
+    }
+    let ok = header(AttachmentKind::Image, MAX_GROUP_MEDIA_LEN);
+    st.on_media_part(&g, 0, &ok, NOW);
+    assert_eq!(st.incoming.len(), 1);
+
+    let honest = header(AttachmentKind::Image, full + 1);
+    st.on_media_part(&g, 0, &honest, NOW);
+    assert_eq!(st.incoming.len(), 1, "un seul média en cours par membre");
+    let hostile = header(AttachmentKind::Voice, 5);
+    st.on_media_part(&g, 2, &hostile, NOW);
+    assert_eq!(st.incoming.len(), 2);
+    // Bloc du média d'un autre : sans effet.
+    assert!(
+        st.on_media_part(&g, 2, &chunk(&honest, 0, full), NOW)
+            .is_none()
+    );
+    assert!(
+        st.on_media_part(&g, 0, &chunk(&honest, 0, full), NOW)
+            .is_none()
+    );
+    // Bloc incohérent : seul le média de son auteur est abandonné.
+    assert!(
+        st.on_media_part(&g, 2, &chunk(&hostile, 1, 5), NOW)
+            .is_none()
+    );
+    assert_eq!(st.incoming.len(), 1);
+    let done = st.on_media_part(&g, 0, &chunk(&honest, 1, 1), NOW);
+    assert!(matches!(
+        done,
+        Some(Event::GroupAttachment { sender: 0, ref data, .. }) if data.len() == full + 1
+    ));
+    assert!(st.incoming.is_empty());
+
+    // Oubli à trois jours exactement, et avec le membre.
+    st.on_media_part(&g, 0, &honest, NOW);
+    st.expire_media(NOW + SPREAD_SECS - 1);
+    assert_eq!(st.incoming.len(), 1);
+    st.expire_media(NOW + SPREAD_SECS);
+    assert!(st.incoming.is_empty());
+    st.on_media_part(&g, 2, &honest, NOW);
+    st.prune_moved(&[2]);
+    assert!(st.incoming.is_empty());
 }

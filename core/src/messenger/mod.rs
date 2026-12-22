@@ -62,8 +62,9 @@ use crate::session::{Client, ContactId};
 use crate::wake::WakeRegistration;
 
 pub(crate) use relay_ops::{acknowledge, create_queue, delete_queue, expect_ok, random_auth};
+pub(crate) use sending::prepare_attachment;
 use state::{Contact, Stage};
-pub(crate) use state::{RecvQueue, Spare};
+pub(crate) use state::{Incoming, RecvQueue, Spare};
 
 pub use introductions::{
     Introduction, MAX_INTRODUCTIONS, MAX_PROPOSALS_PER_CONTACT, ReceivedState,
@@ -115,6 +116,20 @@ pub trait RelayLink {
     fn take_pending(&mut self, send_id: &SendId) -> Result<Vec<pm_proto::Blob>> {
         let _ = send_id;
         Ok(Vec::new())
+    }
+
+    /// Place pour des dépôts étalés dans ces boîtes de groupe (RT-24) : le nombre de blobs acceptés pour
+    /// **chacune**. `None` : le lien dépose immédiatement, sans étaler (par défaut ; aucun lien de
+    /// l'application, seulement les tests sans facteur). Une boîte absente de la table est une erreur.
+    fn spread_room(&mut self, boxes: &[SendId]) -> Result<Option<usize>> {
+        let _ = boxes;
+        Ok(None)
+    }
+
+    /// Confie un blob à étaler pour une boîte de groupe. Par défaut : refusé.
+    fn spread(&mut self, send_id: &SendId, blob: pm_proto::Blob) -> Result<()> {
+        let _ = (send_id, blob);
+        Err(Error::InvalidParams)
     }
 
     /// Vrai si le lien crée lui-même, à des instants aléatoires, les files de réserve demandées par la
@@ -217,6 +232,17 @@ pub enum Event {
         /// Message.
         message: AppMessage,
     },
+    /// Photo ou message vocal de groupe, complet.
+    GroupAttachment {
+        /// Groupe.
+        group: GroupId,
+        /// Indice de feuille de l'expéditeur.
+        sender: u32,
+        /// Message d'en-tête : identifiant, réponse, expiration, genre, vue unique.
+        header: AppMessage,
+        /// Contenu.
+        data: Vec<u8>,
+    },
     /// Membres du groupe modifiés par l'administrateur (nouvelle époque, clés renouvelées).
     GroupMembersChanged {
         /// Groupe.
@@ -282,7 +308,7 @@ pub struct SentAttachment {
 }
 
 /// Durée éphémère valide : 0 (aucune) ou dans les bornes du format.
-fn valid_timer(seconds: u32) -> bool {
+pub(crate) fn valid_timer(seconds: u32) -> bool {
     seconds == 0
         || (crate::message::MIN_EXPIRY_SECS..=crate::message::MAX_EXPIRY_SECS).contains(&seconds)
 }

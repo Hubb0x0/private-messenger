@@ -100,6 +100,10 @@ impl<'a> Reader<'a> {
         Ok(u8::from_be_bytes(self.array()?))
     }
 
+    pub(crate) fn u16(&mut self) -> Decoded<u16> {
+        Ok(u16::from_be_bytes(self.array()?))
+    }
+
     /// Compteur borné par `max`.
     pub(crate) fn count(&mut self, max: usize) -> Decoded<usize> {
         let n = usize::from(u16::from_be_bytes(self.array()?));

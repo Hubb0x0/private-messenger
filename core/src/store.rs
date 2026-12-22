@@ -43,7 +43,7 @@ pub const DB_FILE: &str = "vault.db";
 const MAGIC: &[u8; 4] = b"PMVP";
 const PARAMS_VERSION: u8 = 1;
 const PARAMS_LEN: usize = 32;
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// Longueur maximale d'un nom de préférence.
 pub const MAX_PREF_NAME_LEN: usize = 64;
 /// Longueur maximale d'une valeur de préférence.
@@ -129,8 +129,12 @@ pub struct StoredGroupMessage {
     pub sender: String,
     /// Instant local (secondes Unix) de l'envoi ou de la réception.
     pub at: u64,
+    /// Échéance d'effacement ; `None` pour un message durable.
+    pub expires_at: Option<u64>,
     /// Message.
     pub message: AppMessage,
+    /// Contenu d'une photo ou d'un vocal.
+    pub attachment: Option<Vec<u8>>,
 }
 
 /// Longueur maximale conservée du nom d'un expéditeur de groupe (octets).
@@ -221,6 +225,10 @@ impl Store {
         if version == 5 {
             store.migrate_to_v6()?;
             version = 6;
+        }
+        if version == 6 {
+            store.migrate_to_v7()?;
+            version = 7;
         }
         if version != SCHEMA_VERSION {
             return Err(Error::Corrupted);
@@ -370,17 +378,37 @@ impl Store {
         target: &MessageId,
         now: u64,
     ) -> Result<Option<Vec<u8>>> {
+        self.take_once("messages", "contact", contact.as_bytes(), target, now)
+    }
+
+    /// [`Store::take_attachment`] pour une photo ou un vocal reçu dans un groupe.
+    pub fn take_group_attachment(
+        &self,
+        group: &GroupId,
+        target: &MessageId,
+        now: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        self.take_once("group_messages", "grp", group.as_bytes(), target, now)
+    }
+
+    /// `table` et `owner` : noms fixes du schéma, jamais une valeur reçue.
+    fn take_once(
+        &self,
+        table: &'static str,
+        owner: &'static str,
+        key: &[u8; 16],
+        target: &MessageId,
+        now: u64,
+    ) -> Result<Option<Vec<u8>>> {
         let tx = self.conn.unchecked_transaction()?;
         let row: Option<AttachmentRow> = tx
             .query_row(
-                "SELECT seq, body, attachment FROM messages
-                 WHERE contact = ?1 AND id = ?2 AND outgoing = 0
-                   AND (expires_at IS NULL OR expires_at > ?3)",
-                rusqlite::params![
-                    &contact.as_bytes()[..],
-                    &target.as_bytes()[..],
-                    to_sql_time(now)
-                ],
+                &format!(
+                    "SELECT seq, body, attachment FROM {table}
+                 WHERE {owner} = ?1 AND id = ?2 AND outgoing = 0
+                   AND (expires_at IS NULL OR expires_at > ?3)"
+                ),
+                rusqlite::params![&key[..], &target.as_bytes()[..], to_sql_time(now)],
                 |r| {
                     Ok((
                         r.get(0)?,
@@ -398,7 +426,7 @@ impl Store {
             return Ok(None);
         }
         tx.execute(
-            "UPDATE messages SET attachment = NULL WHERE seq = ?1",
+            &format!("UPDATE {table} SET attachment = NULL WHERE seq = ?1"),
             [seq],
         )?;
         tx.commit()?;
@@ -408,10 +436,15 @@ impl Store {
     /// Efface définitivement (`secure_delete`) les messages et pièces jointes échus à `now`. Renvoie le
     /// nombre de messages effacés.
     pub fn purge_expired(&self, now: u64) -> Result<usize> {
-        Ok(self.conn.execute(
+        let direct = self.conn.execute(
             "DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?1",
             [to_sql_time(now)],
-        )?)
+        )?;
+        let groups = self.conn.execute(
+            "DELETE FROM group_messages WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+            [to_sql_time(now)],
+        )?;
+        Ok(direct.saturating_add(groups))
     }
 
     /// Efface tout l'historique d'une conversation. Renvoie le nombre de messages effacés.
@@ -447,7 +480,22 @@ impl Store {
         self.migrate_to_v3()?;
         self.migrate_to_v4()?;
         self.migrate_to_v5()?;
-        self.migrate_to_v6()
+        self.migrate_to_v6()?;
+        self.migrate_to_v7()
+    }
+
+    /// Version 7 : durée éphémère et contenu des photos et vocaux dans l'historique des groupes.
+    fn migrate_to_v7(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE group_messages ADD COLUMN expires_at INTEGER;
+             ALTER TABLE group_messages ADD COLUMN attachment BLOB;
+             CREATE INDEX group_messages_expiry ON group_messages (expires_at)
+                 WHERE expires_at IS NOT NULL;
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )?;
+        Ok(())
     }
 
     /// Version 6 (B4) : conversations archivées, restaurées d'une sauvegarde. Leur historique est dans
@@ -539,13 +587,14 @@ impl Store {
 
     /// Ajoute un message à l'historique d'un groupe (ordre d'insertion conservé).
     pub fn save_group_message(&self, m: &StoredGroupMessage) -> Result<()> {
-        if m.sender.len() > MAX_SENDER_NAME {
+        let too_large = |a: &Vec<u8>| a.len() > MAX_STORED_ATTACHMENT;
+        if m.sender.len() > MAX_SENDER_NAME || m.attachment.as_ref().is_some_and(too_large) {
             return Err(Error::InvalidParams);
         }
         let body = m.message.encode()?;
         self.conn.execute(
-            "INSERT INTO group_messages (grp, id, outgoing, sender, at, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO group_messages (grp, id, outgoing, sender, at, body, expires_at, attachment)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 &m.group.as_bytes()[..],
                 &m.message.id().as_bytes()[..],
@@ -553,33 +602,52 @@ impl Store {
                 &m.sender,
                 to_sql_time(m.at),
                 &body[..],
+                m.expires_at.map(to_sql_time),
+                m.attachment.as_deref(),
             ],
         )?;
         Ok(())
     }
 
-    /// Historique d'un groupe, dans l'ordre d'insertion.
-    pub fn group_messages(&self, group: &GroupId) -> Result<Vec<StoredGroupMessage>> {
+    /// Vrai si l'historique du groupe contient déjà un message de cet identifiant (l'expéditeur choisit le
+    /// sien : un second message du même nom n'entre pas).
+    pub fn has_group_message(&self, group: &GroupId, id: &MessageId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM group_messages WHERE grp = ?1 AND id = ?2)",
+            rusqlite::params![&group.as_bytes()[..], &id.as_bytes()[..]],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Historique d'un groupe, dans l'ordre d'insertion. Un message échu à `now` n'est jamais rendu,
+    /// même s'il n'a pas encore été purgé.
+    pub fn group_messages(&self, group: &GroupId, now: u64) -> Result<Vec<StoredGroupMessage>> {
         let mut stmt = self.conn.prepare(
-            "SELECT outgoing, sender, at, body FROM group_messages WHERE grp = ?1 ORDER BY seq",
+            "SELECT outgoing, sender, at, body, expires_at, attachment FROM group_messages
+             WHERE grp = ?1 AND (expires_at IS NULL OR expires_at > ?2) ORDER BY seq",
         )?;
-        let rows = stmt.query_map([&group.as_bytes()[..]], |r| {
+        let key = rusqlite::params![&group.as_bytes()[..], to_sql_time(now)];
+        let rows = stmt.query_map(key, |r| {
             Ok((
                 r.get::<_, bool>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 Zeroizing::new(r.get::<_, Vec<u8>>(3)?),
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (outgoing, sender, at, body) = row?;
+            let (outgoing, sender, at, body, expires_at, attachment) = row?;
             out.push(StoredGroupMessage {
                 group: group.clone(),
                 outgoing,
                 sender,
                 at: from_sql_time(at)?,
+                expires_at: expires_at.map(from_sql_time).transpose()?,
                 message: AppMessage::decode(&body).map_err(|_| Error::Corrupted)?,
+                attachment,
             });
         }
         Ok(out)
@@ -842,7 +910,11 @@ mod tests {
         store.save_state(b"etat").unwrap();
         store
             .conn
-            .execute_batch("DROP TABLE archives; PRAGMA user_version = 5;")
+            .execute_batch(
+                "DROP TABLE archives; DROP INDEX group_messages_expiry;
+                 ALTER TABLE group_messages DROP COLUMN expires_at;
+                 ALTER TABLE group_messages DROP COLUMN attachment; PRAGMA user_version = 5;",
+            )
             .unwrap();
         drop(store);
         let store = Store::open(dir.path(), &pass, &device).unwrap();
@@ -907,11 +979,11 @@ mod tests {
             Some("a.onion:5223")
         );
         let group = GroupId::from_bytes([7; 16]);
-        assert!(store.group_messages(&group).unwrap().is_empty());
+        assert!(store.group_messages(&group, 0).unwrap().is_empty());
         // Une version inconnue (plus récente) reste refusée.
         store
             .conn
-            .execute_batch("PRAGMA user_version = 7;")
+            .execute_batch("PRAGMA user_version = 8;")
             .unwrap();
         drop(store);
         assert!(matches!(
@@ -937,7 +1009,9 @@ mod tests {
                 outgoing,
                 sender: sender.into(),
                 at: 1_800_000_000 + u64::from(id),
+                expires_at: None,
                 message: group_text(id, text),
+                attachment: None,
             }
         };
         let first = entry(&g1, 1, false, "Bob", "un");
@@ -946,8 +1020,8 @@ mod tests {
         for m in [&first, &second, &other] {
             store.save_group_message(m).unwrap();
         }
-        assert_eq!(store.group_messages(&g1).unwrap(), vec![first, second]);
-        assert_eq!(store.group_messages(&g2).unwrap(), vec![other.clone()]);
+        assert_eq!(store.group_messages(&g1, 0).unwrap(), vec![first, second]);
+        assert_eq!(store.group_messages(&g2, 0).unwrap(), vec![other.clone()]);
         // Nom trop long : refusé, rien n'est écrit.
         let long = entry(&g1, 4, false, &"n".repeat(MAX_SENDER_NAME + 1), "x");
         assert!(matches!(
@@ -955,8 +1029,112 @@ mod tests {
             Err(Error::InvalidParams)
         ));
         assert_eq!(store.delete_group_history(&g1).unwrap(), 2);
-        assert!(store.group_messages(&g1).unwrap().is_empty());
-        assert_eq!(store.group_messages(&g2).unwrap(), vec![other]);
+        assert!(store.group_messages(&g1, 0).unwrap().is_empty());
+        assert_eq!(store.group_messages(&g2, 0).unwrap(), vec![other]);
+    }
+
+    /// Version 6 → 7 : l'historique des groupes est gardé, et accepte échéances et contenus.
+    #[test]
+    fn a_version_6_vault_keeps_its_group_history_and_gains_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = Passphrase::new(b"p").unwrap();
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), &pass, &device, kdf).unwrap();
+        let group = GroupId::from_bytes([1; 16]);
+        let mut old = StoredGroupMessage {
+            group: group.clone(),
+            outgoing: false,
+            sender: "Bob".into(),
+            at: 100,
+            expires_at: None,
+            message: group_text(1, "avant"),
+            attachment: None,
+        };
+        store.save_group_message(&old).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DROP INDEX group_messages_expiry;
+                 ALTER TABLE group_messages DROP COLUMN expires_at;
+                 ALTER TABLE group_messages DROP COLUMN attachment; PRAGMA user_version = 6;",
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path(), &pass, &device).unwrap();
+        assert_eq!(store.group_messages(&group, 0).unwrap(), vec![old.clone()]);
+
+        // Échéance : cachée à la seconde dite, puis effacée du coffre avec les autres.
+        old.message = group_text(2, "bref");
+        old.expires_at = Some(400);
+        old.attachment = Some(vec![1, 2, 3]);
+        store.save_group_message(&old).unwrap();
+        assert_eq!(store.group_messages(&group, 399).unwrap().len(), 2);
+        assert_eq!(store.group_messages(&group, 400).unwrap().len(), 1);
+        assert_eq!(store.purge_expired(399).unwrap(), 0);
+        assert!(store.has_group_message(&group, &old.message.id()).unwrap());
+        assert_eq!(store.purge_expired(400).unwrap(), 1);
+        assert!(!store.has_group_message(&group, &old.message.id()).unwrap());
+        let elsewhere = GroupId::from_bytes([2; 16]);
+        assert!(
+            !store
+                .has_group_message(&elsewhere, &MessageId::from_bytes([1; 16]))
+                .unwrap()
+        );
+
+        // Contenu : la taille maximale exacte passe, un octet de plus est refusé.
+        old.expires_at = None;
+        old.attachment = Some(vec![0; MAX_STORED_ATTACHMENT + 1]);
+        assert!(store.save_group_message(&old).is_err());
+        old.attachment = Some(vec![0; MAX_STORED_ATTACHMENT]);
+        store.save_group_message(&old).unwrap();
+    }
+
+    /// Vue unique dans un groupe : rendue une fois, puis effacée ; jamais pour ce qui n'en est pas une.
+    #[test]
+    fn a_group_view_once_is_taken_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(
+            dir.path(),
+            &Passphrase::new(b"p").unwrap(),
+            &DeviceSecret::from_bytes(&mut [1; 32]),
+            KdfParams::new(256, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let group = GroupId::from_bytes([1; 16]);
+        let save = |id: u8, once: bool, outgoing: bool, expires_at: Option<u64>| {
+            use crate::message::{AttachmentInfo, AttachmentKind};
+            let info = AttachmentInfo::new(AttachmentKind::Image, 3, "image/png", None).unwrap();
+            let info = if once { info.once().unwrap() } else { info };
+            let id = MessageId::from_bytes([id; 16]);
+            store
+                .save_group_message(&StoredGroupMessage {
+                    group: group.clone(),
+                    outgoing,
+                    sender: String::new(),
+                    at: 100,
+                    expires_at,
+                    message: AppMessage::new(id, None, 0, Body::Attachment(info)).unwrap(),
+                    attachment: Some(vec![1, 2, 3]),
+                })
+                .unwrap();
+            id
+        };
+        let take = |id: &MessageId, now| store.take_group_attachment(&group, id, now).unwrap();
+        let once = save(1, true, false, None);
+        assert_eq!(take(&once, 0), Some(vec![1, 2, 3]));
+        assert_eq!(take(&once, 0), None, "déjà ouverte");
+        let kept = store.group_messages(&group, 0).unwrap();
+        assert!(kept.iter().all(|m| m.attachment.is_none()) && kept.len() == 1);
+        assert_eq!(take(&save(2, false, false, None), 0), None, "photo durable");
+        assert_eq!(
+            take(&save(3, true, true, None), 0),
+            None,
+            "envoyée par nous"
+        );
+        let short = save(4, true, false, Some(400));
+        assert_eq!(take(&short, 400), None, "échue");
+        assert_eq!(take(&short, 399), Some(vec![1, 2, 3]));
     }
 
     #[test]

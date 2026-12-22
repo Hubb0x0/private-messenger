@@ -89,6 +89,9 @@ pub enum MessengerError {
     /// Groupe complet.
     #[error("groupe complet")]
     GroupFull,
+    /// Trop de photos ou de vocaux de groupe attendent encore leur départ.
+    #[error("trop d'envois en attente")]
+    TooManyPending,
     /// Coffre ou état incohérent.
     #[error("données corrompues")]
     Corrupted,
@@ -113,6 +116,7 @@ impl From<pm_core::Error> for MessengerError {
             E::Relay => Self::Relay,
             E::NotAdmin => Self::NotAdmin,
             E::GroupFull => Self::GroupFull,
+            E::TooManyPending => Self::TooManyPending,
             E::Corrupted => Self::Corrupted,
             _ => Self::Internal,
         }
@@ -520,6 +524,8 @@ struct Inner {
     store: Store,
     messenger: Messenger,
     link: Box<dyn MessengerLink>,
+    /// Rythme de la dernière table confiée au facteur (`None` : aucune depuis l'ouverture).
+    mode: Option<CourierMode>,
 }
 
 impl std::fmt::Debug for PrivateMessenger {
@@ -657,6 +663,7 @@ impl PrivateMessenger {
                 store,
                 messenger,
                 link,
+                mode: None,
             }),
         }))
     }
@@ -769,6 +776,14 @@ impl RelayLink for Durable<'_> {
         self.link.take_pending(send_id)
     }
 
+    fn spread_room(&mut self, boxes: &[pm_proto::SendId]) -> pm_core::Result<Option<usize>> {
+        self.link.spread_room(boxes)
+    }
+
+    fn spread(&mut self, send_id: &pm_proto::SendId, blob: pm_proto::Blob) -> pm_core::Result<()> {
+        self.link.spread(send_id, blob)
+    }
+
     fn creates_spares(&self) -> bool {
         self.link.creates_spares()
     }
@@ -841,9 +856,11 @@ impl Inner {
     fn group_conversation(&self, group: &GroupId) -> Result<Vec<(String, MessageView)>> {
         Ok(self
             .store
-            .group_messages(group)?
+            .group_messages(group, now())?
             .into_iter()
-            .filter_map(|m| view(&m.message, m.outgoing, m.at, None).map(|v| (m.sender, v)))
+            .filter_map(|m| {
+                view(&m.message, m.outgoing, m.at, m.attachment.as_deref()).map(|v| (m.sender, v))
+            })
             .collect())
     }
 
@@ -862,6 +879,46 @@ impl Inner {
             &hex(target.as_bytes()),
         ))
     }
+}
+
+/// Ajoute à l'historique un message reçu dans un groupe. Un identifiant déjà présent (l'expéditeur choisit
+/// le sien) est ignoré : personne ne peut faire réapparaître une vue unique déjà ouverte.
+fn record_group(
+    store: &Store,
+    messenger: &Messenger,
+    group: GroupId,
+    sender: u32,
+    message: AppMessage,
+    attachment: Option<Vec<u8>>,
+    at: u64,
+) -> Result<Option<MessengerEvent>> {
+    let Some(v) = view(&message, false, at, attachment.as_deref()) else {
+        return Ok(None);
+    };
+    if store.has_group_message(&group, &message.id())? {
+        return Ok(None);
+    }
+    let name = messenger
+        .group_members(&group)
+        .ok()
+        .and_then(|members| members.into_iter().find(|m| m.index == sender))
+        .map(|m| m.name)
+        .unwrap_or_default();
+    let id = hex(group.as_bytes());
+    store.save_group_message(&StoredGroupMessage {
+        group,
+        outgoing: false,
+        sender: name,
+        at,
+        expires_at: message.expires_at(at),
+        message,
+        attachment,
+    })?;
+    Ok(Some(MessengerEvent::GroupMessage {
+        group: id,
+        sender,
+        message: v,
+    }))
 }
 
 /// Traduit un événement et tient l'historique à jour.
@@ -995,31 +1052,18 @@ fn record_event(
             sender,
             message,
         } => {
-            let Some(v) = view(&message, false, at, None) else {
+            // Historique du groupe : les textes, et ci-dessous les photos et vocaux ; rien d'autre.
+            if !matches!(message.body(), Body::Text(_)) {
                 return Ok(None);
-            };
-            // Historique du groupe : seuls les textes y entrent (les groupes n'envoient rien d'autre).
-            if matches!(message.body(), Body::Text(_)) {
-                let name = messenger
-                    .group_members(&group)
-                    .ok()
-                    .and_then(|members| members.into_iter().find(|m| m.index == sender))
-                    .map(|m| m.name)
-                    .unwrap_or_default();
-                store.save_group_message(&StoredGroupMessage {
-                    group: group.clone(),
-                    outgoing: false,
-                    sender: name,
-                    at,
-                    message,
-                })?;
             }
-            MessengerEvent::GroupMessage {
-                group: hex(group.as_bytes()),
-                sender,
-                message: v,
-            }
+            return record_group(store, messenger, group, sender, message, None, at);
         }
+        Event::GroupAttachment {
+            group,
+            sender,
+            header,
+            data,
+        } => return record_group(store, messenger, group, sender, header, Some(data), at),
         Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
             group: hex(group.as_bytes()),
         },
@@ -1081,6 +1125,7 @@ impl PrivateMessenger {
     /// identifiants et graines d'authentification.
     pub fn sync_courier(&self, mode: CourierMode) -> Result<()> {
         let mut inner = self.lock()?;
+        inner.mode = Some(mode);
         let table = inner.messenger.courier_table(mode.into());
         Ok(inner.link.set_table(table)?)
     }
@@ -1808,19 +1853,92 @@ impl PrivateMessenger {
                 Some(r) if i.quotable_in_group(&g, &r)? => Some(r),
                 _ => None,
             };
-            let m = AppMessage::new(MessageId::random()?, reply, 0, Body::Text(text))?;
+            let m = i.messenger.compose_group(&g, Body::Text(text), reply)?;
             i.messenger
                 .send_group(&mut Durable::new(i.link.as_mut(), &i.store), &g, &m)?;
             let id = hex(m.id().as_bytes());
+            let at = now();
             i.store.save_group_message(&StoredGroupMessage {
                 group: g.clone(),
                 outgoing: true,
                 sender: String::new(),
-                at: now(),
+                at,
+                expires_at: m.expires_at(at),
                 message: m,
+                attachment: None,
             })?;
             Ok(id)
         })
+    }
+
+    /// Envoie une photo (JPEG ou PNG, métadonnées retirées) ou un message vocal au groupe. Rien ne part
+    /// tout de suite : le facteur étale les dépôts sur une heure environ, même application verrouillée
+    /// (RT-24). [`MessengerError::InvalidInput`] pour un fichier, ou un contenu de plus de
+    /// `pm_core::group::MAX_GROUP_MEDIA_LEN` octets ; [`MessengerError::TooManyPending`] si trop de médias attendent
+    /// encore. Renvoie l'identifiant du message.
+    pub fn send_group_attachment(
+        &self,
+        group: String,
+        kind: AttachmentType,
+        data: Vec<u8>,
+        view_once: bool,
+    ) -> Result<String> {
+        let g = group_id(&group)?;
+        self.run(|i| {
+            // Les boîtes des membres sont confiées au facteur juste avant l'envoi, pour trois jours.
+            i.messenger.open_group_spread(&g, now())?;
+            if let Some(mode) = i.mode {
+                i.link.set_table(i.messenger.courier_table(mode.into()))?;
+            }
+            let out = OutgoingAttachment {
+                kind: kind.into(),
+                mime: "",
+                name: None,
+                data: &data,
+                reply_to: None,
+                view_once,
+            };
+            let sent = i.messenger.send_group_attachment(
+                &mut Durable::new(i.link.as_mut(), &i.store),
+                &g,
+                &out,
+            )?;
+            let id = hex(sent.header.id().as_bytes());
+            let at = now();
+            i.store.save_group_message(&StoredGroupMessage {
+                group: g.clone(),
+                outgoing: true,
+                sender: String::new(),
+                at,
+                expires_at: sent.header.expires_at(at),
+                attachment: (!view_once).then_some(sent.data),
+                message: sent.header,
+            })?;
+            Ok(id)
+        })
+    }
+
+    /// Ouvre une photo ou un vocal à vue unique reçu dans un groupe : même règle que
+    /// [`PrivateMessenger::open_once`].
+    pub fn open_group_once(&self, group: String, message: String) -> Result<Vec<u8>> {
+        let g = group_id(&group)?;
+        let m = message_id(&message)?;
+        let inner = self.lock()?;
+        inner
+            .store
+            .take_group_attachment(&g, &m, now())?
+            .ok_or(MessengerError::NotFound)
+    }
+
+    /// Durée éphémère de ce que l'utilisateur envoie dans ce groupe, en secondes (0 = aucune).
+    pub fn group_ephemeral(&self, group: String) -> Result<u32> {
+        Ok(self.lock()?.messenger.group_ephemeral(&group_id(&group)?)?)
+    }
+
+    /// Règle cette durée (0, ou 5 minutes à 4 semaines). Local : les autres membres gardent la leur.
+    pub fn set_group_ephemeral(&self, group: String, seconds: u32) -> Result<()> {
+        let g = group_id(&group)?;
+        self.run(|i| Ok(i.messenger.set_group_ephemeral(&g, seconds)?))
     }
 
     /// Quitte un groupe (état local et boîte détruits).
@@ -1840,7 +1958,7 @@ impl PrivateMessenger {
         })
     }
 
-    /// Historique d'un groupe (textes reçus et envoyés), dans l'ordre.
+    /// Historique d'un groupe (textes, photos et vocaux ; messages échus exclus), dans l'ordre.
     pub fn group_history(&self, group: String) -> Result<Vec<GroupMessageView>> {
         let g = group_id(&group)?;
         let inner = self.lock()?;

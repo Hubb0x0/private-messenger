@@ -67,6 +67,9 @@ pub enum Error {
     /// Le groupe a atteint sa taille maximale.
     #[error("groupe complet")]
     GroupFull,
+    /// Trop de photos ou de vocaux de groupe attendent encore leur départ : réessayer plus tard.
+    #[error("trop d'envois en attente")]
+    TooManyPending,
 }
 
 impl From<std::io::Error> for Error {

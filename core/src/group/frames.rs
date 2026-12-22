@@ -51,9 +51,14 @@ pub(crate) fn split_frames(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
         .checked_next_power_of_two()
         .unwrap_or(MAX_FRAMES);
     while frames.len() < target {
-        frames.push(vec![FRAME_NOISE]);
+        frames.push(noise_frame());
     }
     Ok(frames)
+}
+
+/// Bloc factice : une fois scellé, rien ne le distingue d'un autre pour le relais.
+pub(crate) fn noise_frame() -> Vec<u8> {
+    vec![FRAME_NOISE]
 }
 
 /// Lecture stricte d'un bloc.

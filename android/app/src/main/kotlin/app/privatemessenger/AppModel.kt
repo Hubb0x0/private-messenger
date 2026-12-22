@@ -267,6 +267,10 @@ class AppModel(
     /** Membres, messages et contacts ajoutables du groupe affiché. */
     var groupMembers by mutableStateOf<List<MemberView>>(emptyList())
         private set
+    /** Durée éphémère de ce que l'utilisateur envoie dans le groupe affiché (0 = aucune). */
+    var groupEphemeral by mutableStateOf(0u)
+        private set
+
     var groupHistory by mutableStateOf<List<GroupMessageView>>(emptyList())
         private set
     var groupCandidates by mutableStateOf<List<String>>(emptyList())
@@ -776,7 +780,12 @@ class AppModel(
      * octet du fichier choisi ne part (ni EXIF, ni GPS, ni vignette, ni nom de fichier), et le fichier
      * lui-même — peut-être reçu d'ailleurs, donc hostile — n'est jamais analysé dans ce processus.
      */
-    private fun sendImage(contact: String, data: ByteArray) {
+    private fun sendImage(contact: String, data: ByteArray) =
+        sendImage(data, MAX_ATTACHMENT_BYTES) { b, encoded, once ->
+            b.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded, once)
+        }
+
+    private fun sendImage(data: ByteArray, limit: Int, send: (Backend, ByteArray, Boolean) -> Unit) {
         val b = backend ?: return
         val sandbox = media
         if (sandbox == null || data.isEmpty() || data.size > MAX_IMAGE_SOURCE_BYTES) {
@@ -790,7 +799,7 @@ class AppModel(
         scope.launch {
             val encoded = try {
                 withContext(mediaIo) {
-                    sandbox.decodeImage(data)?.let { encodeOutgoingImage(it, MAX_ATTACHMENT_BYTES) }
+                    sandbox.decodeImage(data)?.let { encodeOutgoingImage(it, limit) }
                 }
             } finally {
                 busy = false
@@ -799,7 +808,7 @@ class AppModel(
             if (encoded == null) {
                 error = t(R.string.error_photo_unreadable)
             } else {
-                act({ it.sendAttachment(contact, AttachmentType.IMAGE, "image/jpeg", null, encoded, once) }) {
+                act({ send(it, encoded, once) }) {
                     viewOnce = false
                 }
             }
@@ -840,21 +849,36 @@ class AppModel(
         error = t(R.string.error_microphone_refused)
     }
 
-    /** Commence un enregistrement (l'écran a déjà obtenu la permission du microphone). */
+    /**
+     * Commence un enregistrement (l'écran a déjà obtenu la permission du microphone). Dans un groupe il
+     * s'arrête de lui-même à [GROUP_VOICE_MS] : au-delà, il ne tiendrait pas dans l'envoi étalé.
+     */
     fun startRecording() {
         val v = voice ?: return
         if (backend == null || recording || busy || !canRecord) return
         stopVoice()
         touch()
         error = null
-        if (v.recorder.start()) recording = true else error = t(R.string.error_microphone_unavailable)
+        val limit = if (screen is Screen.Group) GROUP_VOICE_MS else v.codec.maxDurationMs
+        if (v.recorder.start(limit)) recording = true else error = t(R.string.error_microphone_unavailable)
     }
 
     /**
      * Termine l'enregistrement : le microphone est relâché **avant** tout le reste ; `send` faux
      * l'abandonne, sinon le son est encodé puis envoyé.
      */
-    fun finishRecording(contact: String, send: Boolean) {
+    fun finishRecording(contact: String, send: Boolean) =
+        finishRecording(send, MAX_ATTACHMENT_BYTES) { b, data, once ->
+            b.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data, once)
+        }
+
+    /** Comme [finishRecording], pour un groupe. */
+    fun finishGroupRecording(group: String, send: Boolean) =
+        finishRecording(send, GROUP_MEDIA_BYTES) { b, data, once ->
+            b.sendGroupAttachment(group, AttachmentType.VOICE, data, once)
+        }
+
+    private fun finishRecording(send: Boolean, limit: Int, deliver: (Backend, ByteArray, Boolean) -> Unit) {
         val v = voice ?: return
         if (!recording) return
         recording = false
@@ -878,13 +902,18 @@ class AppModel(
             if (backend !== b) return@launch
             when {
                 data == null -> error = t(R.string.error_recording_short)
-                data.size > MAX_ATTACHMENT_BYTES -> error = t(R.string.error_recording_long)
-                else -> act({ it.sendAttachment(contact, AttachmentType.VOICE, VOICE_MIME, null, data, once) }) {
+                data.size > limit -> error = t(R.string.error_recording_long)
+                else -> act({ deliver(it, data, once) }) {
                     viewOnce = false
                 }
             }
         }
     }
+
+    /** Message affiché (conversation, archive ou groupe) d'identifiant `id`. */
+    private fun shownMessage(id: String): MessageView? =
+        if (screen is Screen.Group) groupHistory.firstOrNull { it.message.id == id }?.message
+        else history.firstOrNull { it.id == id }
 
     /** Durée à afficher d'un message vocal, arrondie au palier (secondes) ; `null` s'il est mal formé. */
     fun voiceSeconds(data: ByteArray): Int? {
@@ -903,12 +932,12 @@ class AppModel(
         val wasPlaying = playing == messageId
         stopVoice()
         if (wasPlaying) return
-        val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
+        val data = (shownMessage(messageId)?.content as? Content.Attachment)
             ?.takeIf { it.kind == AttachmentType.VOICE && !it.viewOnce }?.data ?: return
         touch()
         scope.launch {
             val pcm = withContext(mediaIo) { v.codec.decode(data) }
-            if (backend !== b || recording || playing != null || history.none { it.id == messageId }) return@launch
+            if (backend !== b || recording || playing != null || shownMessage(messageId) == null) return@launch
             if (pcm == null) {
                 error = t(R.string.error_voice_unreadable)
             } else {
@@ -931,12 +960,12 @@ class AppModel(
     fun openImage(messageId: String) {
         val b = backend ?: return
         val sandbox = media ?: return
-        val data = (history.firstOrNull { it.id == messageId }?.content as? Content.Attachment)
+        val data = (shownMessage(messageId)?.content as? Content.Attachment)
             ?.takeIf { it.kind == AttachmentType.IMAGE && !it.viewOnce }?.data ?: return
         touch()
         scope.launch {
             val bitmap = withContext(mediaIo) { sandbox.decodeImage(data) }
-            if (backend !== b || history.none { it.id == messageId }) return@launch
+            if (backend !== b || shownMessage(messageId) == null) return@launch
             if (bitmap == null) error = t(R.string.error_image_unreadable) else openedImages = openedImages + (messageId to bitmap)
         }
     }
@@ -945,6 +974,7 @@ class AppModel(
 
     private fun clearGroup() {
         groupMembers = emptyList()
+        groupEphemeral = 0u
         groupHistory = emptyList()
         groupCandidates = emptyList()
     }
@@ -1013,6 +1043,23 @@ class AppModel(
         act({ it.sendGroupText(group, text, replyTo) })
     }
 
+    /**
+     * Envoie une photo au groupe : même chemin que [sendAttachment] (décodée par le bac à sable, réencodée
+     * à partir des pixels), en plus petit. L'envoi s'étale ensuite sur une heure environ.
+     */
+    fun sendGroupPhoto(group: String, mime: String, data: ByteArray) {
+        if (mime != "image/jpeg" && mime != "image/png") {
+            error = t(R.string.error_image_format)
+            return
+        }
+        sendImage(data, GROUP_MEDIA_BYTES) { b, encoded, once ->
+            b.sendGroupAttachment(group, AttachmentType.IMAGE, encoded, once)
+        }
+    }
+
+    /** Règle la durée éphémère de ce que l'utilisateur envoie dans ce groupe (0 = aucune). */
+    fun setGroupEphemeral(group: String, seconds: UInt) = act({ it.setGroupEphemeral(group, seconds) })
+
     /** Quitte un groupe : son état, sa boîte, son historique et son nom local disparaissent. */
     fun leaveGroup(group: String) = act({
         try {
@@ -1040,8 +1087,9 @@ class AppModel(
      */
     fun openOnce(messageId: String) {
         val b = backend ?: return
-        val contact = (screen as? Screen.Conversation)?.contact ?: return
-        val message = history.firstOrNull { it.id == messageId }?.takeIf { !it.outgoing } ?: return
+        val from = screen
+        if (from !is Screen.Conversation && from !is Screen.Group) return
+        val message = shownMessage(messageId)?.takeIf { !it.outgoing } ?: return
         val kind = (message.content as? Content.Attachment)?.takeIf { it.viewOnce && !it.opened }?.kind ?: return
         if (recording || busy) return
         stopVoice()
@@ -1051,7 +1099,11 @@ class AppModel(
         scope.launch {
             val shown: Any? = try {
                 withContext(mediaIo) {
-                    val data = b.openOnce(contact, messageId)
+                    val data = when (from) {
+                        is Screen.Group -> b.openGroupOnce(from.group, messageId)
+                        is Screen.Conversation -> b.openOnce(from.contact, messageId)
+                        else -> return@withContext null
+                    }
                     try {
                         when (kind) {
                             AttachmentType.IMAGE -> media?.decodeImage(data)
@@ -1073,7 +1125,7 @@ class AppModel(
             refresh(b)
             val v = voice
             when {
-                (screen as? Screen.Conversation)?.contact != contact -> Unit
+                screen != from -> Unit
                 shown is Bitmap -> openedImages = openedImages + (messageId to shown)
                 shown is ByteArray && v != null && !recording && playing == null -> {
                     playing = messageId
@@ -1677,13 +1729,24 @@ class AppModel(
         syncEpoch(b)
         if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()
-            // Une photo ouverte ou un vocal en lecture disparaît avec son message.
-            val present = history.mapTo(mutableSetOf()) { it.id }
-            openedImages = openedImages.filterKeys { it in present }
-            if (playing != null && playing !in present) stopVoice()
+            dropGone(history)
         }
         refreshGroups(b)
     }
+
+    /** Une photo ouverte ou un vocal en lecture disparaît avec son message. */
+    private fun dropGone(shown: List<MessageView>) {
+        val present = shown.mapTo(mutableSetOf()) { it.id }
+        openedImages = openedImages.filterKeys { it in present }
+        if (playing != null && playing !in present) stopVoice()
+    }
+
+    private class GroupDetail(
+        val members: List<MemberView>,
+        val history: List<GroupMessageView>,
+        val candidates: List<String>,
+        val ephemeral: UInt,
+    )
 
     private suspend fun refreshGroups(b: Backend) {
         val shown = (screen as? Screen.Group)?.group
@@ -1693,7 +1756,7 @@ class AppModel(
                 val unnamed = t(R.string.groups_unnamed)
                 val list = ids.map { GroupSummary(it, b.preference(PREF_GROUP_NAME + it) ?: unnamed) }
                 val detail = shown?.takeIf { it in ids }?.let {
-                    Triple(b.groupMembers(it), b.groupHistory(it), b.groupCandidates())
+                    GroupDetail(b.groupMembers(it), b.groupHistory(it), b.groupCandidates(), b.groupEphemeral(it))
                 }
                 list to detail
             }
@@ -1712,9 +1775,11 @@ class AppModel(
             clearGroup()
             screen = Screen.Groups
         } else {
-            groupMembers = detail.first
-            groupHistory = detail.second
-            groupCandidates = detail.third
+            groupMembers = detail.members
+            groupHistory = detail.history
+            groupCandidates = detail.candidates
+            groupEphemeral = detail.ephemeral
+            dropGone(detail.history.map { it.message })
         }
     }
 
@@ -1773,6 +1838,12 @@ class AppModel(
         /** Taille maximale d'une pièce jointe (limite du cœur). */
         const val MAX_ATTACHMENT_BYTES = 1 shl 20
 
+        /** Photo ou vocal de groupe : sous la limite du cœur (`MAX_GROUP_MEDIA_LEN`, vérifié là-bas). */
+        const val GROUP_MEDIA_BYTES = 240 * 1024
+
+        /** Vocal de groupe : à 16 kbit/s, tient dans [GROUP_MEDIA_BYTES] avec un tiers de marge. */
+        const val GROUP_VOICE_MS = 90_000
+
         /** Taille maximale d'une photo choisie pour l'envoi (elle est réencodée sous 1 Mio). */
         /** Taille maximale d'un fichier de sauvegarde lu pour une restauration (celle du cœur, arrondie). */
         const val MAX_BACKUP_BYTES = 33 * 1024 * 1024
@@ -1813,6 +1884,7 @@ class AppModel(
                 is MessengerException.Relay -> R.string.error_relay
                 is MessengerException.NotAdmin -> R.string.error_not_admin
                 is MessengerException.GroupFull -> R.string.error_group_full
+                is MessengerException.TooManyPending -> R.string.error_too_many_pending
                 is MessengerException.Corrupted -> R.string.error_corrupted
                 is ScreenLockRequiredException -> R.string.error_screen_lock_required
                 is ScreenLockRemovedException -> R.string.error_screen_lock_removed

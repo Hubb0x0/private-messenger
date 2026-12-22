@@ -14,6 +14,64 @@ use super::relay_ops::expect_ok;
 use super::state::Stage;
 use super::{Messenger, OutgoingAttachment, RelayLink, SentAttachment, attachment_deposits};
 
+/// Prépare une pièce jointe : métadonnées retirées, genre vérifié, puis en-tête et blocs, tous construits
+/// et validés avant le premier envoi. Commun aux conversations et aux groupes.
+pub(crate) fn prepare_attachment(
+    out: &OutgoingAttachment<'_>,
+    expire_secs: u32,
+) -> Result<(SentAttachment, Vec<AppMessage>)> {
+    let clean = media::sanitize(out.data)?;
+    let mime = match (out.kind, media::detect(&clean)) {
+        (AttachmentKind::Image, MediaKind::Other) => return Err(Error::InvalidParams),
+        (AttachmentKind::Image, MediaKind::Jpeg) => "image/jpeg",
+        (AttachmentKind::Image, MediaKind::Png) => "image/png",
+        // Message vocal : uniquement le conteneur du projet (paquets Opus, aucune métadonnée) ; un
+        // fichier audio ordinaire est refusé. Type et nom fixes : rien ne vient de l'appelant.
+        (AttachmentKind::Voice, _) => {
+            voice::inspect(&clean).map_err(|_| Error::InvalidParams)?;
+            voice::MIME
+        }
+        _ => out.mime,
+    };
+    let name = if out.kind == AttachmentKind::Voice {
+        None
+    } else {
+        out.name
+    };
+    let size = u32::try_from(clean.len()).map_err(|_| Error::InvalidParams)?;
+    let info = AttachmentInfo::new(out.kind, size, mime, name).map_err(|_| Error::InvalidParams)?;
+    let info = if out.view_once {
+        info.once().map_err(|_| Error::InvalidParams)?
+    } else {
+        info
+    };
+    let header = AppMessage::new(
+        MessageId::random()?,
+        out.reply_to,
+        expire_secs,
+        Body::Attachment(info),
+    )?;
+    // Tous les messages sont construits (et validés) avant le premier envoi.
+    let mut parts = vec![header.clone()];
+    for (index, data) in clean.chunks(CHUNK_LEN).enumerate() {
+        parts.push(AppMessage::new(
+            MessageId::random()?,
+            None,
+            expire_secs,
+            Body::Chunk {
+                attachment: header.id(),
+                index: u16::try_from(index).map_err(|_| Error::InvalidParams)?,
+                data: data.to_vec(),
+            },
+        )?);
+    }
+    let sent = SentAttachment {
+        header,
+        data: clean,
+    };
+    Ok((sent, parts))
+}
+
 impl Messenger {
     /// Envoie un message applicatif à un contact connecté.
     pub fn send(
@@ -109,53 +167,7 @@ impl Messenger {
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
         }
-        let expire_secs = c.ephemeral;
-        let clean = media::sanitize(out.data)?;
-        let mime = match (out.kind, media::detect(&clean)) {
-            (AttachmentKind::Image, MediaKind::Other) => return Err(Error::InvalidParams),
-            (AttachmentKind::Image, MediaKind::Jpeg) => "image/jpeg",
-            (AttachmentKind::Image, MediaKind::Png) => "image/png",
-            // Message vocal : uniquement le conteneur du projet (paquets Opus, aucune métadonnée) ; un
-            // fichier audio ordinaire est refusé. Type et nom fixes : rien ne vient de l'appelant.
-            (AttachmentKind::Voice, _) => {
-                voice::inspect(&clean).map_err(|_| Error::InvalidParams)?;
-                voice::MIME
-            }
-            _ => out.mime,
-        };
-        let name = if out.kind == AttachmentKind::Voice {
-            None
-        } else {
-            out.name
-        };
-        let size = u32::try_from(clean.len()).map_err(|_| Error::InvalidParams)?;
-        let info =
-            AttachmentInfo::new(out.kind, size, mime, name).map_err(|_| Error::InvalidParams)?;
-        let info = if out.view_once {
-            info.once().map_err(|_| Error::InvalidParams)?
-        } else {
-            info
-        };
-        let header = AppMessage::new(
-            MessageId::random()?,
-            out.reply_to,
-            expire_secs,
-            Body::Attachment(info),
-        )?;
-        // Tous les messages sont construits (et validés) avant le premier envoi.
-        let mut parts = vec![header.clone()];
-        for (index, data) in clean.chunks(CHUNK_LEN).enumerate() {
-            parts.push(AppMessage::new(
-                MessageId::random()?,
-                None,
-                expire_secs,
-                Body::Chunk {
-                    attachment: header.id(),
-                    index: u16::try_from(index).map_err(|_| Error::InvalidParams)?,
-                    data: data.to_vec(),
-                },
-            )?);
-        }
+        let (sent, mut parts) = prepare_attachment(out, c.ephemeral)?;
         // Taille masquée : le nombre de dépôts est arrondi à la puissance de deux supérieure (au plus le
         // maximum possible) par des messages factices, indiscernables des blocs pour le relais.
         let target = attachment_deposits(parts.len());
@@ -165,10 +177,7 @@ impl Messenger {
         for part in &parts {
             self.send(link, contact, part)?;
         }
-        Ok(SentAttachment {
-            header,
-            data: clean,
-        })
+        Ok(sent)
     }
 
     /// Bruit de trafic : envoie un message factice (`Body::Noise`) à un contact prêt tiré au hasard,

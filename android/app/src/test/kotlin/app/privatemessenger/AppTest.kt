@@ -1914,6 +1914,129 @@ class AppTest {
         assertTrue(model.groupHistory.isEmpty())
     }
 
+    private fun receiveInGroup(group: String, kind: AttachmentType, data: ByteArray, once: Boolean): String {
+        val id = state.nextId()
+        val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
+        // Comme le cœur : une vue unique n'est jamais rendue avec l'historique.
+        val content = Content.Attachment(kind, mime, null, if (once) ByteArray(0) else data, once, false)
+        if (once) state.once[id] = data
+        val message = uniffi.pm_ffi.MessageView(id, false, 1_700_000_000uL, null, null, null, content)
+        state.groups.getValue(group).history += uniffi.pm_ffi.GroupMessageView("Bob", message)
+        state.events += uniffi.pm_ffi.MessengerEvent.GroupMessage(group, 1u, message)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        return id
+    }
+
+    @Test
+    fun a_group_photo_is_re_encoded_smaller_and_announced_as_slow() {
+        onboard()
+        val id = createGroup()
+        val original = "FAUX-JPEG GPS=48.8566,2.3522".toByteArray()
+        rule.runOnUiThread { model.sendGroupPhoto(id, "image/jpeg", original) }
+        rule.waitForIdle()
+        assertArrayEquals("seul le bac à sable lit le fichier", original, app.media.requests.single())
+        val sent = state.groupMedia.single()
+        assertFalse(String(sent, Charsets.ISO_8859_1).contains("GPS="))
+        assertTrue(sent.size <= AppModel.GROUP_MEDIA_BYTES)
+        rule.onNodeWithTag("group-media-slow").assertIsDisplayed()
+
+        // Ni fichier, ni autre format d'image ; photo illisible : rien ne part.
+        rule.runOnUiThread { model.sendGroupPhoto(id, "application/pdf", original) }
+        rule.waitForIdle()
+        assertEquals("Seules les photos JPEG et PNG peuvent être envoyées.", model.error)
+        app.media.result = null
+        rule.runOnUiThread { model.sendGroupPhoto(id, "image/png", original) }
+        rule.waitForIdle()
+        assertEquals("Photo illisible.", model.error)
+        assertEquals(1, state.groupMedia.size)
+
+        // Trop de médias en attente : erreur claire.
+        app.media.result = android.graphics.Bitmap.createBitmap(8, 6, android.graphics.Bitmap.Config.ARGB_8888)
+        state.groupMediaFull = true
+        rule.runOnUiThread { model.sendGroupPhoto(id, "image/png", original) }
+        rule.waitForIdle()
+        assertTrue(model.error.orEmpty().startsWith("Trop de photos ou de vocaux de groupe"))
+    }
+
+    @Test
+    fun a_group_voice_message_is_shorter_and_follows_the_voice_setting() {
+        onboard()
+        createGroup()
+        grantMicrophone()
+        click("voice-record")
+        assertEquals(AppModel.GROUP_VOICE_MS, app.recorder.limitMs)
+        rule.onNodeWithTag("voice-warning").assertIsDisplayed()
+        rule.onNodeWithTag("voice-limit").assertIsDisplayed()
+        click("voice-send")
+        assertFalse(app.recorder.microphoneOpen)
+        assertEquals(1, app.microphoneGivenBack)
+        assertArrayEquals(FakeVoiceCodec.message(2_300), state.groupMedia.single())
+
+        app.recorder.result = ByteArray(AppModel.GROUP_MEDIA_BYTES + 1)
+        click("voice-record")
+        click("voice-send")
+        assertEquals("Enregistrement trop long.", model.error)
+        assertEquals(1, state.groupMedia.size)
+
+        rule.runOnUiThread { model.setVoiceOff(true) }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTagCount("voice-record"))
+    }
+
+    @Test
+    fun a_received_group_media_is_decoded_on_demand_and_a_view_once_opens_once() {
+        onboard()
+        val group = createGroup()
+        val photo = receiveInGroup(group, AttachmentType.IMAGE, byteArrayOf(1, 2, 3), once = false)
+        assertTrue("rien n'est décodé sans un appui", app.media.requests.isEmpty())
+        rule.onNodeWithTag("image-open").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertArrayEquals(byteArrayOf(1, 2, 3), app.media.requests.single())
+        assertTrue(photo in model.openedImages)
+
+        // Le message disparaît (échéance) : la photo ouverte aussi.
+        state.groups.getValue(group).history.clear()
+        val once = receiveInGroup(group, AttachmentType.IMAGE, byteArrayOf(9), once = true)
+        assertTrue(model.openedImages.isEmpty())
+        assertEquals("une vue unique ne se cite pas", 0, rule.onAllNodesWithTagCount("group-reply"))
+        assertEquals(0, saveButtons())
+        click("once-open")
+        assertTrue(once in model.openedImages)
+        assertTrue(once !in state.once)
+        click("once-close")
+        rule.runOnUiThread { model.openOnce(once) }
+        rule.waitForIdle()
+        assertEquals(1, state.calls.count { it == "openGroupOnce" })
+        assertTrue(model.openedImages.isEmpty())
+
+        val voice = receiveInGroup(group, AttachmentType.VOICE, FakeVoiceCodec.message(3_000), once = false)
+        rule.onNodeWithTag("voice-play").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(voice, model.playing)
+    }
+
+    @Test
+    fun view_once_and_duration_are_chosen_in_the_group_menu() {
+        onboard()
+        val group = createGroup()
+        click("group-menu")
+        click("view-once-toggle")
+        rule.onNodeWithTag("view-once-on").assertIsDisplayed()
+        rule.runOnUiThread { model.sendGroupPhoto(group, "image/png", byteArrayOf(1)) }
+        rule.waitForIdle()
+        val sent = state.groups.getValue(group).history.single().message.content as Content.Attachment
+        assertTrue(sent.viewOnce && sent.data.isEmpty())
+        assertFalse("une seule fois", model.viewOnce)
+
+        assertEquals(0, rule.onAllNodesWithTagCount("group-ephemeral-on"))
+        click("group-menu")
+        rule.onNodeWithTag("group-ephemeral-3600").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(3_600u, state.groups.getValue(group).ephemeral)
+        rule.onNodeWithTag("group-ephemeral-on").assertIsDisplayed()
+    }
+
     @Test
     fun being_removed_from_the_group_on_screen_returns_to_the_list() {
         onboard()

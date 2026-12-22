@@ -359,7 +359,13 @@ fn a_fast_conversation_marks_only_its_own_queues_and_is_saved() {
     alice.contacts.insert(other, ready_contact(5));
     assert!(!alice.is_fast(&b).unwrap());
     let before = alice.courier_table(crate::courier::Mode::Discreet);
-    assert!(before.recv.iter().all(|e| !e.fast) && before.send.iter().all(|e| !e.fast));
+    assert!(
+        before.recv.iter().all(|e| !e.fast)
+            && before
+                .send
+                .iter()
+                .all(|e| e.pace == pm_courier::Pace::General)
+    );
     alice.set_fast(&b, true).unwrap();
     let table = alice.courier_table(crate::courier::Mode::Discreet);
     let c = &alice.contacts[&b];
@@ -374,7 +380,7 @@ fn a_fast_conversation_marks_only_its_own_queues_and_is_saved() {
     }
     for e in &table.send {
         assert_eq!(
-            e.fast,
+            e.pace == pm_courier::Pace::Fast,
             e.send_id == send_id,
             "file d'une autre conversation"
         );
@@ -385,7 +391,13 @@ fn a_fast_conversation_marks_only_its_own_queues_and_is_saved() {
     assert!(back.is_fast(&b).unwrap());
     alice.set_fast(&b, false).unwrap();
     let table = alice.courier_table(crate::courier::Mode::Discreet);
-    assert!(table.recv.iter().all(|e| !e.fast) && table.send.iter().all(|e| !e.fast));
+    assert!(
+        table.recv.iter().all(|e| !e.fast)
+            && table
+                .send
+                .iter()
+                .all(|e| e.pace == pm_courier::Pace::General)
+    );
     assert!(matches!(
         alice.set_fast(&ContactId::random().unwrap(), true),
         Err(Error::NotFound)

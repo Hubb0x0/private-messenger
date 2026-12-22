@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::handshake::{Handshake, is_handshake};
-use crate::message::{AppMessage, Body, CHUNK_LEN};
+use crate::message::{AppMessage, Body};
 use crate::queue::open_blob;
 use crate::secrets::AuthSeed;
 use crate::session::ContactId;
@@ -25,20 +25,14 @@ impl Messenger {
     fn on_attachment_part(&mut self, id: &ContactId, message: AppMessage) -> Option<Event> {
         let c = self.contacts.get_mut(id)?;
         match message.body() {
-            Body::Attachment(info) => {
-                let info = info.clone();
+            Body::Attachment(_) => {
                 if c.incoming.iter().any(|i| i.header.id() == message.id()) {
                     return None;
                 }
                 if c.incoming.len() >= MAX_INCOMING_ATTACHMENTS {
                     c.incoming.remove(0);
                 }
-                c.incoming.push(Incoming {
-                    header: message,
-                    info,
-                    next: 0,
-                    data: Vec::new(),
-                });
+                c.incoming.push(Incoming::start(message)?);
                 None
             }
             Body::Chunk {
@@ -51,16 +45,13 @@ impl Messenger {
                     .iter()
                     .position(|i| i.header.id() == *attachment)?;
                 let inc = c.incoming.get_mut(pos)?;
-                let size = usize::try_from(inc.info.size()).ok()?;
-                let expected = size.saturating_sub(inc.data.len()).min(CHUNK_LEN);
-                if *index != inc.next || data.len() != expected {
-                    c.incoming.remove(pos);
-                    return None;
-                }
-                inc.data.extend_from_slice(data);
-                inc.next = inc.next.checked_add(1)?;
-                if inc.next < inc.info.chunks() {
-                    return None;
+                match inc.push(*index, data) {
+                    Some(true) => {}
+                    Some(false) => return None,
+                    None => {
+                        c.incoming.remove(pos);
+                        return None;
+                    }
                 }
                 let done = c.incoming.remove(pos);
                 Some(Event::Attachment {

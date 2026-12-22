@@ -11,8 +11,8 @@ use pm_proto::{
 use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::table::{MAX_QUEUES, Table};
 
-/// Version du format (2 : files de réserve, retrait différé, pauses leurres).
-pub const IPC_VERSION: u8 = 5;
+/// Version du format (6 : files étalées des groupes, place disponible).
+pub const IPC_VERSION: u8 = 6;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;
@@ -35,6 +35,7 @@ const REQ_SUBMIT: u8 = 6;
 const REQ_TAKE_PENDING: u8 = 7;
 const REQ_SPARES: u8 = 8;
 const REQ_RETIRE: u8 = 9;
+const REQ_ROOM: u8 = 10;
 
 const REP_OK: u8 = 0x81;
 const REP_FULL: u8 = 0x82;
@@ -47,6 +48,7 @@ const REP_BLOBS: u8 = 0x88;
 const REP_UNREACHABLE: u8 = 0x89;
 const REP_REFUSED: u8 = 0x8a;
 const REP_SPARES: u8 = 0x8b;
+const REP_ROOM: u8 = 0x8c;
 
 /// File de réserve créée par le facteur : identifiants seulement (la graine reste dans le facteur et
 /// dans le coffre du principal, qui l'a fournie).
@@ -105,6 +107,12 @@ pub enum Request {
     },
     /// Files de réserve déjà créées (et munies de leur clé d'expéditeur).
     Spares,
+    /// Place restante dans la sortie d'une file de la table (un média de groupe est accepté en entier
+    /// ou refusé en entier).
+    Room {
+        /// File.
+        send_id: SendId,
+    },
     /// Retire une file de la table : le facteur la vide puis la détruit (DEL signé par sa graine) à un
     /// instant aléatoire ; ensuite sa relève répond [`Reply::Lost`] une fois son entrée vidée.
     Retire {
@@ -150,6 +158,13 @@ pub enum Reply {
     Refused,
     /// Files de réserve créées (au plus [`MAX_QUEUES`]).
     Spares(Vec<SpareIds>),
+    /// Blobs encore acceptés.
+    Room {
+        /// Pour la file demandée.
+        queue: u16,
+        /// En tout, toutes files confondues.
+        total: u16,
+    },
 }
 
 fn finish(w: Writer) -> Decoded<Vec<u8>> {
@@ -206,6 +221,10 @@ impl Request {
                 w.raw(send_id.as_bytes());
             }
             Self::Spares => w.u8(REQ_SPARES),
+            Self::Room { send_id } => {
+                w.u8(REQ_ROOM);
+                w.raw(send_id.as_bytes());
+            }
             Self::Retire { recv_id } => {
                 w.u8(REQ_RETIRE);
                 w.raw(recv_id.as_bytes());
@@ -250,6 +269,9 @@ impl Request {
                 send_id: r.send_id()?,
             },
             REQ_SPARES => Self::Spares,
+            REQ_ROOM => Self::Room {
+                send_id: r.send_id()?,
+            },
             REQ_RETIRE => Self::Retire {
                 recv_id: r.recv_id()?,
             },
@@ -299,6 +321,11 @@ impl Reply {
                     w.raw(b.as_bytes());
                 }
             }
+            Self::Room { queue, total } => {
+                w.u8(REP_ROOM);
+                w.u16(usize::from(*queue))?;
+                w.u16(usize::from(*total))?;
+            }
             Self::Unreachable => w.u8(REP_UNREACHABLE),
             Self::Refused => w.u8(REP_REFUSED),
             Self::Spares(spares) => {
@@ -343,6 +370,10 @@ impl Reply {
                 }
                 Self::Blobs(blobs)
             }
+            REP_ROOM => Self::Room {
+                queue: r.u16()?,
+                total: r.u16()?,
+            },
             REP_UNREACHABLE => Self::Unreachable,
             REP_REFUSED => Self::Refused,
             REP_SPARES => {

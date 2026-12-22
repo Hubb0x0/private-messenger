@@ -2294,3 +2294,27 @@ détaille chaque tâche, plutôt que des états intermédiaires jamais compilés
 - Une référence invalide à l'envoi est retirée sans erreur : refuser l'envoi ferait perdre le texte tapé
   parce qu'un message vient d'expirer.
 - `Messenger::add_member` et la réception d'un commit partagent `has_room` : même borne, testée exactement.
+
+## 2026-12-22 — Photos et vocaux dans les groupes
+
+- **Étalement par le facteur, délai moyen de 2 minutes** (une heure par média) : au-delà, le gain mesuré est
+  faible (75 % à 2 min, 69 % à 5 min) et l'attente devient longue. Toujours 32 dépôts : la taille ne se voit
+  pas. Pas de dépôts factices permanents dans les boîtes de groupe : meilleure protection possible, mais
+  coût en données et en batterie pour chaque membre ; à décider par le propriétaire.
+- **Les boîtes des membres entrent dans la table du facteur** seulement à l'envoi d'un média, et pour trois
+  jours. Autre possibilité écartée : garder l'envoi dans le processus principal ; il s'arrêterait au
+  verrouillage, et rouvrir l'application révélerait la suite.
+- **Refus plutôt que rafale** : si le facteur n'a pas sa table à jour ou plus de place, rien ne part.
+- **La moitié de la sortie du facteur reste réservée aux conversations** : des médias de groupe ne peuvent
+  pas bloquer les messages à deux.
+- **État du facteur enregistré tous les 8 dépôts étalés** : moins d'écritures. Après un arrêt brutal, 8 blobs
+  au plus repartent en double ; le destinataire les ignore (rejeu MLS). L'état peut atteindre une douzaine
+  de Mio avec 31 destinataires.
+- **Tolérance MLS** : 1 024 messages en désordre, 2 048 d'avance. Contrepartie : les clés des messages
+  sautés restent plus longtemps en mémoire et dans le coffre. Qui obtient le coffre ouvert peut lire ces
+  seuls messages, s'il en a gardé les blobs ; les clés partent avec les époques passées (3 gardées).
+- **Plus de quatre changements de membres pendant un envoi** peuvent en faire perdre la fin à un membre en
+  retard : accepté, le média est à renvoyer.
+- **Durée éphémère par expéditeur**, locale : un réglage commun demanderait un message de contrôle que tout
+  membre pourrait envoyer pour changer le comportement des autres.
+- **90 secondes par vocal, 240 Kio par photo** : tiennent dans 31 morceaux avec de la marge.

@@ -15,7 +15,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use pm_courier::courier::{Network, Prepared, Unreachable};
-use pm_courier::{Courier, Mode, RecvEntry, Reply, Request, Seed, SendEntry, Table};
+use pm_courier::{Courier, Mode, Pace, RecvEntry, Reply, Request, Seed, SendEntry, Table};
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
     BLOB_LEN, Blob, BlobId, Command, RecvId, RelayAddress, Response, SMALL_BLOCK_LEN, SendId,
@@ -121,7 +121,8 @@ fn sender(mode: Mode) -> Courier {
             relay: relay(),
             send_id: SendId::from_bytes(SEND_ID),
             seed: Seed::from_bytes(&[3; 32]),
-            fast: false,
+            pace: Pace::General,
+            previous: Vec::new(),
         }],
         ..Table::default()
     };

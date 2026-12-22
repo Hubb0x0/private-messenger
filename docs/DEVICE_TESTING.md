@@ -153,6 +153,14 @@ Avec trois téléphones A, B et C, tous contacts de A :
 5. Sur B : menu ⋮ → « Quitter le groupe ». Attendu : confirmation, puis le groupe et ses messages
    disparaissent de B, y compris après verrouillage et réouverture.
 6. Verrouiller puis rouvrir A : l'historique du groupe est toujours là.
+7. Photo de groupe : sur A, menu ⋮ → « Envoyer une photo », choisir une photo prise avec le téléphone, puis
+   **verrouiller A**. Attendu : le texte « Envoi étalé sur une heure environ » sous la photo ; elle arrive
+   sur B et C entre 30 minutes et 2 heures plus tard, A toujours verrouillé. Noter l'heure. Envoyer un
+   texte pendant ce temps : il arrive avant la photo, et la photo arrive quand même.
+8. Vocal de groupe : enregistrer. Attendu : « 90 secondes au plus » ; laissé seul, l'enregistrement
+   s'arrête et l'indicateur de microphone d'Android s'éteint.
+9. Vue unique puis « Mes messages ici : éphémères, 5 min » : même attendu qu'à deux (§5). Le réglage ne
+   change rien pour les messages de B et C.
 
 ## 7. Clavier tiers et services d'accessibilité (partie 5)
 

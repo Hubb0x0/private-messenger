@@ -260,8 +260,19 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Historique de groupe** : enregistré dans le coffre (schéma v5) avec le nom que l'expéditeur
   affichait à la réception ; effacé quand on quitte le groupe ou qu'on en est retiré. Ce nom est choisi
   par le membre et **n'est pas vérifié** : dans un groupe, seul l'administrateur sait à quel contact
-  correspond un membre qu'il a ajouté ; l'application le dit sur l'écran du groupe. Pas de messages
-  éphémères dans les groupes : l'historique reste jusqu'au départ du groupe.
+  correspond un membre qu'il a ajouté ; l'application le dit sur l'écran du groupe. Messages éphémères
+  (schéma v7) : la durée est choisie par chaque expéditeur pour ses propres messages, donc un membre qui
+  n'en règle pas envoie des messages durables ; comme à deux, un membre malveillant peut tout garder.
+- **Photos et vocaux de groupe** (RT-24) : ce qu'un attaquant y gagne.
+  - *Relais qui héberge la boîte d'un membre* : il voit 32 dépôts de plus en une heure environ. Il devine
+    qu'un média a circulé ce jour-là dans 75 % des cas (hasard : 50 % ; en une fois : 100 %). Il ne voit
+    ni la taille, ni la nature (photo ou vocal), ni l'expéditeur. **Ce n'est donc pas caché, seulement
+    moins visible.**
+  - *Processus du facteur compromis* : après l'envoi d'un média, il détient pendant trois jours les
+    adresses et clés d'envoi des boîtes des autres membres (il ne les avait jamais auparavant). Il peut y
+    déposer du bruit et relier ces boîtes à un même groupe ; il ne peut rien lire.
+  - *Membre malveillant* : une image ou un vocal piégé n'est décodé qu'à la demande, dans le processus
+    isolé. Un envoi à la fois par membre : il ne gêne pas ceux des autres.
 - **Quitter un groupe** n'envoie rien : les autres membres continuent à chiffrer pour le membre parti
   jusqu'à ce que l'administrateur le retire (dit à l'écran).
 - **Enregistrement complet à chaque opération** : coûteux pour un très grand nombre de contacts ou de

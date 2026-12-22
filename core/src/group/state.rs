@@ -14,12 +14,14 @@ use pm_proto::SendId;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::messenger::{Event, RecvQueue, Spare};
+use crate::messenger::{Event, Incoming, RecvQueue, Spare, valid_timer};
 use crate::session::{CONTACT_ID_LEN, ContactId};
 use crate::snapshot::{Reader as SnapReader, Writer};
 
+use super::attachments::media_allowed;
 use super::card::MemberCard;
 use super::frames::{Reassembly, parse_frame};
+use super::membership::join_config;
 use super::transport::epoch_targets;
 use super::{
     CIPHERSUITE, GroupId, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_GROUP_MEMBERS, MAX_GROUPS, MAX_OUTBOX,
@@ -77,6 +79,26 @@ fn read_storage(r: &mut SnapReader<'_>, storage: &SafeStorage) -> Result<()> {
     Ok(())
 }
 
+/// Boîtes par feuille, sans doublon.
+fn read_boxes(r: &mut SnapReader<'_>) -> Result<Vec<(u32, MemberCard)>> {
+    let n = r.count()?;
+    if n > MAX_GROUP_MEMBERS {
+        return Err(Error::Corrupted);
+    }
+    let mut out: Vec<(u32, MemberCard)> = Vec::new();
+    for _ in 0..n {
+        let leaf = r.u32()?;
+        let seq = r.u32()?;
+        let mut card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+        card.seq = seq;
+        if out.iter().any(|(l, _)| *l == leaf) {
+            return Err(Error::Corrupted);
+        }
+        out.push((leaf, card));
+    }
+    Ok(out)
+}
+
 /// Dépôt en attente (réseau injoignable, boîte pleine, ou boîte pas encore passée à la nouvelle époque).
 pub(super) struct Outgoing {
     pub(super) card: MemberCard,
@@ -114,6 +136,25 @@ pub(super) struct GroupState {
     /// Boîte de réserve demandée au facteur (« renouveler toutes mes files », relecture indépendante,
     /// M7) : créée par lui à un instant qui lui est propre, adoptée à l'entretien suivant.
     pub(super) spare: Option<Spare>,
+    /// Boîte précédente de chaque membre qui a déménagé (la dernière seulement) : un média déjà confié au
+    /// facteur y arrive encore.
+    pub(super) former: Vec<(u32, MemberCard)>,
+    /// Photos et vocaux en cours de réception, un par membre.
+    pub(super) incoming: Vec<GroupIncoming>,
+    /// Durée éphémère de ce que l'utilisateur envoie dans ce groupe (0 = durable). Réglage local.
+    pub(super) ephemeral: u32,
+    /// Tant que cet instant n'est pas passé, les boîtes des membres figurent dans la table du facteur
+    /// (envoi étalé en cours) ; 0 : elles n'y figurent pas.
+    pub(super) spread_until: u64,
+}
+
+/// Photo ou vocal reçu en partie.
+pub(super) struct GroupIncoming {
+    /// Feuille de l'expéditeur.
+    pub(super) leaf: u32,
+    /// Arrivée de l'en-tête.
+    pub(super) since: u64,
+    pub(super) part: Incoming,
 }
 
 /// Ancienne boîte de groupe après un déplacement : relevée jusqu'à `until`, puis détruite.
@@ -148,6 +189,13 @@ impl GroupState {
         let mls = &self.mls;
         self.moved.retain(|(leaf, _)| {
             !removed.contains(leaf) && mls.members().any(|m| m.index.u32() == *leaf)
+        });
+        self.former.retain(|(leaf, _)| {
+            !removed.contains(leaf) && mls.members().any(|m| m.index.u32() == *leaf)
+        });
+        // La feuille d'un membre retiré peut être attribuée à un nouveau : rien ne lui est laissé.
+        self.incoming.retain(|i| {
+            !removed.contains(&i.leaf) && mls.members().any(|m| m.index.u32() == i.leaf)
         });
     }
 }
@@ -266,6 +314,20 @@ impl Groups {
                     spare.write(w)?;
                 }
             }
+            w.len(st.former.len())?;
+            for (leaf, card) in &st.former {
+                w.u32(*leaf);
+                w.u32(card.seq);
+                w.bytes(&card.encode()?)?;
+            }
+            w.len(st.incoming.len())?;
+            for i in &st.incoming {
+                w.u32(i.leaf);
+                w.u64(i.since);
+                i.part.write(w)?;
+            }
+            w.u32(st.ephemeral);
+            w.u64(st.spread_until);
         }
         w.len(self.pending.len())?;
         for p in &self.pending {
@@ -298,9 +360,13 @@ impl Groups {
         for _ in 0..n {
             let id = GroupId(r.array()?);
             let signer = read_signer(r)?;
-            let mls = MlsGroup::load(out.provider.storage(), &MlsGroupId::from_slice(&id.0))
+            let mut mls = MlsGroup::load(out.provider.storage(), &MlsGroupId::from_slice(&id.0))
                 .map_err(|_| Error::Corrupted)?
                 .ok_or(Error::Corrupted)?;
+            // La configuration est enregistrée avec le groupe : un groupe créé par une version précédente
+            // reçoit la tolérance actuelle à l'ordre d'arrivée.
+            mls.set_configuration(out.provider.storage(), &join_config())
+                .map_err(|_| Error::Corrupted)?;
             let inbox = RecvQueue::read(r)?;
             let reassembly = Reassembly::read(r)?;
             let early = read_list(r, MAX_EARLY)?;
@@ -339,21 +405,7 @@ impl Groups {
                 let send_id = SendId::from_bytes(r.array()?);
                 previous.push((send_id, Zeroizing::new(r.array::<SEED_LEN>()?)));
             }
-            let n_moved = r.count()?;
-            if n_moved > MAX_GROUP_MEMBERS {
-                return Err(Error::Corrupted);
-            }
-            let mut moved: Vec<(u32, MemberCard)> = Vec::new();
-            for _ in 0..n_moved {
-                let leaf = r.u32()?;
-                let seq = r.u32()?;
-                let mut card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
-                card.seq = seq;
-                if moved.iter().any(|(l, _)| *l == leaf) {
-                    return Err(Error::Corrupted);
-                }
-                moved.push((leaf, card));
-            }
+            let moved = read_boxes(r)?;
             let own_card = match r.u8()? {
                 0 => None,
                 1 => {
@@ -379,6 +431,25 @@ impl Groups {
                 1 => Some(Spare::read(r)?),
                 _ => return Err(Error::Corrupted),
             };
+            let former = read_boxes(r)?;
+            let n_incoming = r.count()?;
+            if n_incoming > MAX_GROUP_MEMBERS {
+                return Err(Error::Corrupted);
+            }
+            let mut incoming: Vec<GroupIncoming> = Vec::new();
+            for _ in 0..n_incoming {
+                let (leaf, since) = (r.u32()?, r.u64()?);
+                let part = Incoming::read(r)?;
+                if !media_allowed(&part.info) || incoming.iter().any(|i| i.leaf == leaf) {
+                    return Err(Error::Corrupted);
+                }
+                incoming.push(GroupIncoming { leaf, since, part });
+            }
+            let ephemeral = r.u32()?;
+            if !valid_timer(ephemeral) {
+                return Err(Error::Corrupted);
+            }
+            let spread_until = r.u64()?;
             let state = GroupState {
                 mls,
                 signer,
@@ -392,6 +463,10 @@ impl Groups {
                 own_card,
                 retiring,
                 spare,
+                former,
+                incoming,
+                ephemeral,
+                spread_until,
             };
             if out.groups.insert(id, state).is_some() {
                 return Err(Error::Corrupted);

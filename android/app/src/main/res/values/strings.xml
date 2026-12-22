@@ -123,7 +123,13 @@
     <string name="conversation_once_open">%1$s (view once) — tap to open (once only)</string>
 
     <!-- Groupes -->
-    <string name="groups_less_discreet">Groups are less discreet than one-to-one conversations: a group message leaves right away, without waiting for the courier\'s rhythm. The relay sees neither the content nor the list of members, but it sees at what times a member writes.</string>
+    <string name="groups_less_discreet">Groups are less discreet than one-to-one conversations: a group text leaves right away, without waiting for the courier\'s rhythm; a photo or a voice message leaves little by little, over about one hour, and this can still be noticed. The relay sees neither the content nor the list of members, but it sees at what times a member writes.</string>
+    <string name="groups_photo">Send a photo</string>
+    <string name="groups_ephemeral_off">My messages here: lasting</string>
+    <string name="groups_ephemeral_choice">My messages here: disappearing, %1$s</string>
+    <string name="groups_ephemeral_on">Your messages in this group are erased after %1$s. Those of the others follow their own setting.</string>
+    <string name="groups_media_slow">Sending is spread over about one hour, even with the app locked. The app does not know when it is finished.</string>
+    <string name="groups_voice_limit">In a group: %1$d seconds at most, then the recording stops by itself.</string>
     <string name="groups_title">Groups</string>
     <string name="groups_create">Create a group</string>
     <string name="groups_empty">No group. To be added to a contact\'s group, allow them from your conversation with them (⋮ menu).</string>
@@ -282,7 +288,7 @@
     <string name="rhythm_cost_discreet">One drop-off every 5 minutes on average per conversation (sending delay: 5 minutes on average), collection every 2 min 30. Data: about 23 MiB per day and per conversation. Battery: estimated low to medium.</string>
     <string name="rhythm_cost_balanced">One drop-off every minute on average per conversation (sending delay: 1 minute on average), collection every 30 seconds. Data: about 117 MiB per day and per conversation. Battery: estimated medium to high.</string>
     <string name="rhythm_cost_fast">Warning, less discreet: messages are sent immediately, without dummy messages. The relay sees at what times you write; if it also hosts your contact\'s queues, it can link your two queues, and so know that you are talking to each other (checked by simulation). In addition, someone who watches your connection (mobile operator, Wi-Fi, internet provider) sees the time of each sending, without knowing to whom or what it contains. Collection every 30 seconds. Data: about 94 MiB per day and per conversation. Battery: estimated medium. “Possible new message” notification when the app is locked.</string>
-    <string name="rhythm_notes">Groups are less discreet than one-to-one conversations: their messages leave immediately, whatever the rhythm.\n\nIn Discreet and Balanced, the battery optimisation exemption is mandatory: without it, Android puts the courier to sleep when the screen is off and your messages no longer leave. No message notification is shown while the app is locked (the courier cannot tell a real message from a dummy one).\n\nTip: for a conversation, relays run by different operators in each direction prevent a single operator from seeing both sides.</string>
+    <string name="rhythm_notes">Groups are less discreet than one-to-one conversations: their texts leave immediately, whatever the rhythm.\n\nIn Discreet and Balanced, the battery optimisation exemption is mandatory: without it, Android puts the courier to sleep when the screen is off and your messages no longer leave. No message notification is shown while the app is locked (the courier cannot tell a real message from a dummy one).\n\nTip: for a conversation, relays run by different operators in each direction prevent a single operator from seeing both sides.</string>
     <string name="rhythm_relay_warning">Discreet mode needs at least two relays, with two different hosting providers: one for each direction of your conversations. With a single relay, or a conversation whose two directions go through the same relay, that relay can link the two sides of a conversation. Add a second relay in Settings, “Your relays”.</string>
     <string name="rhythm_battery_required">Battery optimisation exemption required: without it, the courier stops when the screen is off.</string>
     <string name="rhythm_battery_grant">Grant the exemption</string>
@@ -376,6 +382,7 @@
     <string name="error_network">Tor network unavailable; try again later.</string>
     <string name="error_relay">The relay refused the request.</string>
     <string name="error_not_admin">Reserved for the administrator.</string>
+    <string name="error_too_many_pending">Too many group photos or voice messages are still waiting to leave. Try again in an hour or two.</string>
     <string name="error_group_full">Group full.</string>
     <string name="error_corrupted">Local data corrupted.</string>
     <string name="error_device_secret">Device key unavailable.</string>

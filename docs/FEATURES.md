@@ -510,9 +510,18 @@ Tor), dans son propre processus.
   membres ; un contact ne peut être ajouté que s'il l'a autorisé depuis sa conversation (menu ⋮,
   « Autoriser à m'ajouter à un groupe », consentement explicite qui envoie sa clé de groupe et vaut pour
   un ajout). La liste des groupes et l'écran d'un groupe affichent en permanence « Les groupes sont moins
-  discrets… » : les messages de groupe partent tout de suite, sans le rythme du facteur, donc le relais
-  voit à quels moments un membre écrit (jamais le contenu ni la liste des membres). Dans un groupe :
-  texte seulement (ni pièce jointe, ni message vocal, ni éphémère).
+  discrets… » : les textes de groupe partent tout de suite, sans le rythme du facteur, donc le relais
+  voit à quels moments un membre écrit (jamais le contenu ni la liste des membres).
+- **Photos et vocaux dans les groupes** : menu ⋮ → « Envoyer une photo » (JPEG ou PNG), bouton micro (absent
+  si l'envoi de vocaux est désactivé). Même chemin qu'à deux : photo décodée par le processus isolé puis
+  réencodée depuis ses pixels, vocal dans le conteneur du projet, rien décodé à la réception sans un appui.
+  Limites : photo réduite à 240 Kio, vocal arrêté seul à 90 secondes ; pas de fichier. **Envoi étalé** par
+  le facteur sur une heure environ, même application verrouillée : toujours 32 dépôts par membre, quelle
+  que soit la taille (RT-24). L'écran le dit ; l'application ne sait pas quand l'envoi est terminé. Seize
+  médias au plus en attente par membre, puis erreur claire, rien n'est envoyé à moitié. Vue unique : comme
+  à deux. Durée éphémère **propre à chacun** (menu ⋮, « Mes messages ici ») : elle porte sur les textes,
+  photos et vocaux que l'on envoie ; un nouveau groupe prend la durée par défaut des nouvelles
+  conversations. Un message dont l'identifiant est déjà dans l'historique est ignoré.
 - **Répondre à un message** (`pm_ffi::quote`) : appui long → « Répondre », dans une conversation comme
   dans un groupe ; une barre montre à quoi l'on répond, avec « Annuler ». La réponse n'emporte que
   l'identifiant du message d'origine (16 octets, déjà prévus dans le format de taille fixe) : **jamais sa

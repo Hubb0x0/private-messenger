@@ -8,8 +8,10 @@
 )]
 
 use pm_courier::ipc::{IPC_VERSION, MAX_FRAME, MAX_TAKEN};
-use pm_courier::table::MAX_QUEUES;
-use pm_courier::{Mode, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table};
+use pm_courier::table::{MAX_PREVIOUS_SEEDS, MAX_QUEUES};
+use pm_courier::{
+    Mode, Pace, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
+};
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
     BLOB_LEN, Blob, BlobId, Command, ErrorCode, QueueLifetime, RecvId, RelayAddress, Response,
@@ -43,7 +45,16 @@ fn table(n: usize) -> Table {
                 relay: relay(2),
                 send_id: SendId::from_bytes(id(i)),
                 seed: Seed::from_bytes(&SEED),
-                fast: i % 2 == 1,
+                pace: match i % 3 {
+                    0 => Pace::General,
+                    1 => Pace::Fast,
+                    _ => Pace::Spread,
+                },
+                previous: if i % 3 == 2 {
+                    vec![Seed::from_bytes(&SEED); (i / 3) % (MAX_PREVIOUS_SEEDS + 1)]
+                } else {
+                    Vec::new()
+                },
             })
             .collect(),
         spares: (0..n.min(4))
@@ -97,6 +108,9 @@ fn requests() -> Vec<Request> {
             send_id: SendId::from_bytes([6; 32]),
         },
         Request::Spares,
+        Request::Room {
+            send_id: SendId::from_bytes([6; 32]),
+        },
         Request::Retire {
             recv_id: RecvId::from_bytes([7; 32]),
         },
@@ -128,6 +142,10 @@ fn replies() -> Vec<Reply> {
         Reply::Unreachable,
         Reply::Refused,
         Reply::Spares(vec![]),
+        Reply::Room {
+            queue: 3,
+            total: 700,
+        },
         Reply::Spares(vec![SpareIds {
             recipient_pub: [1; 32],
             recv_id: RecvId::from_bytes([2; 32]),
@@ -296,7 +314,7 @@ fn debug_output_never_shows_seeds_ids_or_blobs() {
 fn the_fast_mark_of_a_queue_is_one_strict_byte() {
     let mut t = table(1);
     t.recv[0].fast = false;
-    t.send[0].fast = false;
+    t.send[0].pace = Pace::General;
     let plain = Request::SetTable(t.clone()).encode().unwrap();
     t.recv[0].fast = true;
     let marked = Request::SetTable(t).encode().unwrap();
@@ -307,7 +325,7 @@ fn the_fast_mark_of_a_queue_is_one_strict_byte() {
     assert_eq!((plain[diff[0]], marked[diff[0]]), (0, 1));
     assert!(matches!(
         Request::decode(&marked),
-        Ok(Request::SetTable(t)) if t.recv[0].fast && !t.send[0].fast
+        Ok(Request::SetTable(t)) if t.recv[0].fast && t.send[0].pace == Pace::General
     ));
     let mut bad = marked.clone();
     bad[diff[0]] = 2;
@@ -377,7 +395,9 @@ fn fuzz_seeds_are_accepted_by_the_current_formats() {
         panic!("graine set_table refusée");
     };
     // La graine exerce la marque Rapide par file (B3).
-    assert!(seeded.recv.iter().any(|e| e.fast) && seeded.send.iter().any(|e| !e.fast));
+    assert!(
+        seeded.recv.iter().any(|e| e.fast) && seeded.send.iter().any(|e| e.pace == Pace::General)
+    );
     // … et la marque « urgente » des réserves (M7).
     assert!(seeded.spares.iter().any(|e| e.urgent) && seeded.spares.iter().any(|e| !e.urgent));
     assert!(Reply::decode(&read("courier_ipc/reply_blobs")).is_ok());
@@ -394,4 +414,28 @@ fn fuzz_seeds_are_accepted_by_the_current_formats() {
     let mut loaded = pm_courier::Courier::load(&read("courier_state/with_pending"), 0).unwrap();
     assert_eq!(loaded.pending_len(), 1);
     assert!(loaded.save().is_ok());
+}
+
+/// Graines de rechange : seulement pour une file étalée, et en nombre borné.
+#[test]
+fn spare_seeds_are_bounded_and_reserved_to_spread_queues() {
+    let with = |pace: Pace, n: usize| {
+        let mut t = table(1);
+        t.send[0].pace = pace;
+        t.send[0].previous = vec![Seed::from_bytes(&SEED); n];
+        Request::SetTable(t).encode()
+    };
+    assert!(with(Pace::Spread, MAX_PREVIOUS_SEEDS).is_ok());
+    assert!(with(Pace::Spread, MAX_PREVIOUS_SEEDS + 1).is_err());
+    assert!(with(Pace::General, 1).is_err());
+    assert!(with(Pace::Fast, 1).is_err());
+    // Le même nombre excessif, écrit à la main dans un message par ailleurs valide.
+    let mut bytes = with(Pace::Spread, MAX_PREVIOUS_SEEDS).unwrap();
+    let seeds: Vec<u8> = SEED.repeat(MAX_PREVIOUS_SEEDS);
+    let at = bytes.windows(seeds.len()).position(|w| w == seeds).unwrap();
+    // Première occurrence : graine de la file ou graines de rechange ; l'octet du nombre les précède.
+    let count = (0..=at).rev().find(|i| bytes[*i] == 4).unwrap();
+    bytes[count] = 5;
+    bytes.splice(count + 1..count + 1, SEED);
+    assert!(Request::decode(&bytes).is_err());
 }

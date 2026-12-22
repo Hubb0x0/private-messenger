@@ -95,8 +95,8 @@ interface VoiceRecorder {
     /** Faux si ce téléphone ne sait pas enregistrer (pas d'encodeur Opus : Android 9). */
     val available: Boolean
 
-    /** Ouvre le microphone et commence à enregistrer ; faux si c'est impossible. */
-    fun start(): Boolean
+    /** Ouvre le microphone et commence à enregistrer, au plus `maxMs` ; faux si c'est impossible. */
+    fun start(maxMs: Int): Boolean
 
     /** Arrête d'enregistrer et **relâche le microphone tout de suite** (appel court). */
     fun halt()
@@ -145,7 +145,7 @@ class VoiceCapture(
     @Volatile
     private var running = false
 
-    override fun start(): Boolean = synchronized(lock) {
+    override fun start(maxMs: Int): Boolean = synchronized(lock) {
         if (!available || reader != null) return false
         captured?.let(::wipe)
         captured = null
@@ -156,7 +156,7 @@ class VoiceCapture(
             return false
         }
         val out = ByteArrayOutputStream()
-        val limit = bytesFor(codec.maxDurationMs, rate)
+        val limit = bytesFor(minOf(maxMs, codec.maxDurationMs), rate)
         running = true
         captured = out
         reader = Thread {

@@ -19,6 +19,26 @@ pub const MIN_RENEW_MEAN_MS: u64 = 60_000;
 /// Période moyenne maximale de création des files de réserve, en millisecondes (400 jours).
 pub const MAX_RENEW_MEAN_MS: u64 = 400 * 86_400_000;
 
+/// Délai moyen entre deux dépôts d'une file « étalée » ([`Pace::Spread`]), en millisecondes. Mesuré par
+/// `redteam/tests/group_media_timing.rs` (RT-24) : en dessous, un média de groupe se repère nettement ;
+/// au-dessus, le gain devient faible.
+pub const SPREAD_MEAN_MS: u64 = 120_000;
+/// Graines de rechange au plus d'une file étalée.
+pub const MAX_PREVIOUS_SEEDS: usize = 4;
+
+/// Rythme propre à une file de dépôt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// Rythme de la table ([`Table::mode`]).
+    General,
+    /// Conversation réglée sur Rapide par l'utilisateur : dépôt immédiat, aucun dépôt factice, quel que
+    /// soit [`Table::mode`].
+    Fast,
+    /// Boîte d'un membre de groupe : les blobs confiés partent un par un, à des instants aléatoires
+    /// ([`SPREAD_MEAN_MS`] en moyenne) propres à cette boîte ; rien d'autre n'y est déposé.
+    Spread,
+}
+
 /// Rythme choisi par l'utilisateur (red team RT-15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -128,9 +148,12 @@ pub struct SendEntry {
     pub send_id: SendId,
     /// Graine d'authentification de l'expéditeur.
     pub seed: Seed,
-    /// Conversation réglée sur Rapide par l'utilisateur : dépôt immédiat, aucun dépôt factice, quel que
-    /// soit [`Table::mode`].
-    pub fast: bool,
+    /// Rythme de cette file.
+    pub pace: Pace,
+    /// Autres graines à essayer dans l'ordre si le relais refuse la première : un membre de groupe en
+    /// retard garde sur sa boîte la clé d'une époque passée. Au plus [`MAX_PREVIOUS_SEEDS`], et
+    /// seulement pour [`Pace::Spread`].
+    pub previous: Vec<Seed>,
 }
 
 /// File de réserve à créer par le facteur, à un instant aléatoire qui lui est propre (red team RT-17).
@@ -205,6 +228,49 @@ fn flag_from(c: u8) -> Decoded<bool> {
     }
 }
 
+fn write_pace(w: &mut Writer, e: &SendEntry) -> Decoded<()> {
+    match e.pace {
+        Pace::General => w.u8(0),
+        Pace::Fast => w.u8(1),
+        Pace::Spread => w.u8(2),
+    }
+    if e.pace != Pace::Spread {
+        return if e.previous.is_empty() {
+            Ok(())
+        } else {
+            Err(Malformed)
+        };
+    }
+    let n = u8::try_from(e.previous.len()).map_err(|_| Malformed)?;
+    if e.previous.len() > MAX_PREVIOUS_SEEDS {
+        return Err(Malformed);
+    }
+    w.u8(n);
+    for s in &e.previous {
+        w.raw(s.expose());
+    }
+    Ok(())
+}
+
+fn read_pace(r: &mut Reader<'_>) -> Decoded<(Pace, Vec<Seed>)> {
+    match r.u8()? {
+        0 => Ok((Pace::General, Vec::new())),
+        1 => Ok((Pace::Fast, Vec::new())),
+        2 => {
+            let n = usize::from(r.u8()?);
+            if n > MAX_PREVIOUS_SEEDS {
+                return Err(Malformed);
+            }
+            let mut previous = Vec::with_capacity(n);
+            for _ in 0..n {
+                previous.push(Seed(r.array()?));
+            }
+            Ok((Pace::Spread, previous))
+        }
+        _ => Err(Malformed),
+    }
+}
+
 fn lifetime_code(l: QueueLifetime) -> u8 {
     match l {
         QueueLifetime::Relay => 0,
@@ -245,7 +311,7 @@ impl Table {
             w.relay(&e.relay)?;
             w.raw(e.send_id.as_bytes());
             w.raw(e.seed.expose());
-            w.u8(flag(e.fast));
+            write_pace(w, e)?;
         }
         w.u16(self.spares.len())?;
         for e in &self.spares {
@@ -285,7 +351,7 @@ impl Table {
             let relay = r.relay()?;
             let send_id = r.send_id()?;
             let seed = Seed(r.array()?);
-            let fast = flag_from(r.u8()?)?;
+            let (pace, previous) = read_pace(r)?;
             if send.iter().any(|e| e.send_id == send_id) {
                 return Err(Malformed);
             }
@@ -293,7 +359,8 @@ impl Table {
                 relay,
                 send_id,
                 seed,
-                fast,
+                pace,
+                previous,
             });
         }
         let n = r.count(MAX_QUEUES)?;
@@ -339,12 +406,17 @@ impl Table {
         }
     }
 
-    /// Rythme effectif d'une file où déposer.
+    /// Rythme effectif d'une file où déposer (hors files étalées, [`Table::is_spread`]).
     pub(crate) fn send_mode(&self, id: &SendId) -> Mode {
         match self.send_entry(id) {
-            Some(e) if e.fast => Mode::Fast,
+            Some(e) if e.pace == Pace::Fast => Mode::Fast,
             _ => self.mode,
         }
+    }
+
+    /// Vrai pour la boîte d'un membre de groupe : dépôts étalés, jamais de factice.
+    pub(crate) fn is_spread(&self, id: &SendId) -> bool {
+        self.send_entry(id).is_some_and(|e| e.pace == Pace::Spread)
     }
 
     pub(crate) fn recv_entry(&self, id: &RecvId) -> Option<&RecvEntry> {
