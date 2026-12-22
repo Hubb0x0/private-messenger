@@ -5,10 +5,13 @@
 
 use pm_core::Error;
 use pm_core::backup::{
-    self, Backup, BackupPhrase, Conversation, Entry, MAX_CONVERSATIONS, PHRASE_WORDS,
+    self, Backup, BackupPhrase, Conversation, Entry, MAX_ATTACHMENT_LEN, MAX_CONVERSATIONS,
+    MAX_NAME_LEN, MAX_PADDED_LEN, PHRASE_WORDS,
 };
 use pm_core::keys::KdfParams;
-use pm_core::message::{AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId};
+use pm_core::message::{
+    APP_MESSAGE_LEN, AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId,
+};
 use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::ContactId;
 use pm_core::store::{Store, StoredMessage};
@@ -352,4 +355,224 @@ fn backup_fuzz_seeds_are_accepted_by_the_current_format() {
         seen += 1;
     }
     assert_eq!(seen, 2);
+}
+
+// --- Mutants survivants (cargo-mutants) : bornes exactes et valeurs fixées ---
+
+fn one(name: String, messages: Vec<Entry>) -> Backup {
+    Backup {
+        created_at: 1,
+        conversations: vec![Conversation { name, messages }],
+    }
+}
+
+fn with_attachment(len: usize) -> Entry {
+    let mut e = sample().conversations[0].messages[2].clone();
+    e.attachment = Some(vec![7; len]);
+    e
+}
+
+/// Coût d'un export et bornes : des valeurs publiées dans PROTOCOL.md, pas seulement « une valeur ».
+#[test]
+fn the_export_cost_and_limits_are_the_documented_ones() {
+    let p = backup::export_params().unwrap();
+    assert_eq!((p.m_cost_kib(), p.t_cost(), p.p_cost()), (131_072, 3, 1));
+    assert_eq!(MAX_PADDED_LEN, 33_554_432);
+    assert_eq!(MAX_ATTACHMENT_LEN, 1_048_576);
+    assert_eq!(MAX_CONVERSATIONS, 1024);
+    assert_eq!(MAX_NAME_LEN, 256);
+}
+
+/// La phrase n'apparaît pas dans un affichage de débogage, et le masque est bien écrit.
+#[test]
+fn the_debug_form_of_a_phrase_is_masked() {
+    let phrase = BackupPhrase::generate().unwrap();
+    let shown = format!("{phrase:?}");
+    assert_eq!(shown, "BackupPhrase(<masquée>)");
+    for word in phrase.expose().split(' ') {
+        assert!(!shown.contains(word) || "BackupPhrase(<masquée>)".contains(word));
+    }
+}
+
+/// Mémoire Argon2id à la lecture : exactement 256 Mio au plus.
+#[test]
+fn the_memory_ceiling_of_a_file_is_exactly_256_mib() {
+    let phrase = BackupPhrase::generate().unwrap();
+    let mut file = sample().seal(&phrase, fast()).unwrap();
+    // Au plafond : la clé est calculée (et fausse, l'en-tête ayant changé).
+    file[5..9].copy_from_slice(&262_144u32.to_be_bytes());
+    assert!(matches!(
+        Backup::open(&file, &phrase).unwrap_err(),
+        Error::Decryption
+    ));
+    file[5..9].copy_from_slice(&262_145u32.to_be_bytes());
+    assert!(matches!(
+        Backup::open(&file, &phrase).unwrap_err(),
+        Error::Malformed
+    ));
+}
+
+/// Chaque borne d'écriture et de lecture : la valeur maximale passe, une de plus est refusée.
+#[test]
+fn every_limit_accepts_its_maximum_and_refuses_one_more() {
+    let round_trip = |b: &Backup| assert_eq!(&Backup::decode(&b.encode().unwrap()).unwrap(), b);
+    let refused = |b: &Backup| {
+        assert!(matches!(b.encode().unwrap_err(), Error::InvalidParams));
+    };
+    let malformed = |bytes: &[u8]| {
+        assert!(matches!(
+            Backup::decode(bytes).unwrap_err(),
+            Error::Malformed
+        ));
+    };
+
+    // Nombre de conversations. Un en-tête qui en annonce une de trop, contenu présent, est refusé.
+    let many = |n: usize| Backup {
+        created_at: 1,
+        conversations: (0..n)
+            .map(|_| Conversation {
+                name: "x".into(),
+                messages: vec![],
+            })
+            .collect(),
+    };
+    round_trip(&many(MAX_CONVERSATIONS));
+    refused(&many(MAX_CONVERSATIONS + 1));
+    refused(&many(MAX_CONVERSATIONS + 2));
+    for extra in [1usize, 2] {
+        let mut bytes = many(MAX_CONVERSATIONS).encode().unwrap().to_vec();
+        let n = u16::try_from(MAX_CONVERSATIONS + extra).unwrap();
+        bytes[8..10].copy_from_slice(&n.to_be_bytes());
+        for _ in 0..extra {
+            bytes.extend_from_slice(&[0, 1, b'x', 0, 0, 0, 0]);
+        }
+        malformed(&bytes);
+    }
+
+    // Longueur d'un nom.
+    round_trip(&one("n".repeat(MAX_NAME_LEN), vec![]));
+    refused(&one("n".repeat(MAX_NAME_LEN + 1), vec![]));
+    refused(&one("n".repeat(MAX_NAME_LEN + 2), vec![]));
+    for extra in [1usize, 2] {
+        let len = MAX_NAME_LEN + extra;
+        let mut bytes = 1u64.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+        bytes.extend_from_slice(&vec![b'n'; len]);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        malformed(&bytes);
+    }
+
+    // Taille d'une pièce jointe.
+    round_trip(&one("a".into(), vec![with_attachment(MAX_ATTACHMENT_LEN)]));
+    refused(&one(
+        "a".into(),
+        vec![with_attachment(MAX_ATTACHMENT_LEN + 1)],
+    ));
+    refused(&one(
+        "a".into(),
+        vec![with_attachment(MAX_ATTACHMENT_LEN + 2)],
+    ));
+    let full = one("a".into(), vec![with_attachment(MAX_ATTACHMENT_LEN)])
+        .encode()
+        .unwrap();
+    for extra in [1usize, 2] {
+        let mut bytes = full.to_vec();
+        let at = bytes.len() - MAX_ATTACHMENT_LEN - 4;
+        let len = u32::try_from(MAX_ATTACHMENT_LEN + extra).unwrap();
+        bytes[at..at + 4].copy_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(&vec![7; extra]);
+        malformed(&bytes);
+    }
+
+    // Message qui occupe toute la taille fixe, jusqu'au dernier octet (une clé de groupe : jamais dans
+    // une vraie sauvegarde, mais la borne du format est celle-là).
+    let longest = (1..=APP_MESSAGE_LEN)
+        .rev()
+        .find_map(|n| {
+            let body = Body::GroupKey(vec![1; n]);
+            AppMessage::new(MessageId::random().unwrap(), None, 0, body).ok()
+        })
+        .unwrap();
+    assert_ne!(longest.encode().unwrap().last(), Some(&0));
+    let mut full = entry(true, 1, "x");
+    full.message = longest;
+    round_trip(&one("a".into(), vec![full]));
+}
+
+/// Forme canonique : un zéro de fin, que l'écriture retire toujours, est refusé à la lecture.
+#[test]
+fn a_message_stored_with_a_trailing_zero_is_refused() {
+    let b = one("a".into(), vec![entry(true, 1, "x")]);
+    let bytes = b.encode().unwrap().to_vec();
+    // instant 8 | nombre 2 | nom 2 + 1 | messages 4 | sens 1 | instant 8 | longueur 2 | message | 0
+    let at = 8 + 2 + 3 + 4 + 1 + 8;
+    let len = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let mut bad = bytes.clone();
+    bad[at..at + 2].copy_from_slice(&(len + 1).to_be_bytes());
+    bad.insert(at + 2 + usize::from(len), 0);
+    assert!(matches!(
+        Backup::decode(&bad).unwrap_err(),
+        Error::Malformed
+    ));
+}
+
+/// Paliers : un contenu qui remplit exactement un palier y reste, un octet de plus double la taille ; au
+/// dernier palier, l'octet de trop est refusé.
+#[test]
+fn the_padding_step_changes_exactly_at_the_boundary() {
+    let phrase = BackupPhrase::generate().unwrap();
+    let overhead = 4 + 1 + 4 + 4 + 1 + 16 + 24 + 16;
+    // Contenu clair d'exactement `total` octets (préfixe de longueur compris).
+    let exact = |total: usize| {
+        let mut messages: Vec<Entry> = Vec::new();
+        let base = one("a".into(), messages.clone()).encode().unwrap().len() + 4;
+        let each = one("a".into(), vec![with_attachment(0)])
+            .encode()
+            .unwrap()
+            .len()
+            + 4
+            - base;
+        let mut left = total - base;
+        while left > 0 {
+            let data = (left - each).min(MAX_ATTACHMENT_LEN);
+            // Ne jamais laisser un reste plus petit qu'un message vide.
+            let rest = left - each - data;
+            let data = if rest > 0 && rest < each {
+                data - each
+            } else {
+                data
+            };
+            messages.push(with_attachment(data));
+            left -= each + data;
+        }
+        let b = one("a".into(), messages);
+        assert_eq!(b.encode().map_or(total, |e| e.len() + 4), total);
+        b
+    };
+    let step = 64 * 1024;
+    for (total, padded) in [
+        (step - 1, step),
+        (step, step),
+        (step + 1, 2 * step),
+        (2 * step, 2 * step),
+        (2 * step + 1, 4 * step),
+        (MAX_PADDED_LEN, MAX_PADDED_LEN),
+    ] {
+        let b = exact(total);
+        let file = b.seal(&phrase, fast()).unwrap();
+        assert_eq!(file.len(), overhead + padded, "contenu de {total} octets");
+        assert_eq!(Backup::open(&file, &phrase).unwrap(), b);
+    }
+    for total in [MAX_PADDED_LEN + 1, MAX_PADDED_LEN + 2] {
+        let too_big = exact(total);
+        assert!(matches!(
+            too_big.encode().unwrap_err(),
+            Error::InvalidParams
+        ));
+        assert!(matches!(
+            too_big.seal(&phrase, fast()).unwrap_err(),
+            Error::InvalidParams
+        ));
+    }
 }

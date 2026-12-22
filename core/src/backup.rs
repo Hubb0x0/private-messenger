@@ -110,17 +110,25 @@ impl BackupPhrase {
 }
 
 fn random_word() -> Result<&'static str> {
-    // Plus grand multiple de 7 776 sous 65 536 : au-delà, la valeur est rejetée (aucun biais).
-    let limit = (u16::MAX / WORDLIST_LEN).saturating_mul(WORDLIST_LEN);
     loop {
         let mut b = [0u8; 2];
         OsRng.try_fill_bytes(&mut b).map_err(|_| Error::Crypto)?;
-        let v = u16::from_be_bytes(b);
-        if v < limit {
-            let index = usize::from(v.checked_rem(WORDLIST_LEN).ok_or(Error::Crypto)?);
-            return WORDLIST.lines().nth(index).ok_or(Error::Crypto);
+        if let Some(word) = word_of(u16::from_be_bytes(b)) {
+            return Ok(word);
         }
     }
+}
+
+/// Mot désigné par un tirage de deux octets ; `None` : tirage à refaire. Au-delà du plus grand multiple
+/// de 7 776 sous 65 536, la valeur est rejetée (aucun mot n'est plus probable qu'un autre).
+fn word_of(v: u16) -> Option<&'static str> {
+    let limit = (u16::MAX / WORDLIST_LEN).saturating_mul(WORDLIST_LEN);
+    if v >= limit {
+        return None;
+    }
+    WORDLIST
+        .lines()
+        .nth(usize::from(v.checked_rem(WORDLIST_LEN)?))
 }
 
 /// Message d'une conversation sauvegardée.
@@ -500,6 +508,36 @@ impl<'a> Reader<'a> {
             [0] => Ok(false),
             [1] => Ok(true),
             _ => Err(Error::Malformed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// Tirage uniforme (mutants survivants) : 8 tours complets de la liste sont acceptés, le reste est
+    /// rejeté.
+    #[test]
+    fn every_word_is_drawn_from_exactly_eight_values() {
+        let mut hits = std::collections::BTreeMap::new();
+        let words: Vec<&str> = WORDLIST.lines().collect();
+        // Un tour sur la première, la dernière et une valeur intérieure, à chaque multiple.
+        for turn in 0u16..8 {
+            for offset in [0u16, 1, 4_321, 7_775] {
+                let v = turn.saturating_mul(7_776).saturating_add(offset);
+                let word = word_of(v).unwrap();
+                assert_eq!(Some(&word), words.get(usize::from(offset)));
+                let n: &mut u32 = hits.entry(word).or_default();
+                *n = n.saturating_add(1);
+            }
+        }
+        assert!(hits.values().all(|n| *n == 8));
+        // 8 × 7 776 = 62 208 : première valeur rejetée.
+        for v in [62_208u16, 62_209, 65_535] {
+            assert_eq!(word_of(v), None, "{v}");
         }
     }
 }
