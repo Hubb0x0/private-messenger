@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 # Volontairement minimal : ni libsignal, ni OpenMLS, ni SQLCipher, ni `pm-core`, ni réseau (le réseau est
-# fourni par l'appelant via le trait `Network`). Vérifié par `tests/dependencies.rs` dans `pm-e2e`.
+# fourni par l'appelant via le trait `Network`). Vérifié par `tests/tests/courier_deps.rs`.
 [dependencies]
 pm-proto = { path = "../proto" }
 rand = "0.9.4"

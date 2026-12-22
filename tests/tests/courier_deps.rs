@@ -73,3 +73,23 @@ fn courier_and_transport_never_link_the_core_or_its_secrets() {
     // Témoin : le cœur, lui, dépend bien de libsignal.
     assert!(tree("pm-core").iter().any(|d| d == "libsignal-protocol"));
 }
+
+/// Le transport reste séparé du cœur (décision du propriétaire, 2026-12-22 : on garde les relais, mais un
+/// mode direct doit pouvoir s'ajouter plus tard sans réécrire l'application). Le cœur ne voit le réseau
+/// qu'à travers `RelayLink` et la table du facteur, le facteur qu'à travers `Network` : ni l'un ni
+/// l'autre ne dépend du transport, de Tor ou d'une pile réseau.
+#[test]
+fn the_core_and_the_courier_never_link_a_transport() {
+    let network = |d: &String| {
+        d == "pm-transport"
+            || d == "arti-client"
+            || d.starts_with("tor-")
+            || ["mio", "socket2", "hyper", "reqwest", "rustls", "quinn"].contains(&d.as_str())
+    };
+    for package in ["pm-core", "pm-courier"] {
+        let found: Vec<String> = tree(package).into_iter().filter(network).collect();
+        assert!(found.is_empty(), "{package} dépend du réseau : {found:?}");
+    }
+    // Témoin : le filtre reconnaît bien une pile réseau quand il y en a une.
+    assert!(tree("pm-transport").iter().any(network));
+}
