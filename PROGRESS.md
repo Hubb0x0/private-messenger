@@ -1979,11 +1979,12 @@ plein bloqué par un contact (corrigé).
 Note : une partie des tests a été écrite en même temps que le code et non vue en échec d'abord ; les mutants
 servent de contrôle.
 Vérifications locales (2026-12-22) : boucle complète verte ; 140 tests Robolectric ; APK de publication conforme,
-50 956 518 octets (+89 Kio par rapport à la partie 1) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
+50 972 902 octets (+105 Kio par rapport à la partie 1) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
 plantage : `courier_ipc` 22 423 exécutions, `courier_state` 107 707, `vault_slots` 13 023 613. Mutants :
 première série, 60 survivants sur 380 : `pm-core` 47 sur 210 (3 trop longs), `pm-ffi` 10 sur 62, `pm-courier` 3 sur 108.
 Tests ajoutés, puis ces survivants repassés : `pm-courier` 3 sur 3 détectés ; `pm-core`, 11 survivants sur 53, dont deux
 couverts ensuite par un test (`Boxes::settle`, valeur de `EPOCH_START`). Les neuf autres sont sans effet observable
 (tirage au sort inversé, remplissage du fichier déjà complet, bornes de lecture équivalentes, préfixe fixe) ou
 demandent une panne du disque impossible à simuler ici (`store.rs` 245). `pm-ffi` : 6 sur 10 détectés ; les 4 autres (médias et effacement de groupe) sont testés dans `ffi/tests/group_media.rs`,
-que la série ne lançait pas : @FFI2@
+que la série ne lançait pas : repassés avec ce fichier, 4 sur 4 détectés. Les deux mutants du cœur visés par les
+derniers tests sont détectés aussi. Boucle complète et construction Android refaites sur la base corrigée par RT-33.

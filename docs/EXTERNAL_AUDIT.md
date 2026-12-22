@@ -121,6 +121,9 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 14. **Études en attente de décision du propriétaire** (`docs/studies/`) : sauvegarde chiffrée, ponts
     Tor, retour en arrière du coffre, plusieurs relais par invitation, coffre leurre, voix anonymisée,
     mixnet, cœur isolé, vérification formelle. Un avis sur les options retenues est bienvenu.
+15. **Coffre leurre** (branche `claude/mod-coffre-leurre`, RT-25) : les deux emplacements sont-ils vraiment
+    indiscernables pour qui a une copie des fichiers, puis deux copies prises à des moments différents ? Traces du
+    système de fichiers et de la mémoire flash, temps d'ouverture, état du facteur, sauvegardes et keystore compris.
 
 ## 4. Failles connues non corrigées et limites (à ne pas rapporter comme découvertes)
 
