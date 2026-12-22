@@ -536,6 +536,13 @@ Tor), dans son propre processus.
   d'enregistrement disparaît, le microphone n'est jamais demandé, un enregistrement en cours est
   abandonné, et une permission déjà accordée est rendue au système (Android 13 et plus). L'écoute des
   vocaux reçus reste possible.
+- **Voix anonymisée** (partie 2, module 3 ; désactivée par défaut, réglage dans le coffre) : Réglages → « Voix
+  anonymisée », avec la langue parlée (français ou anglais ; jamais devinée) et les limites. Il faut l'application
+  compagnon `app.privatemessenger.voix` (module Gradle `android/voix`, code natif `voix/native`), signée par la même
+  clé, sans aucune permission. Déroulé : enregistrement en mémoire → transcription (whisper.cpp) → **texte à relire
+  et corriger** → lecture (espeak-ng, une voix, 150 mots par minute) → vocal ordinaire. Tout échec : rien ne part.
+  Sans compagnon digne de confiance, rien n'est enregistré. « Abandonner » arrête la conversion ; quitter l'écran ou
+  verrouiller efface le texte.
 - **Sauvegarde chiffrée manuelle** (B4, `pm_core::backup`, §5.6) : Réglages → « Sauvegarde chiffrée
   (manuelle) », **désactivée par défaut** (un interrupteur à actionner à chaque visite de l'écran ; rien
   d'automatique, rien de programmé, aucun message réseau ne peut la déclencher). « Créer une sauvegarde »

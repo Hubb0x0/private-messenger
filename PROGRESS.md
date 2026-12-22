@@ -1921,7 +1921,7 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [ ] coffre leurre ; [ ] ponts obfs4 ; [x] voix anonymisée (branche `claude/mod-voix`) ;
   [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
@@ -1959,3 +1959,14 @@ Statut : vérifié en local, CI et émulateur à faire
 Fichiers touchés : `ffi/src/lib.rs`, `redteam/tests/vault_attacks.rs`, `docs/REDTEAM.md`, `DECISIONS.md`. Aucune dépendance.
 Test vu en échec avant la correction (deux messages perdus sur deux, conversation et groupe).
 Vérifications locales (2026-12-22) : boucle complète verte.
+
+## Partie 2, module 3 — Voix anonymisée
+Statut : codé sur `claude/mod-voix`, **vérifié en local, CI et émulateur à faire** (aucun essai sur un vrai téléphone)
+Plan : compagnon isolé sans permission ; transcription, relecture, synthèse ; refus en cas d'échec ; audit de son APK.
+Fichiers touchés : `voix/native/`, `android/voix/`, `VoiceMask.kt`, `Voice.kt`, `AppModel.kt`, `Screens.kt`,
+`scripts/voix-*.sh`, `scripts/apk-audit.py`, CI, docs.
+Vérifications locales : 146 tests Robolectric ; essai de bout en bout ; APK du compagnon conforme (64 926 565 octets) ;
+bibliothèque identique depuis deux dossiers ; fuzzing de la lecture de texte (9 341 essais, 901 s, aucun plantage).
+APK principal : conforme, 50 906 898 octets, soit +41 528 par rapport à `edda676`. Code Rust identique à `edda676`,
+dont la boucle Rust complète est verte : elle n'a pas été relancée. semgrep : 0. cargo-mutants ne lit pas le C++ du
+compagnon : ses refus sont vérifiés par `pm_test.cpp`, pas par des mutants.

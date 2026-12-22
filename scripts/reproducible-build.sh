@@ -3,7 +3,7 @@
 # leurs empreintes dans <sortie>/SHA256SUMS. Deux constructions du même commit, dans des dossiers
 # différents, doivent donner des empreintes identiques (vérification : scripts/verify-build.sh).
 #
-#   scripts/reproducible-build.sh <sortie> [relay] [android]     (défaut : relay)
+#   scripts/reproducible-build.sh <sortie> [relay] [android] [voix]     (défaut : relay)
 #
 # Sources de variation neutralisées : chemin du dépôt (--remap-path-prefix), chemins de compilation,
 # dates (SOURCE_DATE_EPOCH = date du commit), versions (rust-toolchain.toml, Cargo.lock --locked,
@@ -13,7 +13,7 @@
 # lien symbolique vers le NDK).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-out="$(mkdir -p "${1:?usage : $0 <sortie> [relay] [android]}" && cd "$1" && pwd)"
+out="$(mkdir -p "${1:?usage : $0 <sortie> [relay] [android] [voix]}" && cd "$1" && pwd)"
 shift
 parts=("$@")
 [ ${#parts[@]} -gt 0 ] || parts=(relay)
@@ -52,6 +52,13 @@ for part in "${parts[@]}"; do
             cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libpm_ffi.so" "$out/libpm_ffi-arm64-v8a.so"
             cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$out/private-messenger-unsigned.apk"
             (cd "$out" && sha256sum libpm_ffi-arm64-v8a.so private-messenger-unsigned.apk >> SHA256SUMS)
+            ;;
+        voix)
+            : "${ANDROID_HOME:?ANDROID_HOME doit pointer vers le SDK Android}"
+            rm -rf android/voix/build android/build android/.gradle
+            VOIX_WORK="$fixed/voix" ANDROID_CHECKS="" scripts/voix-android.sh
+            cp android/voix/build/outputs/apk/release/voix-release-unsigned.apk "$out/private-messenger-voix-unsigned.apk"
+            (cd "$out" && sha256sum private-messenger-voix-unsigned.apk >> SHA256SUMS)
             ;;
         *) echo "artefact inconnu : $part" >&2; exit 1 ;;
     esac

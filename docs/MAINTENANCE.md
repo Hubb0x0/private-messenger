@@ -30,6 +30,8 @@ Si la faille est exploitée activement et qu'aucun correctif n'est prêt : le di
 
 - **Toute dépendance nouvelle** est inscrite dans `DECISIONS.md` (nom, version, licence, raison,
   alternatives) et passe `cargo audit` et `cargo deny` (CLAUDE.md, règle 7).
+- **Compagnon « voix anonymisée »** : whisper.cpp et espeak-ng sont suivis à la main (pas de `cargo audit`) ;
+  versions et empreintes en tête de `scripts/voix-build.sh`.
 - **Versions figées** : `Cargo.lock`, `rust-toolchain.toml`, `android/gradle/verification-metadata.xml`
   (empreinte de chaque dépendance Gradle), versions du SDK et du NDK dans `docs/BUILD.md`. Une mise à
   jour est toujours un commit explicite, jamais un effet de bord.

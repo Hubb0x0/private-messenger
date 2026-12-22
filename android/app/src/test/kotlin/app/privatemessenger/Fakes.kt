@@ -730,6 +730,51 @@ class FakeRecorder : VoiceRecorder {
         calls += "cancel"
         microphoneOpen = false
     }
+
+    /** « Vraie voix » rendue par [raw] : reconnaissable, pour vérifier qu'elle ne va nulle part. */
+    var voicePcm: ByteArray? = null
+
+    override fun raw(): ByteArray? {
+        calls += if (microphoneOpen) "raw-microphone-open" else "raw"
+        return voicePcm
+    }
+
+    override fun encode(pcm: ByteArray): ByteArray? {
+        calls += "encode"
+        return encodeResult(pcm).also { pcm.fill(0) }
+    }
+
+    var encodeResult: (ByteArray) -> ByteArray? = { it.copyOf() }
+}
+
+/** Faux compagnon « voix anonymisée ». */
+class FakeMask : VoiceMask {
+    var installed = MaskState.READY
+    var text: String? = "bonjour marie"
+    var sound: ByteArray? = "SYNTHESE".toByteArray()
+    val heard = mutableListOf<Pair<ByteArray, MaskLanguage>>()
+    val spoken = mutableListOf<Pair<String, MaskLanguage>>()
+    var cancels = 0
+
+    /** Appelé pendant une transcription. */
+    var during: () -> Unit = {}
+
+    override fun state(): MaskState = installed
+
+    override fun transcribe(pcm: ByteArray, language: MaskLanguage): String? {
+        heard += pcm.copyOf() to language
+        during()
+        return text
+    }
+
+    override fun speak(text: String, language: MaskLanguage): ByteArray? {
+        spoken += text to language
+        return sound?.copyOf()
+    }
+
+    override fun cancel() {
+        cancels++
+    }
 }
 
 /** Faux lecteur : garde ce qui lui est confié ; `end()` simule la fin de la lecture. */
@@ -787,6 +832,7 @@ class TestApplication : PmApplication() {
     val recorder = FakeRecorder()
     val player = FakePlayer()
     var microphoneGivenBack = 0
+    val mask = FakeMask()
     var clock = 0L
 
     /** Nombre de fins du processus principal demandées (verrouillage d'urgence). */
@@ -808,7 +854,7 @@ class TestApplication : PmApplication() {
     override fun createEpochs(): EpochGuard = epochs
     override fun createThreats(): LocalThreatSource = LocalThreatSource { threats }
     override fun createMedia(): MediaSandbox = media
-    override fun createVoice(media: MediaSandbox): VoiceKit = VoiceKit(voiceCodec, recorder, player) { microphoneGivenBack++ }
+    override fun createVoice(media: MediaSandbox): VoiceKit = VoiceKit(voiceCodec, recorder, player, { microphoneGivenBack++ }, mask)
     override fun mediaDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun createFactory(courier: CourierControl): BackendFactory = factory
     override fun createBattery(): BatteryExemption = battery

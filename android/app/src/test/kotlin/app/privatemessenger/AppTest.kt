@@ -149,6 +149,8 @@ class AppTest {
             // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
             // (préfixée par l'identifiant : `app.privatemessenger`, `.debug` pour l'APK de mesures).
             "${rule.activity.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            // Module « voix anonymisée » : permission de signature du compagnon, sans pouvoir sur le système.
+            "${BuildConfig.VOICE_COMPANION}.CONVERT",
         )
         assertEquals(allowed, requested)
     }
@@ -825,6 +827,163 @@ class AppTest {
         assertEquals("audio/x-pm-voice", sent.mime)
         assertEquals(null, sent.name)
         assertArrayEquals(FakeVoiceCodec.message(2_300), sent.data)
+    }
+
+    // --- Voix anonymisée (module) ---
+
+    private val realVoice = ByteArray(32_000) { 0x5A }
+
+    private fun maskOn(): String {
+        onboard()
+        val alice = addContact()
+        grantMicrophone()
+        app.recorder.voicePcm = realVoice.copyOf()
+        rule.runOnUiThread { model.setVoiceMask(MaskLanguage.FRENCH) }
+        rule.waitForIdle()
+        return alice
+    }
+
+    private fun voicesSent(contact: String) =
+        state.histories[contact].orEmpty().mapNotNull { it.content as? Content.Attachment }.filter { it.kind == AttachmentType.VOICE }
+
+    @Test
+    fun the_anonymous_voice_is_off_by_default_and_sends_only_the_checked_text_read_aloud() {
+        onboard()
+        assertNull("désactivé par défaut", model.settings.voiceMask)
+        rule.runOnUiThread { model.show(Screen.Settings) }
+        rule.onNodeWithTag("mask-limits").performScrollTo().assertIsDisplayed()
+        click("mask-fr")
+        assertEquals(MaskLanguage.FRENCH, model.settings.voiceMask)
+        rule.runOnUiThread { model.show(Screen.Contacts) }
+        val alice = addContact()
+        grantMicrophone()
+        app.recorder.voicePcm = realVoice.copyOf()
+
+        click("voice-record")
+        click("voice-send")
+        // Rien n'est parti : le texte est d'abord montré.
+        assertTrue(voicesSent(alice).isEmpty())
+        rule.onNodeWithTag("mask-preview").assertIsDisplayed()
+        assertEquals("bonjour marie", field("mask-text").text.toString())
+        assertArrayEquals(realVoice, app.mask.heard.single().first)
+        assertTrue("la vraie voix est effacée", app.recorder.voicePcm!!.all { it == 0.toByte() })
+        assertEquals("microphone relâché d'abord", listOf("start", "halt", "raw"), app.recorder.calls)
+
+        type("mask-text", "bonjour")
+        click("mask-send")
+        assertEquals(listOf("bonjour" to MaskLanguage.FRENCH), app.mask.spoken)
+        assertArrayEquals("SYNTHESE".toByteArray(), voicesSent(alice).single().data)
+        assertNull(model.voiceDraft)
+        assertEquals(1, rule.onAllNodesWithTagCount("voice-record"))
+    }
+
+    /** Attaque : faire échouer le module pour que la vraie voix parte à la place. */
+    @Test
+    fun no_failure_of_the_anonymous_voice_ever_sends_the_real_one() {
+        val alice = maskOn()
+        fun attempt() {
+            app.recorder.voicePcm = realVoice.copyOf()
+            click("voice-record")
+            if (model.recording) click("voice-send")
+        }
+        app.mask.installed = MaskState.MISSING
+        attempt()
+        app.mask.installed = MaskState.UNTRUSTED
+        attempt()
+        assertTrue("rien n'est enregistré sans compagnon sûr", app.recorder.calls.isEmpty())
+        assertTrue(model.error.orEmpty().contains("Rien n'a été enregistré"))
+        app.mask.installed = MaskState.READY
+        for (bad in listOf(null, "", "  ")) {
+            app.mask.text = bad
+            attempt()
+            assertTrue(model.error.orEmpty().contains("Rien n'a été envoyé"))
+            assertNull(model.voiceDraft)
+        }
+        app.mask.text = "bonjour"
+        app.mask.sound = null
+        attempt()
+        click("mask-send")
+        assertTrue(model.error.orEmpty().contains("Rien n'a été envoyé"))
+        assertEquals("le texte est gardé", "bonjour", model.voiceDraft)
+        app.mask.sound = "SYNTHESE".toByteArray()
+        app.recorder.encodeResult = { null }
+        click("mask-send")
+        assertTrue(model.error.orEmpty().contains("Rien n'a été envoyé"))
+        click("mask-discard")
+
+        assertTrue(voicesSent(alice).isEmpty())
+        assertFalse("le chemin de la vraie voix n'est jamais pris", app.recorder.calls.contains("finish"))
+        // Un réglage illisible dans le coffre laisse la protection active.
+        state.prefs["voice_mask"] = "??"
+        rule.runOnUiThread { model.lock() }
+        type("passphrase", PASS)
+        click("unlock")
+        assertEquals(MaskLanguage.FRENCH, model.settings.voiceMask)
+    }
+
+    @Test
+    fun leaving_locking_or_discarding_drops_the_recognised_text() {
+        val alice = maskOn()
+        fun draft() {
+            app.recorder.voicePcm = realVoice.copyOf()
+            rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+            click("voice-record")
+            click("voice-send")
+            assertEquals("bonjour marie", model.voiceDraft)
+        }
+        draft()
+        click("mask-discard")
+        assertNull(model.voiceDraft)
+        draft()
+        rule.runOnUiThread { model.show(Screen.Contacts) }
+        assertNull(model.voiceDraft)
+        draft()
+        rule.runOnUiThread { model.setVoiceOff(true) }
+        assertNull(model.voiceDraft)
+        rule.runOnUiThread { model.setVoiceOff(false) }
+        draft()
+        // Un second enregistrement n'est pas possible tant que le texte n'est pas traité.
+        rule.runOnUiThread { model.startRecording() }
+        assertFalse(model.recording)
+        rule.runOnUiThread { model.lock() }
+        assertNull(model.voiceDraft)
+        assertTrue(voicesSent(alice).isEmpty())
+        rule.runOnUiThread { model.sendVoiceDraft("bonjour") }
+        assertTrue(app.mask.spoken.isEmpty())
+    }
+
+    @Test
+    fun a_conversion_dropped_while_it_runs_leaves_nothing() {
+        val alice = maskOn()
+        app.mask.during = { model.dropVoiceDraft() }
+        click("voice-record")
+        click("voice-send")
+        assertNull(model.voiceDraft)
+        assertFalse(model.converting)
+        assertEquals("compagnon arrêté", 1, app.mask.cancels)
+        assertNull(model.error)
+        assertTrue(voicesSent(alice).isEmpty())
+    }
+
+    @Test
+    fun a_group_anonymous_voice_keeps_the_text_when_it_is_too_long() {
+        onboard()
+        createGroup()
+        grantMicrophone()
+        app.recorder.voicePcm = realVoice.copyOf()
+        rule.runOnUiThread { model.setVoiceMask(MaskLanguage.ENGLISH) }
+        rule.waitForIdle()
+        app.mask.sound = ByteArray(AppModel.GROUP_MEDIA_BYTES + 1)
+        click("voice-record")
+        click("voice-send")
+        click("mask-send")
+        assertEquals("Enregistrement trop long.", model.error)
+        assertEquals("bonjour marie", model.voiceDraft)
+        assertTrue(state.groupMedia.isEmpty())
+        app.mask.sound = "SYNTHESE".toByteArray()
+        click("mask-send")
+        assertArrayEquals("SYNTHESE".toByteArray(), state.groupMedia.single())
+        assertEquals(MaskLanguage.ENGLISH, app.mask.spoken.last().second)
     }
 
     /** Réglage « Désactiver l'envoi de vocaux » : ni bouton, ni demande de permission, ni microphone. */

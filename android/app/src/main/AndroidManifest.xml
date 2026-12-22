@@ -27,10 +27,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Relance du facteur au démarrage du téléphone (red team RT-17), sans lancer le processus principal. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Compagnon « voix anonymisée » (module, facultatif) : permission de signature, déclarée par lui. -->
+    <uses-permission android:name="${voiceCompanion}.CONVERT" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Réveils UnifiedPush (désactivés par défaut) : voir les distributeurs installés (Android 11+). -->
     <queries>
+        <package android:name="${voiceCompanion}" />
         <intent>
             <action android:name="org.unifiedpush.android.distributor.REGISTER" />
         </intent>

@@ -335,3 +335,14 @@ Deux relais de test dans la liste, au moins trois contacts et un groupe.
    propose le second relais. « Annuler » : rien n'est créé. Recommencer, accepter : l'invitation s'affiche.
 2. Vérifier dans les réglages que le relais habituel n'a pas changé, et que le contact invité aboutit.
 3. Mode avion : chaque relais de la liste est proposé une fois, puis l'erreur s'affiche.
+
+## 19. Voix anonymisée (partie 2, module 3)
+
+1. Installer l'application, puis le compagnon (même clé). Réglages → « Voix anonymisée » : « installée et vérifiée ».
+   Recommencer dans l'autre ordre : même résultat, et une conversion aboutit (octroi de la permission de signature).
+2. Compagnon signé par une autre clé : « refusée », et l'enregistrement est impossible.
+3. Mesurer la durée et la mémoire pour 10 s, 60 s et 5 min de parole. Abandonner en cours : `adb shell ps` ne montre
+   plus le processus `:voix`.
+4. `adb shell dumpsys package app.privatemessenger.voix` : aucune permission demandée.
+5. Pendant une conversion, `adb shell run-as` sur une version de debug : aucun fichier nouveau.
+6. Un contact écoute le résultat : phrases compréhensibles en français et en anglais.

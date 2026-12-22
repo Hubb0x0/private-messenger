@@ -104,6 +104,15 @@ interface VoiceRecorder {
     /** Après [halt] : encode et rend le message prêt à envoyer ; `null` s'il est trop court ou raté. */
     fun finish(): ByteArray?
 
+    /**
+     * Après [halt] : le son brut (voix anonymisée), oublié par l'enregistreur ; `null` s'il est trop court.
+     * L'appelant l'efface.
+     */
+    fun raw(): ByteArray?
+
+    /** Encode un son brut et rend le message prêt à envoyer ; `pcm` est effacé dans tous les cas. */
+    fun encode(pcm: ByteArray): ByteArray?
+
     /** Arrête, relâche le microphone et oublie le son enregistré. */
     fun cancel()
 }
@@ -126,6 +135,7 @@ class VoiceKit(
     val recorder: VoiceRecorder,
     val player: VoicePlayer,
     val giveBack: () -> Unit = {},
+    val mask: VoiceMask? = null,
 )
 
 /**
@@ -191,20 +201,31 @@ class VoiceCapture(
         runCatching { thread.join(JOIN_MS) }
     }
 
-    override fun finish(): ByteArray? {
+    override fun finish(): ByteArray? = raw()?.let(::encode)
+
+    override fun raw(): ByteArray? {
         halt()
         val out = synchronized(lock) { captured.also { captured = null } } ?: return null
         val rate = codec.sampleRate
         val recorded = synchronized(out) { out.toByteArray() }
         wipe(out)
-        val audibleMs = (recorded.size.toLong() / BYTES_PER_SAMPLE * 1000 / rate).toInt()
-        if (audibleMs < MIN_MS) {
+        if (durationMs(recorded, rate) < MIN_MS) {
             recorded.fill(0)
             return null
         }
+        return recorded
+    }
+
+    override fun encode(pcm: ByteArray): ByteArray? {
+        val rate = codec.sampleRate
+        val audibleMs = durationMs(pcm, rate)
+        if (audibleMs > codec.maxDurationMs) {
+            pcm.fill(0)
+            return null
+        }
         // Silence jusqu'au palier : la taille du message ne donne pas sa durée exacte.
-        val padded = recorded.copyOf(bytesFor(codec.paddedDurationMs(audibleMs), rate))
-        recorded.fill(0)
+        val padded = pcm.copyOf(bytesFor(codec.paddedDurationMs(audibleMs), rate))
+        pcm.fill(0)
         try {
             val packets = runCatching { encoder.encode(padded, rate) }.getOrNull() ?: return null
             return codec.pack(packets, audibleMs)
@@ -231,6 +252,9 @@ class VoiceCapture(
         const val BYTES_PER_SAMPLE = 2
         private const val READ_BYTES = 3200
         private const val JOIN_MS = 2_000L
+
+        private fun durationMs(pcm: ByteArray, sampleRate: Int): Int =
+            (pcm.size.toLong() / BYTES_PER_SAMPLE * 1000 / sampleRate).toInt()
 
         /** Octets de son brut pour `ms` millisecondes (mono, 16 bits). */
         fun bytesFor(ms: Int, sampleRate: Int): Int = ms / 20 * (sampleRate / 50) * BYTES_PER_SAMPLE

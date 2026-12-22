@@ -2340,3 +2340,29 @@ Deux solutions : garder en mémoire les messages non enregistrés pour réessaye
 seconde est retenue : elle ramène à l'arrêt brutal, déjà conçu et testé (M1), et ne dépend pas de la survie du
 processus. Coût : une relecture de l'état. Le test remplace le journal de la base par un dossier pour faire échouer
 les écritures ; aucun point d'entrée de test n'est ajouté au code.
+
+## Voix anonymisée (partie 2, module 3, 2026-12-22)
+
+- **Transcription puis synthèse**, comme demandé : seule méthode qui met l'attaquant au niveau du hasard (étude P3_3).
+- **espeak-ng plutôt que Piper** : voix robotique, mais 1 Mio de données au lieu de 20 à 70, pas de moteur ONNX, pas de
+  licence de voix à vérifier, et surtout un son identique partout. Piper a de toute façon besoin d'espeak-ng. À
+  revoir si la voix est jugée trop désagréable.
+- **Modèle « base » quantifié inclus dans l'APK du compagnon** : pas d'import de fichier, donc pas de modèle piégé.
+  Empreinte vérifiée à la construction, par l'audit et avant chaque transcription.
+- **Une conversion par processus** : mémoire rendue, et rien ne passe d'un message au suivant (espeak-ng gardait un état).
+- **Permission de signature déclarée par le compagnon seul** : déclarée aussi par l'application, elle permettrait à une
+  application hostile installée avant de bloquer l'installation de la messagerie.
+- **Aucune conversion sans relecture**, même courte : la transcription peut inventer un texte.
+- **Réglage illisible = protection active** : l'erreur dans ce sens empêche d'envoyer, l'autre livrerait la voix.
+- **Fichiers d'espeak-ng inclus dans la bibliothèque** : ses accès aux fichiers sont redirigés, il n'en ouvre aucun.
+- **Module Gradle absent par défaut** (`-Pvoix`) : l'application se construit sans télécharger le modèle.
+- **Test adapté (règle 6)** : la liste fermée des permissions de l'application gagne celle du compagnon
+  (`app.privatemessenger.voix.CONVERT`) ; elle ne donne aucun droit sur le système.
+
+| Dépendance (compagnon seulement) | Version | Licence | Raison | Alternatives |
+|---|---|---|---|---|
+| whisper.cpp (avec ggml) | 1.9.6 | MIT | transcription | Vosk (français médiocre) |
+| modèle Whisper « base » quantifié | `422f1ae4…` | MIT | transcription | « small » : 181 Mo, plus lent |
+| espeak-ng | 1.52.0 | GPL-3.0-or-later, compatible AGPL-3.0 | synthèse | Piper, Kokoro : plus lourds |
+
+Ces sources ne passent pas par `cargo audit` : versions figées par empreinte, à suivre à la main (MAINTENANCE).

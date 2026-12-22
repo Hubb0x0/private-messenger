@@ -65,6 +65,19 @@ l'objet de la tâche 24. La CI (job `reproducible`) construit chaque commit deux
 dossiers différents, et exige des empreintes identiques. Non couverte : l'image Docker du relais (images
 de base non figées par empreinte).
 
+## Compagnon « voix anonymisée » (module, facultatif)
+
+```sh
+scripts/voix-build.sh host && scripts/voix-test.sh   # essai de bout en bout sur l'ordinateur (cmake, ninja, strace)
+scripts/voix-build.sh fuzz                           # cible de fuzzing (clang)
+scripts/voix-android.sh                              # APK non signé, lint et audit (SDK Android)
+scripts/reproducible-build.sh out voix               # version reproductible
+```
+
+Les sources de whisper.cpp et d'espeak-ng et le modèle (57 Mio) sont téléchargés puis vérifiés par empreinte ; les
+données d'espeak-ng sont reconstruites et comparées à `voix/native/data.sha256`. L'application principale n'a besoin de
+rien de tout cela. Le compagnon doit être signé **par la même clé** que l'application.
+
 ## Relais en service onion (Docker)
 
 ```sh

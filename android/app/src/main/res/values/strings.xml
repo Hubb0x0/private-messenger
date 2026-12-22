@@ -424,4 +424,18 @@
     <string name="rollback_memory_lost">The phone can no longer find its record of this vault\'s last state: it was erased, altered or replaced by an old one. There is no way to tell whether this vault is the latest one. If you did not restore or reset anything yourself, assume someone had access to the phone.</string>
     <string name="rollback_continue">Continue with this vault</string>
     <string name="rollback_lock">Lock</string>
+    <string name="settings_mask_title">Anonymous voice</string>
+    <string name="settings_mask_text">Your voice messages are transcribed on this phone, you check the text, then a synthetic voice, the same for everyone, reads it for you. Your real voice is never sent or saved. If anything fails, nothing is sent.</string>
+    <string name="settings_mask_limits">Limits: your words, phrases and mistakes can still identify you. Your contact can tell the voice is artificial. Voice messages already sent do not change. The companion app is visible in the phone\'s list of apps.</string>
+    <string name="settings_mask_ready">Companion app: installed and verified.</string>
+    <string name="settings_mask_missing">Companion app: not installed. Without it, no voice message can be sent while this setting is on.</string>
+    <string name="settings_mask_untrusted">Companion app: refused. It is not signed with the same key, or it asks for permissions. Uninstall it.</string>
+    <string name="settings_mask_off">Off: my real voice is sent</string>
+    <string name="settings_mask_french">On, I speak French</string>
+    <string name="settings_mask_english">On, I speak English</string>
+    <string name="mask_preview">Check and correct: only this text will be read by the synthetic voice.</string>
+    <string name="mask_preview_hint">Text to read</string>
+    <string name="mask_converting">Converting on this phone…</string>
+    <string name="error_mask_unavailable">Anonymous voice: companion app missing or refused. Nothing was recorded.</string>
+    <string name="error_mask_failed">Anonymous voice: the conversion failed. Nothing was sent.</string>
 </resources>

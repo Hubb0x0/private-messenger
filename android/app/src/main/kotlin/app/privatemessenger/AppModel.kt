@@ -122,6 +122,9 @@ data class Settings(
     val noise: Boolean = false,
     /** Envoi de messages vocaux désactivé : ni bouton, ni demande de microphone, ni enregistrement. */
     val voiceOff: Boolean = false,
+
+    /** Voix anonymisée : langue parlée, ou `null` si le module est désactivé (par défaut). */
+    val voiceMask: MaskLanguage? = null,
     /** Rythme du facteur (Discret par défaut ; décisions du propriétaire). */
     val mode: CourierMode = CourierMode.DISCREET,
     /** Période moyenne de rotation automatique des files, en jours (`null` : désactivée). */
@@ -513,6 +516,7 @@ class AppModel(
         inviteFallback = null
         threatsRead = ""
         stopVoice()
+        dropVoiceDraft()
         viewOnce = false
         groups = emptyList()
         clearGroup()
@@ -554,7 +558,7 @@ class AppModel(
     /** Verrouille après [FOREGROUND_IDLE_MS] sans interaction au premier plan. */
     fun checkIdle() {
         // Parler ou écouter, c'est se servir de l'application (cinq minutes au plus).
-        if (recording || playing != null) return touch()
+        if (recording || playing != null || converting) return touch()
         if (unlocked && backgroundSince == null && clock() - lastInteraction >= FOREGROUND_IDLE_MS) {
             autoLock()
         }
@@ -568,6 +572,7 @@ class AppModel(
         error = null
         notice = null
         stopVoice()
+        dropVoiceDraft()
         viewOnce = false
         backup = null
         history = emptyList()
@@ -839,6 +844,7 @@ class AppModel(
     fun setVoiceOff(off: Boolean) {
         if (off) {
             stopVoice()
+            dropVoiceDraft()
             voice?.giveBack?.invoke()
         }
         saveSetting(PREF_VOICE_OFF, if (off) "1" else "0") { copy(voiceOff = off) }
@@ -855,10 +861,18 @@ class AppModel(
      */
     fun startRecording() {
         val v = voice ?: return
-        if (backend == null || recording || busy || !canRecord) return
+        if (backend == null || recording || busy || converting || voiceDraft != null || !canRecord) return
         stopVoice()
         touch()
         error = null
+        // Voix anonymisée : sans compagnon digne de confiance, rien n'est même enregistré.
+        if (settings.voiceMask != null) {
+            maskState = v.mask?.state() ?: MaskState.MISSING
+            if (maskState != MaskState.READY) {
+                error = t(R.string.error_mask_unavailable)
+                return
+            }
+        }
         val limit = if (screen is Screen.Group) GROUP_VOICE_MS else v.codec.maxDurationMs
         if (v.recorder.start(limit)) recording = true else error = t(R.string.error_microphone_unavailable)
     }
@@ -892,6 +906,8 @@ class AppModel(
         v.giveBack()
         val b = backend ?: return v.recorder.cancel()
         val once = viewOnce
+        val language = settings.voiceMask
+        if (language != null) return transcribe(v, b, language, VoiceTarget(limit, once, deliver))
         busy = true
         scope.launch {
             val data = try {
@@ -905,6 +921,103 @@ class AppModel(
                 data.size > limit -> error = t(R.string.error_recording_long)
                 else -> act({ deliver(it, data, once) }) {
                     viewOnce = false
+                }
+            }
+        }
+    }
+
+    // --- Voix anonymisée (module) : la vraie voix ne quitte jamais ce bloc ---
+
+    private class VoiceTarget(val limit: Int, val once: Boolean, val deliver: (Backend, ByteArray, Boolean) -> Unit)
+
+    private var voiceTarget: VoiceTarget? = null
+
+    /** Change à chaque abandon : une conversion qui se termine après coup est ignorée. */
+    private var maskRound = 0
+
+    /** Texte reconnu, à relire avant l'envoi ; `null` s'il n'y en a pas. */
+    var voiceDraft by mutableStateOf<String?>(null)
+        private set
+
+    /** Conversion en cours (transcription ou lecture). */
+    var converting by mutableStateOf(false)
+        private set
+
+    var maskState by mutableStateOf(MaskState.MISSING)
+        private set
+
+    fun refreshMask() {
+        maskState = voice?.mask?.state() ?: MaskState.MISSING
+    }
+
+    /** `null` désactive le module. */
+    fun setVoiceMask(language: MaskLanguage?) {
+        stopVoice()
+        dropVoiceDraft()
+        refreshMask()
+        saveSetting(PREF_VOICE_MASK, language?.preference.orEmpty()) { copy(voiceMask = language) }
+    }
+
+    /** Abandonne la conversion et le texte. */
+    fun dropVoiceDraft() {
+        maskRound++
+        voiceTarget = null
+        voiceDraft = null
+        if (converting) {
+            converting = false
+            voice?.mask?.cancel()
+        }
+    }
+
+    private fun transcribe(v: VoiceKit, b: Backend, language: MaskLanguage, target: VoiceTarget) {
+        dropVoiceDraft()
+        val round = maskRound
+        converting = true
+        scope.launch {
+            // `raw` puis `transcribe` : le son n'existe plus nulle part ensuite, quelle que soit l'issue.
+            var short = false
+            val text = withContext(mediaIo) {
+                val pcm = v.recorder.raw()
+                if (pcm == null) short = true
+                try {
+                    pcm?.let { v.mask?.transcribe(it, language) }
+                } finally {
+                    pcm?.fill(0)
+                }
+            }
+            if (backend !== b || round != maskRound) return@launch
+            converting = false
+            if (text.isNullOrBlank()) {
+                error = t(if (short) R.string.error_recording_short else R.string.error_mask_failed)
+            } else {
+                voiceTarget = target
+                voiceDraft = text
+            }
+        }
+    }
+
+    /** Envoie `text` (relu, peut-être corrigé) lu par la voix de synthèse. En cas d'échec, il est gardé. */
+    fun sendVoiceDraft(text: String) {
+        val v = voice ?: return
+        val b = backend ?: return
+        val target = voiceTarget ?: return
+        val language = settings.voiceMask ?: return
+        if (converting || busy || text.isBlank()) return
+        touch()
+        error = null
+        voiceDraft = text
+        val round = maskRound
+        converting = true
+        scope.launch {
+            val data = withContext(mediaIo) { v.mask?.speak(text, language)?.let { v.recorder.encode(it) } }
+            if (backend !== b || round != maskRound) return@launch
+            converting = false
+            when {
+                data == null -> error = t(R.string.error_mask_failed)
+                data.size > target.limit -> error = t(R.string.error_recording_long)
+                else -> {
+                    dropVoiceDraft()
+                    act({ target.deliver(it, data, target.once) }) { viewOnce = false }
                 }
             }
         }
@@ -1796,6 +1909,7 @@ class AppModel(
             ?: QueueExpiry.RELAY,
         noise = b.preference(PREF_NOISE) == "1",
         voiceOff = b.preference(PREF_VOICE_OFF) == "1",
+            voiceMask = maskFrom(b.preference(PREF_VOICE_MASK)),
         mode = b.preference(PREF_MODE)
             ?.let { name -> CourierMode.entries.firstOrNull { it.name == name } }
             ?: CourierMode.DISCREET,
@@ -1861,6 +1975,13 @@ class AppModel(
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
         private const val PREF_VOICE_OFF = "voice_off"
+        private const val PREF_VOICE_MASK = "voice_mask"
+
+        /** Toute valeur inattendue laisse le module **actif** : jamais de vraie voix par erreur. */
+        private fun maskFrom(value: String?): MaskLanguage? = when (value) {
+            null, "" -> null
+            else -> MaskLanguage.entries.firstOrNull { it.preference == value } ?: MaskLanguage.FRENCH
+        }
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
         private const val PREF_MODE = "courier_mode"
         private const val PREF_WAKE_RELAY = "wake_relay"

@@ -536,6 +536,25 @@ Ce que la sauvegarde protège et ne protège pas :
   téléphone) ; seuls l'analyse des lignes, la construction du client Arti hors ligne et le parcours du
   réglage sont testés.
 
+## Voix anonymisée (partie 2, module 3)
+
+Désactivée par défaut. L'enregistrement est transcrit sur le téléphone, le texte est relu, puis lu par une voix de
+synthèse unique. Le travail est fait par une application compagnon sans aucune permission.
+
+- **Ce que cela apporte** : le contact, ou celui qui saisit son téléphone, n'a plus la voix : ni timbre, ni rythme, ni
+  accent, ni bruits de fond. Le son ne dépend que du texte.
+- **Ce que cela n'apporte pas** : les mots, tournures, fautes et sujets restent reconnaissables. Envoyer le texte
+  est aussi sûr et plus léger. Le relais voit la même chose qu'avant.
+- **Ce qu'un attaquant y gagne** : une seconde application, visible dans la liste du téléphone, qui montre qu'on se sert
+  de ce module ; deux grandes bibliothèques en C++ et en C (whisper.cpp, espeak-ng). Elles ne lisent que la voix de
+  l'utilisateur et le texte qu'il a relu, jamais une donnée reçue. Compromises, elles entendraient la voix, mais ne
+  pourraient ni la garder ni l'envoyer : processus isolé, sans permission, détruit après chaque conversion.
+- **Qui voit la vraie voix** : l'application (déjà le cas), puis le compagnon. Elle est effacée des deux côtés dès la
+  transcription ; elle n'est jamais écrite.
+- **Limites** : l'effacement ne couvre pas les copies internes du système (tampons du microphone) ; un téléphone
+  compromis entend de toute façon. Le bruit seul peut donner un texte inventé : d'où la relecture obligatoire.
+- **Non vérifié** : vrai téléphone (durée, mémoire, octroi de la permission de signature selon l'ordre d'installation).
+
 ## Retour à une ancienne copie du coffre (B6, RT-14)
 
 Adversaire : quelqu'un qui a pu copier le fichier du coffre et peut le remettre plus tard (accès au

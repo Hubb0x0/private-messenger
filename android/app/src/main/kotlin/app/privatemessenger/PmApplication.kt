@@ -75,7 +75,7 @@ open class PmApplication : Application() {
     protected open fun createVoice(media: MediaSandbox): VoiceKit {
         val codec = RustVoiceCodec(media)
         val recorder = VoiceCapture(codec, AndroidMicrophone(), AndroidOpusEncoder(), AndroidOpusEncoder.exists())
-        return VoiceKit(codec, recorder, AndroidVoicePlayer()) { MicrophonePermission.giveBack(this) }
+        return VoiceKit(codec, recorder, AndroidVoicePlayer(), { MicrophonePermission.giveBack(this) }, AndroidVoiceMask(this))
     }
 
     /** Fil des appels au bac à sable. */

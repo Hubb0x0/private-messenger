@@ -3,6 +3,7 @@
 """Analyse statique hors ligne de l'APK (équivalent local de MobSF, campagne red team, docs/REDTEAM.md).
 
 Usage : scripts/apk-audit.py <app.apk>
+        scripts/apk-audit.py --companion <voix.apk>   (module « voix anonymisée » : règles propres)
 Outils : `apkanalyzer` (Android SDK, cmdline-tools ; cherché dans $ANDROID_HOME puis le PATH) et `readelf`.
 Aucun accès réseau. Code de sortie 1 au premier écart (tous les écarts sont listés).
 
@@ -15,6 +16,7 @@ Contrôles :
   3. Code DEX : aucun chargeur de code dynamique ni WebView (règle D12), aucune clé ou secret reconnaissable.
 """
 import os
+import hashlib
 import pathlib
 import re
 import shutil
@@ -43,6 +45,8 @@ PERMISSIONS = {
     "android.permission.RECEIVE_BOOT_COMPLETED",
     # Ajoutée par androidx.core pour les récepteurs dynamiques non exportés (signature).
     f"{PACKAGE}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    # Module « voix anonymisée » : permission de signature déclarée par le compagnon (lier son service).
+    f"{PACKAGE}.voix.CONVERT",
 }
 # Composants exportés admis : nom → permission exigée de l'appelant (None : aucune).
 EXPORTED = {
@@ -86,6 +90,15 @@ CALL_PERMISSIONS = {
 # Bac à sable des médias (partie 3) : services qui doivent tourner dans un processus isolé (aucune
 # permission, aucun réseau, aucun accès aux fichiers de l'application), non exportés.
 ISOLATED = {f"{PACKAGE}.sandbox.MediaSandboxService"}
+# Compagnon « voix anonymisée » (--companion) : aucune permission, un seul composant (service isolé),
+# exporté derrière la permission de signature qu'il déclare. Ni réseau, ni écriture de fichier dans le code.
+VOIX = f"{PACKAGE}.voix"
+VOIX_NATIVE = {"lib/arm64-v8a/libpm_voix.so"}
+VOIX_FORBIDDEN_SYMBOLS = {
+    "socket", "connect", "bind", "listen", "accept", "accept4", "send", "sendto", "sendmsg", "recv",
+    "recvfrom", "recvmsg", "getaddrinfo", "gethostbyname", "execve", "execl", "execlp", "execvp", "system",
+    "popen", "fork", "vfork", "posix_spawn", "dlopen", "android_dlopen_ext", "creat", "rename", "mkdir", "mkstemp",
+}
 SECRETS = [
     re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(rb"AKIA[0-9A-Z]{16}"),  # clé d'accès AWS
@@ -171,6 +184,64 @@ def check_manifest(root):
     return exported
 
 
+def check_companion(root):
+    """Compagnon « voix anonymisée » : ne demande rien, n'expose qu'un service isolé."""
+    if root.get("package") != VOIX:
+        fail(f"compagnon : identifiant inattendu {root.get('package')}")
+    for p in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m"):
+        for e in root.iter(p):
+            fail(f"compagnon : aucune permission n'est admise ({e.get(A + 'name')})")
+    if root.get(A + "sharedUserId"):
+        fail("compagnon : identifiant partagé")
+    declared = [(p.get(A + "name"), p.get(A + "protectionLevel")) for p in root.iter("permission")]
+    if declared != [(f"{VOIX}.CONVERT", "0x2")] and declared != [(f"{VOIX}.CONVERT", "signature")]:
+        fail(f"compagnon : permission déclarée inattendue {declared}")
+    app = root.find("application")
+    if app.get(A + "debuggable") == "true":
+        fail("compagnon débogable")
+    if app.get(A + "allowBackup") != "false":
+        fail("compagnon : allowBackup n'est pas false")
+    parts = [(k, c) for k in ("activity", "activity-alias", "service", "receiver", "provider") for c in app.iter(k)]
+    names = [f"{k} {c.get(A + 'name')}" for k, c in parts]
+    if names != [f"service {VOIX}.VoixService"]:
+        fail(f"compagnon : composants inattendus {names}")
+    for _, c in parts:
+        if c.get(A + "isolatedProcess") != "true":
+            fail("compagnon : service non isolé")
+        if c.get(A + "permission") != f"{VOIX}.CONVERT":
+            fail("compagnon : service sans permission de signature")
+        if c.findall("intent-filter"):
+            fail("compagnon : filtre d'intention")
+    return names
+
+
+def check_companion_files(apk, tmp, libs):
+    if set(libs) != VOIX_NATIVE:
+        fail(f"compagnon : bibliothèques inattendues {libs}")
+    root = pathlib.Path(__file__).resolve().parent.parent
+    expected = re.search(r"^MODEL_SHA256=([0-9a-f]{64})$", (root / "scripts/voix-build.sh").read_text(), re.M).group(1)
+    code = (root / "android/voix/src/main/kotlin/app/privatemessenger/voix/VoixService.kt").read_text()
+    if expected not in code:
+        fail("compagnon : empreinte du modèle différente dans le code et dans le script")
+    with zipfile.ZipFile(apk) as z:
+        model = z.getinfo("assets/model.bin")
+        if model.compress_type != zipfile.ZIP_STORED:
+            fail("compagnon : modèle compressé (illisible sans copie)")
+        if hashlib.sha256(z.read(model)).hexdigest() != expected:
+            fail("compagnon : empreinte du modèle inattendue")
+        for n in z.namelist():
+            if n.startswith("assets/") and n != "assets/model.bin":
+                fail(f"compagnon : fichier inattendu {n}")
+    for n in libs:
+        path = pathlib.Path(tmp) / n.replace("/", "_")
+        out = subprocess.run(["readelf", "--dyn-syms", "-W", path], capture_output=True, text=True).stdout
+        used = {m.split("@")[0] for m in re.findall(r"\bUND\s+(\S+)", out)}
+        if not used:
+            fail(f"{n} : symboles illisibles")
+        for s in sorted(used & VOIX_FORBIDDEN_SYMBOLS):
+            fail(f"{n} : appel interdit au compagnon : {s}")
+
+
 def check_native(apk, tmp):
     libs = []
     with zipfile.ZipFile(apk) as z:
@@ -242,13 +313,16 @@ def check_dex(apk, tmp):
 
 
 def main():
-    if len(sys.argv) != 2:
+    companion = len(sys.argv) == 3 and sys.argv[1] == "--companion"
+    if len(sys.argv) != 2 and not companion:
         sys.exit(__doc__)
-    apk = sys.argv[1]
-    exported = check_manifest(manifest(apk))
+    apk = sys.argv[-1]
+    exported = (check_companion if companion else check_manifest)(manifest(apk))
     with tempfile.TemporaryDirectory() as tmp:
         libs = check_native(apk, tmp)
         check_dex(apk, tmp)
+        if companion:
+            check_companion_files(apk, tmp, libs)
     print(f"composants exportés : {', '.join(exported)}")
     print(f"bibliothèques natives : {', '.join(libs)}")
     for p in problems:

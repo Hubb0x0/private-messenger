@@ -20,6 +20,8 @@ android {
         versionName = "0.0.1"
         ndk { abiFilters += listOf("arm64-v8a") }
         // Scénarios sur émulateur (src/androidTest, docs/LOCAL_EMULATOR.md).
+        manifestPlaceholders["voiceCompanion"] = "app.privatemessenger.voix"
+        buildConfigField("String", "VOICE_COMPANION", "\"app.privatemessenger.voix\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -31,6 +33,8 @@ android {
         // sans la remplacer ni partager ses données.
         debug {
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["voiceCompanion"] = "app.privatemessenger.voix.debug"
+            buildConfigField("String", "VOICE_COMPANION", "\"app.privatemessenger.voix.debug\"")
             // Émulateurs (x86_64) : la bibliothèque n'est présente que si scripts/android-build.sh l'a
             // construite (PM_EMULATOR_ABI=x86_64). L'APK de release reste arm64-v8a seulement.
             ndk { abiFilters += listOf("x86_64") }
@@ -48,6 +52,8 @@ android {
     // Dossiers produits avant Gradle par scripts/android-build.sh (chemins fixes, pas de tâche Gradle).
     sourceSets["main"].kotlin.directories.add(layout.buildDirectory.dir("rust/bindings").get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs").get().asFile.path)
+    // Test du dialogue avec le vrai code du compagnon ; jamais dans l'APK de l'application.
+    sourceSets["test"].kotlin.directories.add("../voix/src/main/kotlin")
     sourceSets["debug"].jniLibs.directories.add(layout.buildDirectory.dir("rust/jniLibs-emulator").get().asFile.path)
     testOptions {
         unitTests.isIncludeAndroidResources = true

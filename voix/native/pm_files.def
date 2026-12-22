@@ -1,0 +1,8 @@
+FILE_ENTRY(pm_phontab, "phontab")
+FILE_ENTRY(pm_phonindex, "phonindex")
+FILE_ENTRY(pm_phondata, "phondata")
+FILE_ENTRY(pm_intonations, "intonations")
+FILE_ENTRY(pm_fr_dict, "fr_dict")
+FILE_ENTRY(pm_en_dict, "en_dict")
+FILE_ENTRY(pm_lang_fr, "lang/fr")
+FILE_ENTRY(pm_lang_en, "lang/en")

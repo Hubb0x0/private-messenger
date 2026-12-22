@@ -71,6 +71,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
+import app.privatemessenger.MaskLanguage
+import app.privatemessenger.MaskState
 import app.privatemessenger.MicrophonePermission
 import app.privatemessenger.POW_RUNS
 import app.privatemessenger.QrPolicy
@@ -838,6 +840,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
         }
         ReplyBar(replying, model.history) { replying = null }
         ViewOnceNotice(model)
+        VoiceDraftBar(model)
         RecordingBar(model, group = false) { model.finishRecording(contactId, it) }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.conversation_message_hint), "message-input", multiLine = true) }
@@ -1177,7 +1180,7 @@ private fun RecordButton(model: AppModel) {
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.startRecording() else model.microphoneRefused()
     }
-    if (!model.canRecord || model.recording) return
+    if (!model.canRecord || model.recording || model.converting || model.voiceDraft != null) return
     val label = stringResource(R.string.conversation_record)
     TextButton(
         onClick = {
@@ -1188,6 +1191,74 @@ private fun RecordButton(model: AppModel) {
         enabled = !model.busy,
         modifier = Modifier.testTag("voice-record").semantics { contentDescription = label },
     ) { Text("🎤", Modifier.clearAndSetSemantics { }) }
+}
+
+/**
+ * Voix anonymisée : conversion en cours, puis texte reconnu, à relire et à corriger. Seul ce texte, lu par
+ * la voix de synthèse, sera envoyé.
+ */
+@Composable
+private fun VoiceDraftBar(model: AppModel) {
+    val draft = model.voiceDraft
+    if (draft == null && !model.converting) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val field = remember(draft == null) { FieldHandle() }
+        if (draft != null) {
+            Text(
+                stringResource(R.string.mask_preview),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("mask-preview"),
+            )
+            IncognitoField(field, stringResource(R.string.mask_preview_hint), "mask-text", multiLine = true, initial = draft)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (model.converting) stringResource(R.string.mask_converting) else "",
+                Modifier.weight(1f).testTag("mask-converting"),
+            )
+            TextButton(onClick = { model.dropVoiceDraft() }, modifier = Modifier.testTag("mask-discard")) {
+                Text(stringResource(R.string.conversation_discard))
+            }
+            if (draft != null) {
+                Button(
+                    onClick = { model.sendVoiceDraft(field.text()) },
+                    enabled = !model.converting && !model.busy,
+                    modifier = Modifier.testTag("mask-send"),
+                ) { Text(stringResource(R.string.common_send)) }
+            }
+        }
+    }
+}
+
+/** Réglage de la voix anonymisée : état du compagnon, langue, limites. */
+@Composable
+private fun MaskSettings(model: AppModel, language: MaskLanguage?) {
+    LaunchedEffect(Unit) { model.refreshMask() }
+    Text(stringResource(R.string.settings_mask_title), fontWeight = FontWeight.Bold)
+    Text(stringResource(R.string.settings_mask_text), style = MaterialTheme.typography.bodySmall)
+    Text(
+        stringResource(R.string.settings_mask_limits),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.testTag("mask-limits"),
+    )
+    Text(
+        stringResource(
+            when (model.maskState) {
+                MaskState.READY -> R.string.settings_mask_ready
+                MaskState.MISSING -> R.string.settings_mask_missing
+                MaskState.UNTRUSTED -> R.string.settings_mask_untrusted
+            },
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.testTag("mask-state"),
+    )
+    Choice(stringResource(R.string.settings_mask_off), language == null, "mask-off") { model.setVoiceMask(null) }
+    Choice(stringResource(R.string.settings_mask_french), language == MaskLanguage.FRENCH, "mask-fr") {
+        model.setVoiceMask(MaskLanguage.FRENCH)
+    }
+    Choice(stringResource(R.string.settings_mask_english), language == MaskLanguage.ENGLISH, "mask-en") {
+        model.setVoiceMask(MaskLanguage.ENGLISH)
+    }
 }
 
 /** Enregistrement en cours : rien d'autre que l'arrêt, l'abandon et l'avertissement. */
@@ -1476,6 +1547,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
         }
         ReplyBar(replying, model.groupHistory.map { it.message }) { replying = null }
         ViewOnceNotice(model)
+        VoiceDraftBar(model)
         RecordingBar(model, group = true) { model.finishGroupRecording(groupId, it) }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.groups_message_hint), "group-input", multiLine = true) }
@@ -1690,6 +1762,7 @@ private fun SettingsScreen(model: AppModel) {
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = s.voiceOff, onCheckedChange = { model.setVoiceOff(it) }, modifier = Modifier.testTag("voice-off"))
             }
+            if (!s.voiceOff) MaskSettings(model, s.voiceMask)
             Text(stringResource(R.string.settings_rhythm_title), fontWeight = FontWeight.Bold)
             Text(
                 stringResource(R.string.settings_rhythm_state, modeLabel(s.mode)),

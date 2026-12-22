@@ -42,6 +42,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
+| RT-29 | Voix anonymisée : provoquer l'envoi de la vraie voix, ou l'écouter par un faux compagnon | haute si possible | bloqué | `AppTest.no_failure_of_the_anonymous_voice_ever_sends_the_real_one`, `MaskTest`, `scripts/voix-test.sh` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -713,6 +714,22 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-29 — Faire partir la vraie voix, ou l'écouter au passage (bloqué, avec des limites)
+
+- **Attaquant 1** : il fait échouer le module (compagnon absent, tué, menteur) en espérant que l'application envoie
+  l'enregistrement d'origine. **Bloqué** : quand le réglage est actif, le chemin de la vraie voix n'est jamais pris ;
+  tout échec affiche « Rien n'a été envoyé ». Un réglage illisible dans le coffre laisse la protection active.
+- **Attaquant 2** : il fait installer une fausse application compagnon pour entendre les enregistrements.
+  **Bloqué** : même clé de signature exigée, aucune permission admise, service isolé, vérifiés avant **chaque**
+  conversion ; sans cela rien n'est même enregistré.
+- **Attaquant 3** : il cherche la personne dans le son reçu. Le son rendu est exactement celui que donne le texte lu
+  par n'importe qui (`scripts/voix-test.sh` : deux voix, mêmes octets ; conversion = lecture du texte reconnu).
+- **Défaut trouvé en route** : espeak-ng garde un état d'une lecture à l'autre. Le son d'un message dépendait donc du
+  précédent. Corrigé : une seule lecture par processus, la seconde est refusée. Autre reste retiré : whisper.cpp
+  savait lancer un débogueur en cas d'erreur.
+- **Reste** : les mots eux-mêmes ; l'encodeur Opus du téléphone, qui peut trahir le modèle d'appareil (comme pour un
+  vocal ordinaire) ; jamais essayé sur un vrai téléphone.
 
 ### RT-27 — Un message reçu pendant que le stockage est plein est perdu (haute, corrigé)
 

@@ -147,6 +147,45 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Module « voix anonymisée » : compagnon sans permission. Sources et modèle figés par empreinte ; essai de
+  # bout en bout, lecture de texte sous ASan (cinq minutes), APK, lint et audit.
+  voix:
+    name: Compagnon « voix anonymisée »
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Outils (ninja, strace, clang et ses vérificateurs)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build strace clang-18 libclang-rt-18-dev
+      - name: Essai de bout en bout sur l'ordinateur
+        run: scripts/ci-retry.sh 3 reseau -- scripts/voix-build.sh host && scripts/voix-test.sh
+      - name: Fuzzing de la lecture de texte
+        env:
+          CC: clang-18
+          CXX: clang++-18
+        run: |
+          scripts/voix-build.sh fuzz
+          mkdir -p "$RUNNER_TEMP/corpus" && printf '\001Bonjour, 18 h 30.' > "$RUNNER_TEMP/corpus/a"
+          voix/build/fuzz/pm-voix-fuzz -max_total_time=300 -max_len=120 -timeout=30 "$RUNNER_TEMP/corpus" 2> fuzz.log || { tail -50 fuzz.log; exit 1; }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Gradle 9.6.0 (empreinte SHA-256 figée)
+        run: |
+          curl -fsSL --retry 3 --retry-delay 10 --retry-connrefused -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+          echo "bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
+      - name: SDK Android (versions figées)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
+      - name: APK, lint, audit
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/voix-android.sh
+
   # Tâche 23 : builds reproductibles. Le même commit est construit deux fois, depuis deux dossiers
   # différents, et les empreintes du relais, de la bibliothèque Android et de l'APK doivent être égales.
   reproducible:
@@ -186,10 +225,10 @@ jobs:
               "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
       - name: Premier build (dossier a)
         working-directory: a
-        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-a" relay android voix
       - name: Second build (autre dossier)
         working-directory: b/un/chemin/plus/long
-        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-b" relay android
+        run: scripts/ci-retry.sh 3 gradle-reseau -- scripts/reproducible-build.sh "$RUNNER_TEMP/out-b" relay android voix
       - name: Empreintes identiques
         run: diff "$RUNNER_TEMP/out-a/SHA256SUMS" "$RUNNER_TEMP/out-b/SHA256SUMS" && cat "$RUNNER_TEMP/out-a/SHA256SUMS"
 

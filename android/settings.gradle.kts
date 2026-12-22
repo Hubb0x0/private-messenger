@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "private-messenger-android"
 include(":app")
+// Compagnon « voix anonymisée » : construit à part (scripts/voix-android.sh), avec `-Pvoix`.
+if (providers.gradleProperty("voix").isPresent) include(":voix")

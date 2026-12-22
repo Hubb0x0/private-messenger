@@ -424,4 +424,18 @@
     <string name="rollback_memory_lost">Le téléphone ne retrouve plus la trace du dernier état de ce coffre : elle a été effacée, modifiée ou remplacée par une ancienne. Il est impossible de dire si ce coffre est le plus récent. Si vous n\'avez rien restauré ni réinitialisé vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
     <string name="rollback_continue">Continuer avec ce coffre</string>
     <string name="rollback_lock">Verrouiller</string>
+    <string name="settings_mask_title">Voix anonymisée</string>
+    <string name="settings_mask_text">Vos vocaux sont transcrits sur ce téléphone, vous relisez le texte, puis une voix de synthèse, la même pour tous, le lit à votre place. Votre vraie voix n\'est jamais envoyée ni enregistrée. En cas d\'échec, rien ne part.</string>
+    <string name="settings_mask_limits">Limites : vos mots, vos expressions et vos fautes restent reconnaissables. Votre contact sait que la voix est artificielle. Les vocaux déjà envoyés ne changent pas. L\'application compagnon est visible dans la liste des applications du téléphone.</string>
+    <string name="settings_mask_ready">Application compagnon : installée et vérifiée.</string>
+    <string name="settings_mask_missing">Application compagnon : absente. Sans elle, aucun vocal ne peut être envoyé tant que ce réglage est actif.</string>
+    <string name="settings_mask_untrusted">Application compagnon : refusée. Elle n\'est pas signée par la même clé, ou elle demande des permissions. Désinstallez-la.</string>
+    <string name="settings_mask_off">Désactivée : ma vraie voix est envoyée</string>
+    <string name="settings_mask_french">Activée, je parle français</string>
+    <string name="settings_mask_english">Activée, je parle anglais</string>
+    <string name="mask_preview">Relisez et corrigez : seul ce texte sera lu par la voix de synthèse.</string>
+    <string name="mask_preview_hint">Texte à lire</string>
+    <string name="mask_converting">Conversion sur le téléphone…</string>
+    <string name="error_mask_unavailable">Voix anonymisée : application compagnon absente ou refusée. Rien n\'a été enregistré.</string>
+    <string name="error_mask_failed">Voix anonymisée : la conversion a échoué. Rien n\'a été envoyé.</string>
 </resources>

@@ -1,6 +1,7 @@
 # Étude partie 3, point 3 — Voix anonymisée (avant tout code)
 
-Statut : **à valider par le propriétaire**. Aucun code écrit. Faits vérifiés le 20 décembre 2026 sauf
+Statut : codé le 2026-12-22 sur la branche `claude/mod-voix` (application compagnon, DECISIONS et RT-29) ; le texte qui
+suit est celui de l'étude, écrite avant. Faits vérifiés le 20 décembre 2026 sauf
 mention « non vérifié » ; aucune mesure de vitesse n'a pu être faite sur un vrai téléphone.
 
 ## Ce que dit la recherche
