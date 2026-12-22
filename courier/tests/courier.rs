@@ -1539,8 +1539,9 @@ fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
     let mut t = table(Mode::Discreet, &[&a], &[]);
     t.spares = entries.clone();
     t.spares.push(slow.clone());
-    // Renouvellement ordinaire : 30 jours en moyenne.
-    t.renew_mean_ms = 30 * 24 * H;
+    // Renouvellement ordinaire : cent ans en moyenne, pour que le hasard (délai exponentiel) ne le fasse
+    // pas tomber pendant les quelque 45 minutes simulées ici (DECISIONS, « Test instable des réserves »).
+    t.renew_mean_ms = 100 * 365 * 24 * H;
     let mut c = Courier::new();
     let mut now = 1_000;
     set(&mut c, &mut net, t.clone(), now);

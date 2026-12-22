@@ -2318,3 +2318,11 @@ détaille chaque tâche, plutôt que des états intermédiaires jamais compilés
 - **Durée éphémère par expéditeur**, locale : un réglage commun demanderait un message de contrôle que tout
   membre pourrait envoyer pour changer le comportement des autres.
 - **90 secondes par vocal, 240 Kio par photo** : tiennent dans 31 morceaux avec de la marge.
+
+## Test instable des réserves (2026-12-22)
+
+`m7_urgent_spares_are_created_soon_but_each_at_its_own_time` a échoué une fois, sans changement de code. Le test est
+en cause, pas le facteur : la réserve ordinaire suit un délai exponentiel de 30 jours en moyenne, et la simulation
+dure environ 45 minutes, le temps que soixante réserves urgentes soient créées. Elle a donc environ une chance sur
+mille d'être créée pendant ce temps, ce que le test interdisait. Moyenne portée à cent ans dans ce test seulement
+(environ une chance sur un million) ; ce qui est vérifié ne change pas.
