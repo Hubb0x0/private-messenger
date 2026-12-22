@@ -120,6 +120,8 @@ data class Settings(
     val groupAlias: String = "",
     val queueExpiry: QueueExpiry = QueueExpiry.RELAY,
     val noise: Boolean = false,
+    /** Envoi de messages vocaux désactivé : ni bouton, ni demande de microphone, ni enregistrement. */
+    val voiceOff: Boolean = false,
     /** Rythme du facteur (Discret par défaut ; décisions du propriétaire). */
     val mode: CourierMode = CourierMode.DISCREET,
     /** Période moyenne de rotation automatique des files, en jours (`null` : désactivée). */
@@ -283,7 +285,7 @@ class AppModel(
         private set
 
     /** Ce téléphone sait enregistrer un message vocal. */
-    val canRecord: Boolean get() = voice?.recorder?.available == true
+    val canRecord: Boolean get() = !settings.voiceOff && voice?.recorder?.available == true
 
     /**
      * Vrai si l'application est déverrouillée. Verrouillée, le coffre est **fermé** (condition du
@@ -820,6 +822,19 @@ class AppModel(
         }
     }
 
+    /**
+     * « Désactiver l'envoi de vocaux » : un enregistrement en cours est abandonné, et la permission du
+     * microphone, si elle avait été accordée, est rendue au système. L'écoute des vocaux reçus reste
+     * possible (elle ne demande aucune permission).
+     */
+    fun setVoiceOff(off: Boolean) {
+        if (off) {
+            stopVoice()
+            voice?.giveBack?.invoke()
+        }
+        saveSetting(PREF_VOICE_OFF, if (off) "1" else "0") { copy(voiceOff = off) }
+    }
+
     /** L'utilisateur a refusé le microphone : rien n'est enregistré. */
     fun microphoneRefused() {
         error = t(R.string.error_microphone_refused)
@@ -828,7 +843,7 @@ class AppModel(
     /** Commence un enregistrement (l'écran a déjà obtenu la permission du microphone). */
     fun startRecording() {
         val v = voice ?: return
-        if (backend == null || recording || busy) return
+        if (backend == null || recording || busy || !canRecord) return
         stopVoice()
         touch()
         error = null
@@ -1714,6 +1729,7 @@ class AppModel(
             ?.let { name -> QueueExpiry.entries.firstOrNull { it.name == name } }
             ?: QueueExpiry.RELAY,
         noise = b.preference(PREF_NOISE) == "1",
+        voiceOff = b.preference(PREF_VOICE_OFF) == "1",
         mode = b.preference(PREF_MODE)
             ?.let { name -> CourierMode.entries.firstOrNull { it.name == name } }
             ?: CourierMode.DISCREET,
@@ -1772,6 +1788,7 @@ class AppModel(
         const val MAX_GROUP_NAME = 40
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
+        private const val PREF_VOICE_OFF = "voice_off"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
         private const val PREF_MODE = "courier_mode"
         private const val PREF_WAKE_RELAY = "wake_relay"

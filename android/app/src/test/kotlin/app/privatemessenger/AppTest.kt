@@ -826,6 +826,63 @@ class AppTest {
         assertArrayEquals(FakeVoiceCodec.message(2_300), sent.data)
     }
 
+    /** Réglage « Désactiver l'envoi de vocaux » : ni bouton, ni demande de permission, ni microphone. */
+    @Test
+    fun turning_voice_messages_off_removes_the_button_and_never_asks_for_the_microphone() {
+        onboard()
+        val alice = addContact()
+        grantMicrophone()
+        rule.runOnUiThread { model.show(Screen.Settings) }
+        rule.onNodeWithTag("voice-off").performScrollTo().assertIsOff()
+        click("voice-off")
+        rule.onNodeWithTag("voice-off").assertIsOn()
+        assertEquals("permission déjà accordée : rendue au système", 1, app.microphoneGivenBack)
+
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTagCount("voice-record"))
+        // Même appelée directement, l'action n'ouvre pas le microphone.
+        rule.runOnUiThread { model.startRecording() }
+        rule.waitForIdle()
+        assertFalse(model.recording)
+        assertFalse(app.recorder.microphoneOpen)
+        val shadow = org.robolectric.Shadows.shadowOf(rule.activity)
+        assertNull(shadow.lastRequestedPermission)
+
+        // Le réglage est dans le coffre : il vaut encore après un verrouillage.
+        rule.runOnUiThread { model.lock() }
+        type("passphrase", PASS)
+        click("unlock")
+        assertTrue(model.settings.voiceOff)
+        assertFalse(model.canRecord)
+
+        // Un vocal reçu s'écoute toujours.
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        receiveVoice(alice)
+        click("voice-play")
+        assertEquals(1, app.voiceCodec.decoded.size)
+
+        // Réactivé : le bouton revient, et la permission n'est demandée qu'à l'appui.
+        rule.runOnUiThread { model.setVoiceOff(false) }
+        rule.waitForIdle()
+        assertEquals(1, rule.onAllNodesWithTagCount("voice-record"))
+    }
+
+    /** Désactiver pendant un enregistrement l'abandonne et relâche le microphone. */
+    @Test
+    fun turning_voice_messages_off_while_recording_drops_the_recording() {
+        onboard()
+        val alice = addContact()
+        grantMicrophone()
+        click("voice-record")
+        assertTrue(app.recorder.microphoneOpen)
+        rule.runOnUiThread { model.setVoiceOff(true) }
+        rule.waitForIdle()
+        assertFalse(model.recording)
+        assertFalse(app.recorder.microphoneOpen)
+        assertTrue(state.histories[alice].orEmpty().isEmpty())
+    }
+
     @Test
     fun every_way_out_of_a_recording_releases_the_microphone_and_sends_nothing() {
         onboard()

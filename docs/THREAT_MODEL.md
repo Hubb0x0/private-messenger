@@ -311,6 +311,10 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
+- **Envoi de vocaux désactivé** : évite d'envoyer sa voix par erreur et retire à l'application l'accès au
+  microphone. Limites : avant Android 13, le système ne permet pas de rendre une permission accordée
+  (elle reste, inutilisée ; à retirer dans les réglages d'Android) ; le réglage est propre à
+  l'application, pas aux autres.
 - **Réponses et citations** : la référence d'une réponse est choisie par l'expéditeur, donc non fiable.
   Un contact peut répondre à n'importe quel message de la conversation, mais ne peut pas faire afficher
   un texte qui n'y est pas : l'extrait vient toujours de l'historique local. Un identifiant porté par deux

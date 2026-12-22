@@ -184,6 +184,8 @@
     <string name="settings_inactivity_off">Désactivée</string>
     <string name="settings_queue_expiry_title">Si votre téléphone ne relève plus vos messages</string>
     <string name="settings_queue_expiry_relay">Limite du relais</string>
+    <string name="settings_voice_off_title">Désactiver l\'envoi de vocaux</string>
+    <string name="settings_voice_off_text">Une voix permet de vous reconnaître. Activé, le bouton d\'enregistrement disparaît et l\'application ne demande jamais le microphone. Vous pouvez toujours écouter les vocaux reçus.</string>
     <string name="settings_noise_title">Bruit de trafic</string>
     <string name="settings_noise_text">L\'application envoie de faux messages à des moments aléatoires, impossibles à distinguer des vrais : votre activité réelle est masquée, au prix d\'un peu plus de batterie.</string>
     <string name="settings_rhythm_title">Rythme du facteur</string>

@@ -679,6 +679,10 @@ indéfiniment hors ligne. Une photo déjà ouverte restait aussi en mémoire.
 
 ## Scénarios essayés sans faille trouvée
 
+- **Vocaux désactivés** (2026-12-22) : ouvrir le microphone malgré le réglage, par appel direct du modèle,
+  après un verrouillage ou pendant un enregistrement. Refusé :
+  `turning_voice_messages_off_removes_the_button_and_never_asks_for_the_microphone`,
+  `turning_voice_messages_off_while_recording_drops_the_recording`.
 - **Citation d'un message disparu** (2026-12-22) : faire survivre un message éphémère, supprimé ou à vue
   unique dans la citation d'une réponse ; faire citer un message d'une autre conversation ; doubler un
   identifiant pour tromper la citation ; cacher du texte par des marques de sens d'écriture. Refusés :

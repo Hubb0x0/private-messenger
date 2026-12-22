@@ -1918,7 +1918,7 @@ test d'attaque par module. Un module qui affaiblit l'application de base, même 
 Après trois échecs sur un point : noté, puis suivant.
 
 - **Partie 1, sur `claude/redteam`** : [x] répondre à un message (vérifié en local, CI et
-  émulateur à faire) ; [ ] désactiver l'envoi de vocaux ;
+  émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [ ] photos et vocaux dans les groupes. Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
   [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;

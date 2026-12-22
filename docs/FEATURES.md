@@ -523,6 +523,10 @@ Tor), dans son propre processus.
   ou d'une autre conversation est retirée (le texte part sans elle).
 - **Message éphémère échu** : il quitte l'écran à la relève suivante, même si rien n'arrive et même hors
   ligne ; une photo ouverte ou un vocal en lecture disparaît avec lui.
+- **Désactiver l'envoi de vocaux** (Réglages, désactivé par défaut, enregistré dans le coffre) : le bouton
+  d'enregistrement disparaît, le microphone n'est jamais demandé, un enregistrement en cours est
+  abandonné, et une permission déjà accordée est rendue au système (Android 13 et plus). L'écoute des
+  vocaux reçus reste possible.
 - **Sauvegarde chiffrée manuelle** (B4, `pm_core::backup`, §5.6) : Réglages → « Sauvegarde chiffrée
   (manuelle) », **désactivée par défaut** (un interrupteur à actionner à chaque visite de l'écran ; rien
   d'automatique, rien de programmé, aucun message réseau ne peut la déclencher). « Créer une sauvegarde »

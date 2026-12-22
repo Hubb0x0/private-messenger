@@ -184,6 +184,8 @@
     <string name="settings_inactivity_off">Off</string>
     <string name="settings_queue_expiry_title">If your phone stops collecting your messages</string>
     <string name="settings_queue_expiry_relay">Relay limit</string>
+    <string name="settings_voice_off_title">Turn off sending voice messages</string>
+    <string name="settings_voice_off_text">A voice can identify you. When this is on, the record button is gone and the app never asks for the microphone. You can still listen to the voice messages you receive.</string>
     <string name="settings_noise_title">Cover traffic</string>
     <string name="settings_noise_text">The app sends fake messages at random times, impossible to tell apart from real ones: your real activity is hidden, at the cost of a little more battery.</string>
     <string name="settings_rhythm_title">Courier rhythm</string>

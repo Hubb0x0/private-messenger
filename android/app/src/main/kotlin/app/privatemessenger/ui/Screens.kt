@@ -1581,6 +1581,17 @@ private fun SettingsScreen(model: AppModel) {
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = s.noise, onCheckedChange = { model.setNoise(it) }, modifier = Modifier.testTag("noise"))
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.settings_voice_off_title), fontWeight = FontWeight.Bold)
+                    Text(
+                        stringResource(R.string.settings_voice_off_text),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = s.voiceOff, onCheckedChange = { model.setVoiceOff(it) }, modifier = Modifier.testTag("voice-off"))
+            }
             Text(stringResource(R.string.settings_rhythm_title), fontWeight = FontWeight.Bold)
             Text(
                 stringResource(R.string.settings_rhythm_state, modeLabel(s.mode)),
