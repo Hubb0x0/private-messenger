@@ -103,6 +103,10 @@
     <string name="conversation_ephemeral_disabled">Disappearing messages turned off</string>
     <string name="conversation_ephemeral_set">Disappearing messages: %1$s</string>
     <string name="conversation_time_expires">%1$s · disappears at %2$s</string>
+    <string name="conversation_reply">Reply</string>
+    <string name="conversation_replying">Replying to: %1$s</string>
+    <string name="conversation_quote_gone">Original message no longer available</string>
+    <string name="conversation_quote_file">File</string>
     <string name="conversation_edit">Edit</string>
     <string name="conversation_delete_for_everyone">Delete for everyone</string>
     <string name="conversation_photo">Photo</string>

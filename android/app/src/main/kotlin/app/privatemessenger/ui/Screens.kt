@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
 import app.privatemessenger.MicrophonePermission
@@ -92,6 +93,8 @@ import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.QueueExpiry
+import uniffi.pm_ffi.QuoteView
+import uniffi.pm_ffi.QuotedContent
 
 /** Le relais des invitations ne répond pas ou refuse : un autre est proposé, jamais essayé d'office. */
 @Composable
@@ -682,6 +685,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     val contact = model.contacts.firstOrNull { it.id == contactId }
     val input = remember { FieldHandle() }
     var editing by remember { mutableStateOf<String?>(null) }
+    var replying by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -811,8 +815,14 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     onOpenOnce = { model.openOnce(message.id) },
                     onClose = { model.closeImage(message.id) },
                     onEdit = { text ->
+                        replying = null
                         editing = message.id
                         input.set(text)
+                    },
+                    onReply = {
+                        if (editing != null) input.clear()
+                        editing = null
+                        replying = message.id
                     },
                     onDelete = { model.deleteForEveryone(contactId, message.id) },
                     onSave = { data ->
@@ -828,6 +838,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 TextButton(onClick = { editing = null; input.clear() }) { Text(stringResource(R.string.common_cancel)) }
             }
         }
+        ReplyBar(replying, model.history) { replying = null }
         if (model.viewOnce) {
             Text(
                 stringResource(R.string.conversation_view_once_notice),
@@ -874,8 +885,9 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 onClick = {
                     val target = editing
                     val text = input.takeText()
-                    if (target != null) model.edit(contactId, target, text) else model.send(contactId, text)
+                    if (target != null) model.edit(contactId, target, text) else model.send(contactId, text, replying)
                     editing = null
+                    if (target == null && text.isNotBlank()) replying = null
                 },
                 enabled = !model.busy && !model.recording,
                 modifier = Modifier.padding(start = 8.dp).testTag("send"),
@@ -984,6 +996,7 @@ private fun MessageBubble(
     voice: VoiceView,
     onOpen: () -> Unit,
     onEdit: (String) -> Unit,
+    onReply: () -> Unit,
     onDelete: () -> Unit,
     onSave: (ByteArray) -> Unit,
     onOpenOnce: () -> Unit,
@@ -1003,10 +1016,11 @@ private fun MessageBubble(
                         if (message.outgoing) colors.primaryContainer else colors.surfaceVariant,
                         RoundedCornerShape(12.dp),
                     )
-                    .pointerInput(message.id) { detectTapGestures(onLongPress = { menu = message.outgoing }) }
+                    .pointerInput(message.id) { detectTapGestures(onLongPress = { menu = message.outgoing || replyable(message) }) }
                     .padding(10.dp)
                     .testTag("message"),
             ) {
+                message.quote?.let { Quote(it) }
                 when (val c = message.content) {
                     is Content.Text -> Text(c.text)
                     is Content.EphemeralTimer -> Text(
@@ -1029,13 +1043,84 @@ private fun MessageBubble(
                 )
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                val text = (message.content as? Content.Text)?.text
-                if (text != null) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_edit)) }, onClick = { menu = false; onEdit(text) })
+                if (replyable(message)) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.conversation_reply)) },
+                        onClick = { menu = false; onReply() },
+                        modifier = Modifier.testTag("reply"),
+                    )
                 }
-                DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_for_everyone)) }, onClick = { menu = false; onDelete() })
+                if (message.outgoing) {
+                    val text = (message.content as? Content.Text)?.text
+                    if (text != null) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.conversation_edit)) }, onClick = { menu = false; onEdit(text) })
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_for_everyone)) }, onClick = { menu = false; onDelete() })
+                }
             }
         }
+    }
+}
+
+/** Vrai si l'on peut répondre à ce message : jamais à une vue unique ni à un changement de réglage. */
+private fun replyable(message: MessageView): Boolean = when (val c = message.content) {
+    is Content.Text -> true
+    is Content.Attachment -> !c.viewOnce
+    is Content.EphemeralTimer -> false
+}
+
+/** Citation au-dessus d'une réponse, calculée par le cœur : elle disparaît avec le message d'origine. */
+@Composable
+private fun Quote(quote: QuoteView) {
+    val what = when (val c = quote.content) {
+        is QuotedContent.Text -> c.excerpt
+        QuotedContent.Photo -> stringResource(R.string.conversation_photo)
+        QuotedContent.Voice -> stringResource(R.string.conversation_voice_message)
+        QuotedContent.File -> stringResource(R.string.conversation_quote_file)
+        QuotedContent.Unavailable -> stringResource(R.string.conversation_quote_gone)
+    }
+    val author = when {
+        quote.content == QuotedContent.Unavailable -> null
+        quote.outgoing -> stringResource(R.string.groups_you)
+        else -> quote.sender.ifEmpty { null }
+    }
+    Column(
+        Modifier
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("quote"),
+    ) {
+        if (author != null) Text(author, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text(what, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/**
+ * Rappel « réponse à… » au-dessus de la saisie. Lu dans l'historique affiché : si le message disparaît
+ * pendant la rédaction, son texte disparaît aussi d'ici (le cœur enverra alors sans référence).
+ */
+@Composable
+private fun ReplyBar(target: String?, history: List<MessageView>, onCancel: () -> Unit) {
+    if (target == null) return
+    val message = history.firstOrNull { it.id == target }
+    val what = when (val c = message?.content) {
+        is Content.Text -> c.text
+        is Content.Attachment -> when (c.kind) {
+            AttachmentType.IMAGE -> stringResource(R.string.conversation_photo)
+            AttachmentType.VOICE -> stringResource(R.string.conversation_voice_message)
+            AttachmentType.FILE -> stringResource(R.string.conversation_quote_file)
+        }
+        else -> stringResource(R.string.conversation_quote_gone)
+    }
+    Row(Modifier.padding(horizontal = 16.dp).testTag("reply-bar"), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(R.string.conversation_replying, what),
+            Modifier.weight(1f).testTag("reply-text"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = onCancel, modifier = Modifier.testTag("reply-cancel")) { Text(stringResource(R.string.common_cancel)) }
     }
 }
 
@@ -1193,6 +1278,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
     val group = model.groups.firstOrNull { it.id == groupId }
     val admin = model.groupMembers.any { it.me && it.admin }
     val input = remember { FieldHandle() }
+    var replying by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
@@ -1285,14 +1371,23 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                         ),
                         style = MaterialTheme.typography.labelSmall,
                     )
+                    entry.message.quote?.let { Quote(it) }
                     Text(text)
+                    TextButton(onClick = { replying = entry.message.id }, modifier = Modifier.testTag("group-reply")) {
+                        Text(stringResource(R.string.conversation_reply))
+                    }
                 }
             }
         }
+        ReplyBar(replying, model.groupHistory.map { it.message }) { replying = null }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { IncognitoField(input, stringResource(R.string.groups_message_hint), "group-input", multiLine = true) }
             Button(
-                onClick = { model.sendGroup(groupId, input.takeText()) },
+                onClick = {
+                    val text = input.takeText()
+                    model.sendGroup(groupId, text, replying)
+                    if (text.isNotBlank()) replying = null
+                },
                 enabled = !model.busy,
                 modifier = Modifier.testTag("group-send"),
             ) { Text(stringResource(R.string.common_send)) }

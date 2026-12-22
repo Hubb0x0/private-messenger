@@ -233,7 +233,7 @@ fn m1_a_crash_right_after_an_acknowledgement_loses_no_group_message() {
     );
     a.poll().unwrap();
     for t in ["un", "deux", "trois"] {
-        a.send_group_text(g.clone(), t.into()).unwrap();
+        a.send_group_text(g.clone(), t.into(), None).unwrap();
     }
     relay.crash_after_next_ack();
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

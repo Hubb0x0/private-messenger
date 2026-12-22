@@ -311,6 +311,12 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
 - **Tests** : l'interface est testée sur la JVM (Robolectric) avec un faux cœur ; le cœur réel est testé
   par la liaison Kotlin (tâche 19). L'APK n'a pas été exécuté sur un appareil ou un émulateur dans cet
   environnement (pas de virtualisation) : essai sur appareil réel requis avant toute diffusion.
+- **Réponses et citations** : la référence d'une réponse est choisie par l'expéditeur, donc non fiable.
+  Un contact peut répondre à n'importe quel message de la conversation, mais ne peut pas faire afficher
+  un texte qui n'y est pas : l'extrait vient toujours de l'historique local. Un identifiant porté par deux
+  messages n'est jamais cité. Une réponse apprend à son destinataire à quel message elle se rapporte,
+  rien au relais (même taille, même rythme). Reste possible : recopier soi-même un message éphémère dans
+  le texte d'une réponse, ou le photographier.
 - **Fonctions absentes** : dans les groupes, pièces jointes, messages vocaux et
   messages éphémères.
 - **Composants ajoutés par les bibliothèques** : `ProfileInstallReceiver` (androidx, protégé par la

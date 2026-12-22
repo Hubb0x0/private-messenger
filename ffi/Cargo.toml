@@ -38,3 +38,7 @@ workspace = true
 [[test]]
 name = "bindings"
 required-features = ["in-process-relay"]
+
+[[test]]
+name = "quotes"
+required-features = ["in-process-relay"]

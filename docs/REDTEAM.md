@@ -664,7 +664,26 @@ Module neuf, attaqué avant d'être livré (`core/tests/introductions.rs`).
 Non couvert : ce qu'un observateur du réseau déduit de la suite de messages d'une présentation (cinq
 messages de taille fixe, noyés dans le rythme du facteur en Discret) ; non simulé.
 
+### RT-23 — Message éphémère échu encore affiché (basse, corrigé)
+
+Trouvé en écrivant les citations (2026-12-22). Dans une conversation laissée ouverte, un message éphémère
+échu était bien effacé du coffre, mais restait **à l'écran** tant qu'aucun autre événement n'arrivait, et
+indéfiniment hors ligne. Une photo déjà ouverte restait aussi en mémoire.
+- **Gain de l'attaquant** : quelqu'un qui prend le téléphone déverrouillé, application ouverte, lit un
+  message qui devait avoir disparu.
+- **Correction** : `AppModel.dropExpired`, appelé après chaque relève, réussie ou non ; les images ouvertes
+  et le vocal en lecture suivent leur message.
+- **Test** : `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` (échec constaté avant la
+  correction).
+- **Reste** : l'affichage peut durer jusqu'à la relève suivante (période de `timing.pollMs`).
+
 ## Scénarios essayés sans faille trouvée
+
+- **Citation d'un message disparu** (2026-12-22) : faire survivre un message éphémère, supprimé ou à vue
+  unique dans la citation d'une réponse ; faire citer un message d'une autre conversation ; doubler un
+  identifiant pour tromper la citation ; cacher du texte par des marques de sens d'écriture. Refusés :
+  tests de `ffi/src/quote.rs`, `ffi/tests/quotes.rs`,
+  `the_quote_of_an_expired_message_is_gone_before_the_purge`.
 
 | Scénario | Ce qui a été tenté | Résultat | Test |
 |---|---|---|---|

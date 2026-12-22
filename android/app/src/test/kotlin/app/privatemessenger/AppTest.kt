@@ -20,6 +20,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import org.junit.Assert.assertArrayEquals
@@ -378,6 +380,96 @@ class AppTest {
         assertTrue(rule.onAllNodesWithTextCount("bonsoir") == 0)
     }
 
+    /** Appui long sur la bulle qui contient ce texte. */
+    private fun longPress(text: String) {
+        rule.onNodeWithText(text).performTouchInput { longClick() }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun a_reply_shows_a_quote_that_disappears_with_the_original() {
+        onboard()
+        val alice = addContact()
+        state.receive(alice, "on se voit ?", expiresAt = 1_700_000_300uL)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+
+        // Message reçu : on peut y répondre, mais ni le modifier ni le supprimer pour tous.
+        longPress("on se voit ?")
+        assertEquals(0, rule.onAllNodesWithTextCount("Modifier"))
+        assertEquals(0, rule.onAllNodesWithTextCount("Supprimer pour tous"))
+        click("reply")
+        rule.onNodeWithTag("reply-text").assertTextEquals("Réponse à : on se voit ?")
+        type("message-input", "oui")
+        click("send")
+        val original = state.histories.getValue(alice).first { !it.outgoing }.id
+        assertEquals(original, state.histories.getValue(alice).last().replyTo)
+        assertEquals(1, rule.onAllNodesWithTagCount("quote"))
+        assertEquals("rappel retiré après l'envoi", 0, rule.onAllNodesWithTagCount("reply-bar"))
+
+        // L'original disparaît (échéance, suppression) : son texte n'est plus nulle part à l'écran.
+        state.histories.getValue(alice).removeAll { it.id == original }
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Message d’origine indisponible").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithTextCount("on se voit ?"))
+        rule.onNodeWithText("oui").assertIsDisplayed()
+    }
+
+    /**
+     * Défaut trouvé en écrivant la citation : dans une conversation ouverte, un message éphémère échu
+     * restait à l'écran tant que rien d'autre n'arrivait, même hors ligne. Une photo ouverte aussi.
+     */
+    @Test
+    fun an_expired_message_leaves_the_screen_even_when_nothing_else_happens() {
+        for (offline in listOf(false, true)) {
+            if (!model.unlocked) onboard()
+            val alice = addContact(if (offline) "Alice2" else "Alice")
+            state.receive(alice, "bref", expiresAt = 1_700_000_300uL)
+            receiveImage(alice)
+            rule.onNodeWithText("bref").assertIsDisplayed()
+            click("image-open")
+            assertEquals(1, model.openedImages.size)
+            // Le coffre ne rend plus le message échu ; la relève ne rapporte rien (ou échoue).
+            state.histories.getValue(alice).clear()
+            state.pollFails = offline
+            rule.runOnUiThread { model.pollNow() }
+            rule.waitForIdle()
+            assertEquals(0, rule.onAllNodesWithTextCount("bref"))
+            assertTrue(model.openedImages.isEmpty())
+            state.pollFails = false
+            rule.runOnUiThread { model.back() }
+            rule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun a_message_that_vanishes_while_replying_leaves_no_text_in_the_reply_bar() {
+        onboard()
+        val alice = addContact()
+        state.receive(alice, "secret éphémère", expiresAt = 1_700_000_300uL)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        longPress("secret éphémère")
+        click("reply")
+        state.histories.getValue(alice).clear()
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("secret", substring = true)).fetchSemanticsNodes().size)
+        click("reply-cancel")
+        assertEquals(0, rule.onAllNodesWithTagCount("reply-bar"))
+    }
+
+    @Test
+    fun a_view_once_message_cannot_be_replied_to() {
+        onboard()
+        val alice = addContact()
+        receiveOnce(alice, AttachmentType.IMAGE, byteArrayOf(1))
+        rule.onNodeWithTag("message").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTagCount("reply"))
+    }
+
     @Test
     fun a_changed_key_blocks_sending_until_accepted() {
         onboard()
@@ -598,7 +690,7 @@ class AppTest {
     private fun receiveImage(contact: String, bytes: ByteArray = byteArrayOf(1, 2, 3)): String {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
-            id, false, 1_700_000_000uL, null, null,
+            id, false, 1_700_000_000uL, null, null, null,
             Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
@@ -681,7 +773,7 @@ class AppTest {
     private fun receiveVoice(contact: String, data: ByteArray = FakeVoiceCodec.message(7_200)): String {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
-            id, false, 1_700_000_000uL, null, null,
+            id, false, 1_700_000_000uL, null, null, null,
             Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
@@ -1195,7 +1287,7 @@ class AppTest {
         val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
         // Comme le cœur : ni l'événement ni l'historique ne portent le contenu d'une vue unique.
         val message = uniffi.pm_ffi.MessageView(
-            id, false, 1_700_000_000uL, null, null,
+            id, false, 1_700_000_000uL, null, null, null,
             Content.Attachment(kind, mime, null, ByteArray(0), true, false),
         )
         state.once[id] = bytes
@@ -1588,7 +1680,7 @@ class AppTest {
         val alice = addContact()
         val text = "voir https://exemple.test/photo.jpg et http://abcdefghijklmnop.onion/x www.exemple.test"
         val id = state.nextId()
-        val message = uniffi.pm_ffi.MessageView(id, false, 1_700_000_000uL, null, null, Content.Text(text))
+        val message = uniffi.pm_ffi.MessageView(id, false, 1_700_000_000uL, null, null, null, Content.Text(text))
         state.histories.getOrPut(alice) { mutableListOf() } += message
         state.events += uniffi.pm_ffi.MessengerEvent.Message(alice, message)
         val calls = state.calls.toList()
@@ -1734,7 +1826,7 @@ class AppTest {
 
         // Message d'un membre : affiché avec le nom qu'il s'est choisi, en texte simple.
         val text = "regardez https://exemple.test/x"
-        val incoming = uniffi.pm_ffi.MessageView(state.nextId(), false, 1_700_000_000uL, null, null, Content.Text(text))
+        val incoming = uniffi.pm_ffi.MessageView(state.nextId(), false, 1_700_000_000uL, null, null, null, Content.Text(text))
         state.groups.getValue(id).history += uniffi.pm_ffi.GroupMessageView("Bob", incoming)
         state.events += uniffi.pm_ffi.MessengerEvent.GroupMessage(id, 1u, incoming)
         rule.runOnUiThread { model.pollNow() }
@@ -1743,6 +1835,15 @@ class AppTest {
         val shown = node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single()
         assertTrue(shown.getLinkAnnotations(0, shown.length).isEmpty())
         rule.onNodeWithText("Bob", substring = true).assertIsDisplayed()
+
+        // Répondre à ce message : l'identifiant part avec le texte.
+        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("group-reply"))[1].performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("reply-text").assertTextContains(text, substring = true)
+        type("group-input", "vu")
+        click("group-send")
+        assertEquals(incoming.id, state.groups.getValue(id).history.last().message.replyTo)
+        assertEquals(0, rule.onAllNodesWithTagCount("reply-bar"))
 
         // Quitter : confirmation qui dit que les autres ne sont pas prévenus, puis tout disparaît.
         click("group-menu")

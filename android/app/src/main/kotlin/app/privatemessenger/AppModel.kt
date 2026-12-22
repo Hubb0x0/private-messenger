@@ -731,9 +731,9 @@ class AppModel(
     // --- Messages ---
 
     /** Envoie un texte. */
-    fun send(contact: String, text: String) {
+    fun send(contact: String, text: String, replyTo: String? = null) {
         if (text.isBlank()) return
-        act({ it.sendText(contact, text, null) })
+        act({ it.sendText(contact, text, replyTo) })
     }
 
     /** Modifie un message envoyé. */
@@ -993,9 +993,9 @@ class AppModel(
     fun removeGroupMember(group: String, index: UInt) = act({ it.removeMember(group, index) })
 
     /** Envoie un texte au groupe. */
-    fun sendGroup(group: String, text: String) {
+    fun sendGroup(group: String, text: String, replyTo: String? = null) {
         if (text.isBlank()) return
-        act({ it.sendGroupText(group, text) })
+        act({ it.sendGroupText(group, text, replyTo) })
     }
 
     /** Quitte un groupe : son état, sa boîte, son historique et son nom local disparaissent. */
@@ -1489,7 +1489,10 @@ class AppModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (backend === b) online = false
+            if (backend === b) {
+                online = false
+                dropExpired(b)
+            }
             return
         }
         if (backend !== b) return
@@ -1534,7 +1537,18 @@ class AppModel(
             // Une file a pu changer (rétablissement, renouvellement demandé par un contact, rotation).
             syncCourier(b)
             refresh(b)
+        } else {
+            dropExpired(b)
         }
+    }
+
+    /**
+     * Un message éphémère quitte l'écran à son échéance même si rien d'autre n'arrive : l'historique
+     * affiché est relu à chaque relève, réussie ou non, tant qu'il contient un message à échéance.
+     */
+    private suspend fun dropExpired(b: Backend) {
+        val shown = history + groupHistory.map { it.message }
+        if (shown.any { it.expiresAt != null }) refresh(b)
     }
 
     private fun startLoops(b: Backend) {
@@ -1648,6 +1662,10 @@ class AppModel(
         syncEpoch(b)
         if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()
+            // Une photo ouverte ou un vocal en lecture disparaît avec son message.
+            val present = history.mapTo(mutableSetOf()) { it.id }
+            openedImages = openedImages.filterKeys { it in present }
+            if (playing != null && playing !in present) stopVoice()
         }
         refreshGroups(b)
     }

@@ -513,6 +513,16 @@ Tor), dans son propre processus.
   discrets… » : les messages de groupe partent tout de suite, sans le rythme du facteur, donc le relais
   voit à quels moments un membre écrit (jamais le contenu ni la liste des membres). Dans un groupe :
   texte seulement (ni pièce jointe, ni message vocal, ni éphémère).
+- **Répondre à un message** (`pm_ffi::quote`) : appui long → « Répondre », dans une conversation comme
+  dans un groupe ; une barre montre à quoi l'on répond, avec « Annuler ». La réponse n'emporte que
+  l'identifiant du message d'origine (16 octets, déjà prévus dans le format de taille fixe) : **jamais sa
+  copie**. L'extrait (une ligne, 80 caractères au plus, sans caractère de contrôle ni marque de sens
+  d'écriture) est recalculé à chaque affichage à partir des messages encore présents : message échu,
+  supprimé ou inconnu → « Message d'origine indisponible ». Un message à vue unique ne se cite jamais ;
+  un média se cite par son genre seulement. À l'envoi, une référence à un message absent, à vue unique
+  ou d'une autre conversation est retirée (le texte part sans elle).
+- **Message éphémère échu** : il quitte l'écran à la relève suivante, même si rien n'arrive et même hors
+  ligne ; une photo ouverte ou un vocal en lecture disparaît avec lui.
 - **Sauvegarde chiffrée manuelle** (B4, `pm_core::backup`, §5.6) : Réglages → « Sauvegarde chiffrée
   (manuelle) », **désactivée par défaut** (un interrupteur à actionner à chaque visite de l'écran ; rien
   d'automatique, rien de programmé, aucun message réseau ne peut la déclencher). « Créer une sauvegarde »

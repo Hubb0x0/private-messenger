@@ -498,7 +498,8 @@ fn groups_through_the_binding() {
     assert_eq!(names, ["Alice", "Bob", "Carol"]);
     assert!(members[0].admin && members[2].me);
 
-    bob.send_group_text(g.clone(), "à tous".into()).unwrap();
+    bob.send_group_text(g.clone(), "à tous".into(), None)
+        .unwrap();
     for user in [&alice, &carol] {
         let events = user.poll().unwrap();
         let [
@@ -540,7 +541,9 @@ fn groups_through_the_binding() {
         carol.group_history(g.clone()).unwrap().is_empty(),
         "retirée : plus d'historique"
     );
-    alice.send_group_text(g.clone(), "réponse".into()).unwrap();
+    alice
+        .send_group_text(g.clone(), "réponse".into(), None)
+        .unwrap();
     bob.poll().unwrap();
     let history = bob.group_history(g.clone()).unwrap();
     assert_eq!(history.len(), 2);

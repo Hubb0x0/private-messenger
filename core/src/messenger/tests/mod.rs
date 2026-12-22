@@ -6,7 +6,7 @@ use super::relay_ops::random_auth;
 use super::state::{SendQueue, Spare, Upkeep};
 use super::*;
 use crate::handshake::Handshake;
-use crate::message::{Body, MessageId, VERSION};
+use crate::message::{AttachmentInfo, AttachmentKind, Body, MessageId, VERSION};
 use crate::secrets::QueueKey;
 use crate::snapshot::{Reader, Writer};
 use zeroize::Zeroizing;
@@ -594,5 +594,47 @@ fn the_saved_introducer_name_is_bounded_exactly() {
             Ok(back) => assert!(accepted && back.introduced_by == Some(name)),
             Err(e) => assert!(!accepted && matches!(e, Error::Corrupted)),
         }
+    }
+}
+
+/// Relit un contact enregistré : `Some` s'il est accepté, `None` s'il est refusé comme corrompu.
+fn reread(contact: &Contact) -> Option<Contact> {
+    let mut w = Writer::new();
+    contact.write(&mut w).unwrap();
+    let bytes = w.finish().unwrap();
+    match Contact::read(&mut Reader::new(&bytes).unwrap()) {
+        Ok(back) => Some(back),
+        Err(e) => {
+            assert!(matches!(e, Error::Corrupted));
+            None
+        }
+    }
+}
+
+/// Nom d'un contact et nombre de pièces jointes en cours : la limite exacte est relue, une unité de
+/// plus est refusée.
+#[test]
+fn the_saved_contact_is_bounded_exactly() {
+    for (extra, accepted) in [(0, true), (1, false)] {
+        let mut named = ready_contact(1);
+        named.name = "x".repeat(MAX_NAME_LEN.saturating_add(extra));
+        let back = reread(&named);
+        assert_eq!(back.is_some(), accepted, "nom, dépassement {extra}");
+        assert!(back.is_none_or(|b| b.name == named.name));
+
+        let mut receiving = ready_contact(1);
+        let info = AttachmentInfo::new(AttachmentKind::Image, 10, "image/jpeg", None).unwrap();
+        for _ in 0..MAX_INCOMING_ATTACHMENTS.saturating_add(extra) {
+            let id = MessageId::random().unwrap();
+            receiving.incoming.push(super::state::Incoming {
+                header: AppMessage::new(id, None, 0, Body::Attachment(info.clone())).unwrap(),
+                info: info.clone(),
+                next: 0,
+                data: Vec::new(),
+            });
+        }
+        let back = reread(&receiving);
+        assert_eq!(back.is_some(), accepted, "pièces, dépassement {extra}");
+        assert!(back.is_none_or(|b| b.incoming.len() == MAX_INCOMING_ATTACHMENTS));
     }
 }

@@ -103,6 +103,10 @@
     <string name="conversation_ephemeral_disabled">Messages éphémères désactivés</string>
     <string name="conversation_ephemeral_set">Messages éphémères : %1$s</string>
     <string name="conversation_time_expires">%1$s · s\'efface à %2$s</string>
+    <string name="conversation_reply">Répondre</string>
+    <string name="conversation_replying">Réponse à : %1$s</string>
+    <string name="conversation_quote_gone">Message d’origine indisponible</string>
+    <string name="conversation_quote_file">Fichier</string>
     <string name="conversation_edit">Modifier</string>
     <string name="conversation_delete_for_everyone">Supprimer pour tous</string>
     <string name="conversation_photo">Photo</string>

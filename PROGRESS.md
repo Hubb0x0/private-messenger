@@ -1906,3 +1906,23 @@ Fichiers touchés : `scripts/emulator-{setup,run,start,relays}.sh`, `scripts/and
 Défauts trouvés en préparant : `emulator-relays.sh down` pouvait effacer la clé d'un vrai relais hébergé
 sur la même machine ; `emulator-start.sh stop` arrêtait n'importe quel émulateur sur ces ports ; un échec du
 démarrage des relais passait inaperçu.
+
+
+# Nouvelle consigne du propriétaire (2026-12-22) — petits ajouts, puis modules
+
+Remplace « aucune nouvelle fonction avant la fin ». D'abord finir : mutants, boucle complète, paquet
+d'essai téléphone + tablette. Règles communes : la sécurité et l'anonymat d'abord, l'option la plus
+prudente en cas de doute (DECISIONS) ; tests vus en échec ; boucle complète ; fuzzing des nouveaux
+formats ; mutants sur le nouveau code ; ce qu'un attaquant gagne dans THREAT_MODEL et REDTEAM, avec un
+test d'attaque par module. Un module qui affaiblit l'application de base, même désactivé, est arrêté.
+Après trois échecs sur un point : noté, puis suivant.
+
+- **Partie 1, sur `claude/redteam`** : [x] répondre à un message (vérifié en local, CI et
+  émulateur à faire) ; [ ] désactiver l'envoi de vocaux ;
+  [ ] photos et vocaux dans les groupes. Rapport.
+- **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
+  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
+  puis un tableau « garder / améliorer / abandonner ».
+- **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
+  sauvegarde cloud.

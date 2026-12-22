@@ -15,6 +15,8 @@ import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.GroupMessageView
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.QuoteView
+import uniffi.pm_ffi.QuotedContent
 import uniffi.pm_ffi.MessengerEvent
 import uniffi.pm_ffi.MessengerException
 import uniffi.pm_ffi.PushService
@@ -77,6 +79,9 @@ class FakeState {
     /** Appels au cœur qui touchent au réseau, dans l'ordre. */
     val calls = mutableListOf<String>()
 
+    /** La relève échoue (facteur injoignable). */
+    var pollFails = false
+
     /** Présentations de contacts en cours. */
     val introductions = mutableListOf<IntroductionView>()
 
@@ -92,8 +97,8 @@ class FakeState {
     }
 
     /** Message entrant (livré à la prochaine relève). */
-    fun receive(contact: String, text: String) {
-        val m = MessageView(nextId(), false, 1_700_000_000uL, null, null, Content.Text(text))
+    fun receive(contact: String, text: String, expiresAt: ULong? = null) {
+        val m = MessageView(nextId(), false, 1_700_000_000uL, expiresAt, null, null, Content.Text(text))
         histories.getOrPut(contact) { mutableListOf() } += m
         events += MessengerEvent.Message(contact, m)
     }
@@ -175,7 +180,18 @@ class FakeBackend(private val s: FakeState) : Backend {
         list[i] = list[i].copy(content = Content.Text(text))
     }
 
-    override fun history(contact: String): List<MessageView> = open().histories[contact].orEmpty().toList()
+    // Citation recalculée à chaque lecture, comme dans le cœur (texte seulement, ici).
+    override fun history(contact: String): List<MessageView> {
+        val list = open().histories[contact].orEmpty().toList()
+        return list.map { m -> m.copy(quote = m.replyTo?.let { quoteOf(list, "", it) }) }
+    }
+
+    private fun quoteOf(list: List<MessageView>, sender: String, target: String): QuoteView {
+        val m = list.firstOrNull { it.id == target }
+        val text = (m?.content as? Content.Text)?.text
+            ?: return QuoteView(false, "", QuotedContent.Unavailable)
+        return QuoteView(m.outgoing, sender, QuotedContent.Text(text.take(80)))
+    }
 
     override fun inactivityLimit(): UInt? = open().inactivity
 
@@ -183,6 +199,7 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun poll(): List<MessengerEvent> {
         open().calls += "poll"
+        if (s.pollFails) throw MessengerException.Network()
         return s.events.toList().also { s.events.clear() }
     }
 
@@ -249,13 +266,14 @@ class FakeBackend(private val s: FakeState) : Backend {
         return s.contacts.isNotEmpty()
     }
 
-    override fun sendText(contact: String, text: String, replyTo: String?): String = add(contact, Content.Text(text))
+    override fun sendText(contact: String, text: String, replyTo: String?): String =
+        add(contact, Content.Text(text), replyTo)
 
-    private fun add(contact: String, content: Content): String {
+    private fun add(contact: String, content: Content, replyTo: String? = null): String {
         val c = open().contacts.firstOrNull { it.id == contact } ?: throw MessengerException.NotFound()
         if (c.identityChanged) throw MessengerException.IdentityChanged()
         val id = s.nextId()
-        s.histories.getOrPut(contact) { mutableListOf() } += MessageView(id, true, 1_700_000_000uL, null, null, content)
+        s.histories.getOrPut(contact) { mutableListOf() } += MessageView(id, true, 1_700_000_000uL, null, replyTo, null, content)
         return id
     }
 
@@ -272,7 +290,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         if (phrase != BACKUP_PHRASE) throw MessengerException.WrongCredentials()
         val id = s.nextId()
         s.archives += uniffi.pm_ffi.ArchiveView(id, "Alice")
-        s.histories[id] = mutableListOf(MessageView(s.nextId(), false, 1_700_000_000uL, null, null, Content.Text("ancien message")))
+        s.histories[id] = mutableListOf(MessageView(s.nextId(), false, 1_700_000_000uL, null, null, null, Content.Text("ancien message")))
         return 1u
     }
 
@@ -438,11 +456,11 @@ class FakeBackend(private val s: FakeState) : Backend {
         s.calls += "removeMember"
     }
 
-    override fun sendGroupText(group: String, text: String): String {
+    override fun sendGroupText(group: String, text: String, replyTo: String?): String {
         val g = group(group)
         s.calls += "sendGroupText"
         val id = s.nextId()
-        g.history += GroupMessageView("", MessageView(id, true, 1_700_000_000uL, null, null, Content.Text(text)))
+        g.history += GroupMessageView("", MessageView(id, true, 1_700_000_000uL, null, replyTo, null, Content.Text(text)))
         return id
     }
 

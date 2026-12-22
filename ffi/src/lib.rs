@@ -34,6 +34,8 @@ use zeroize::Zeroizing;
 mod courier;
 use courier::MessengerLink;
 pub use courier::{CourierChannel, CourierMode, CourierService, CourierTick};
+mod quote;
+pub use quote::{MAX_EXCERPT_CHARS, QuoteView, QuotedContent};
 mod measure;
 pub use measure::{PowMeasure, measure_pow};
 mod voice;
@@ -239,6 +241,9 @@ pub struct MessageView {
     pub expires_at: Option<u64>,
     /// Message auquel il répond (hex).
     pub reply_to: Option<String>,
+    /// Citation à afficher, recalculée depuis l'historique (voir [`QuoteView`]) : `None` si ce n'est pas
+    /// une réponse. Toujours `None` dans un événement.
+    pub quote: Option<QuoteView>,
     /// Contenu.
     pub content: Content,
 }
@@ -635,6 +640,7 @@ fn view(
         at,
         expires_at: message.expires_at(at),
         reply_to: message.reply_to().map(|r| hex(r.as_bytes())),
+        quote: None,
         content,
     })
 }
@@ -816,6 +822,45 @@ impl Inner {
     /// Traduit un événement et tient l'historique à jour.
     fn record(&mut self, event: Event, at: u64) -> Result<Option<MessengerEvent>> {
         record_event(&self.store, &self.messenger, event, at)
+    }
+}
+
+impl Inner {
+    /// Messages encore présents d'une conversation, sans auteur (chaîne vide).
+    fn conversation(&self, contact: &ContactId) -> Result<Vec<(String, MessageView)>> {
+        Ok(self
+            .store
+            .messages(contact, now())?
+            .iter()
+            .filter_map(|m| view(&m.message, m.outgoing, m.at, m.attachment.as_deref()))
+            .map(|m| (String::new(), m))
+            .collect())
+    }
+
+    /// Messages encore présents d'un groupe, avec le nom affiché par leur auteur.
+    fn group_conversation(&self, group: &GroupId) -> Result<Vec<(String, MessageView)>> {
+        Ok(self
+            .store
+            .group_messages(group)?
+            .into_iter()
+            .filter_map(|m| view(&m.message, m.outgoing, m.at, None).map(|v| (m.sender, v)))
+            .collect())
+    }
+
+    fn quotable(&self, contact: &ContactId, target: &MessageId) -> Result<bool> {
+        let shown = self.conversation(contact)?;
+        Ok(quote::is_quotable(
+            shown.iter().map(|(_, m)| m),
+            &hex(target.as_bytes()),
+        ))
+    }
+
+    fn quotable_in_group(&self, group: &GroupId, target: &MessageId) -> Result<bool> {
+        let shown = self.group_conversation(group)?;
+        Ok(quote::is_quotable(
+            shown.iter().map(|(_, m)| m),
+            &hex(target.as_bytes()),
+        ))
     }
 }
 
@@ -1240,7 +1285,9 @@ impl PrivateMessenger {
             .map(|a| a.relay().as_str().to_owned()))
     }
 
-    /// Envoie un texte (durée éphémère de la conversation appliquée). Renvoie son identifiant.
+    /// Envoie un texte (durée éphémère de la conversation appliquée), éventuellement en réponse à un
+    /// message de **cette** conversation. Si ce message n'existe plus, ou est à vue unique, le texte part
+    /// sans référence. Renvoie son identifiant.
     pub fn send_text(
         &self,
         contact: String,
@@ -1250,6 +1297,10 @@ impl PrivateMessenger {
         let c = contact_id(&contact)?;
         let reply = reply_to.as_deref().map(message_id).transpose()?;
         self.run(|i| {
+            let reply = match reply {
+                Some(r) if i.quotable(&c, &r)? => Some(r),
+                _ => None,
+            };
             let m = i.messenger.compose(&c, Body::Text(text), reply)?;
             i.send_and_record(&c, &m)?;
             Ok(hex(m.id().as_bytes()))
@@ -1425,12 +1476,9 @@ impl PrivateMessenger {
     pub fn history(&self, contact: String) -> Result<Vec<MessageView>> {
         let c = contact_id(&contact)?;
         let inner = self.lock()?;
-        Ok(inner
-            .store
-            .messages(&c, now())?
-            .iter()
-            .filter_map(|m| view(&m.message, m.outgoing, m.at, m.attachment.as_deref()))
-            .collect())
+        let mut shown = inner.conversation(&c)?;
+        quote::resolve(&mut shown);
+        Ok(shown.into_iter().map(|(_, m)| m).collect())
     }
 
     /// Numéro de sécurité de la conversation.
@@ -1745,11 +1793,22 @@ impl PrivateMessenger {
         })
     }
 
-    /// Envoie un texte au groupe. Renvoie son identifiant.
-    pub fn send_group_text(&self, group: String, text: String) -> Result<String> {
+    /// Envoie un texte au groupe, éventuellement en réponse à un message de **ce** groupe (même règle
+    /// que [`PrivateMessenger::send_text`]). Renvoie son identifiant.
+    pub fn send_group_text(
+        &self,
+        group: String,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<String> {
         let g = group_id(&group)?;
+        let reply = reply_to.as_deref().map(message_id).transpose()?;
         self.run(|i| {
-            let m = AppMessage::new(MessageId::random()?, None, 0, Body::Text(text))?;
+            let reply = match reply {
+                Some(r) if i.quotable_in_group(&g, &r)? => Some(r),
+                _ => None,
+            };
+            let m = AppMessage::new(MessageId::random()?, reply, 0, Body::Text(text))?;
             i.messenger
                 .send_group(&mut Durable::new(i.link.as_mut(), &i.store), &g, &m)?;
             let id = hex(m.id().as_bytes());
@@ -1785,16 +1844,11 @@ impl PrivateMessenger {
     pub fn group_history(&self, group: String) -> Result<Vec<GroupMessageView>> {
         let g = group_id(&group)?;
         let inner = self.lock()?;
-        Ok(inner
-            .store
-            .group_messages(&g)?
+        let mut shown = inner.group_conversation(&g)?;
+        quote::resolve(&mut shown);
+        Ok(shown
             .into_iter()
-            .filter_map(|m| {
-                view(&m.message, m.outgoing, m.at, None).map(|message| GroupMessageView {
-                    sender: m.sender,
-                    message,
-                })
-            })
+            .map(|(sender, message)| GroupMessageView { sender, message })
             .collect())
     }
 
@@ -1960,5 +2014,61 @@ mod tests {
         assert!(store.messages(&gone, 2).unwrap().is_empty());
         assert_eq!(store.messages(&kept, 2).unwrap().len(), 1);
         assert!(read_counter(&store, EPOCH_PREF).unwrap() > epoch);
+    }
+
+    /// Un message échu n'est plus cité ni citable, même si la purge n'est pas encore passée ; la réponse,
+    /// elle, reste.
+    #[cfg(feature = "in-process-relay")]
+    #[test]
+    fn the_quote_of_an_expired_message_is_gone_before_the_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let messenger = PrivateMessenger::create_in_process(
+            dir.path().to_str().unwrap().to_owned(),
+            b"p".to_vec(),
+            vec![1; 32],
+            InProcessRelay::new().unwrap(),
+        )
+        .unwrap();
+        let inner = messenger.lock().unwrap();
+        let contact = ContactId::random().unwrap();
+        let (gone, alive) = (MessageId::random().unwrap(), MessageId::random().unwrap());
+        let at = now().saturating_sub(400);
+        let save = |id: MessageId, reply: Option<MessageId>, secs: u32, text: &str| {
+            let message = AppMessage::new(id, reply, secs, Body::Text(text.into())).unwrap();
+            inner
+                .store
+                .save_message(&StoredMessage {
+                    contact: contact.clone(),
+                    outgoing: false,
+                    at,
+                    expires_at: message.expires_at(at),
+                    message,
+                    attachment: None,
+                })
+                .unwrap();
+        };
+        save(gone, None, 300, "secret éphémère");
+        save(alive, None, 100_000, "encore là");
+        save(MessageId::random().unwrap(), Some(gone), 0, "réponse 1");
+        save(MessageId::random().unwrap(), Some(alive), 0, "réponse 2");
+        assert!(!inner.quotable(&contact, &gone).unwrap());
+        assert!(inner.quotable(&contact, &alive).unwrap());
+        drop(inner);
+        let history = messenger.history(hex(contact.as_bytes())).unwrap();
+        assert_eq!(history.len(), 3, "le message échu n'est plus rendu");
+        assert!(!format!("{history:?}").contains("secret"));
+        let quotes: Vec<_> = history
+            .iter()
+            .filter_map(|m| m.quote.as_ref().map(|q| q.content.clone()))
+            .collect();
+        assert_eq!(
+            quotes,
+            [
+                QuotedContent::Unavailable,
+                QuotedContent::Text {
+                    excerpt: "encore là".into()
+                }
+            ]
+        );
     }
 }

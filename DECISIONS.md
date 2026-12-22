@@ -2283,3 +2283,14 @@ détaille chaque tâche, plutôt que des états intermédiaires jamais compilés
 - Les relais d'essai prennent leur propre nom de projet Docker : `emulator-relays.sh down` efface les
   volumes et aurait détruit la clé d'un vrai relais lancé depuis le même dépôt sous le nom `pm-relay`.
 - `emulator-start.sh` n'arrête plus que ses propres émulateurs.
+
+## 2026-12-22 — Répondre à un message : la citation n'est jamais transmise ni enregistrée
+
+- Choix : n'envoyer que l'identifiant du message d'origine, et recalculer l'extrait à l'affichage. Autre
+  possibilité écartée : joindre l'extrait à la réponse (comme le font d'autres messageries) ; la copie
+  survivrait au message éphémère, chez les deux personnes, et permettrait d'inventer une citation.
+- Conséquence acceptée : après la disparition de l'original, la réponse affiche « Message d'origine
+  indisponible ».
+- Une référence invalide à l'envoi est retirée sans erreur : refuser l'envoi ferait perdre le texte tapé
+  parce qu'un message vient d'expirer.
+- `Messenger::add_member` et la réception d'un commit partagent `has_room` : même borne, testée exactement.

@@ -559,3 +559,15 @@ fn a_group_whose_box_is_already_moving_asks_for_no_spare() {
         assert!(bob.groups.groups[&g].spare.as_ref().unwrap().urgent);
     }
 }
+
+/// La taille maximale exacte d'un groupe est admise, un membre de plus est refusé (à l'ajout par
+/// l'administrateur comme à la réception de son commit).
+#[test]
+fn a_group_is_full_at_exactly_its_maximum() {
+    use super::membership::has_room;
+    assert!(has_room(MAX_GROUP_MEMBERS - 1, 1));
+    assert!(!has_room(MAX_GROUP_MEMBERS, 1));
+    assert!(has_room(MAX_GROUP_MEMBERS, 0));
+    assert!(has_room(MAX_GROUP_MEMBERS - 2, 2));
+    assert!(!has_room(MAX_GROUP_MEMBERS - 1, 2));
+}

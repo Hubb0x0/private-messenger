@@ -76,6 +76,11 @@ pub(super) fn allowed_in_group(m: &AppMessage) -> bool {
         )
 }
 
+/// Vrai si `adds` nouveaux membres tiennent dans un groupe qui en compte `members`.
+pub(super) fn has_room(members: usize, adds: usize) -> bool {
+    members.saturating_add(adds) <= MAX_GROUP_MEMBERS
+}
+
 /// Vérifie l'état d'un groupe rejoint ou modifié : taille bornée, administrateur présent, carte valide
 /// pour chaque membre.
 fn group_is_sound(mls: &MlsGroup) -> bool {
@@ -268,7 +273,7 @@ impl Messenger {
         if !is_admin(&state.mls) {
             return Err(Error::NotAdmin);
         }
-        if state.mls.members().count() >= MAX_GROUP_MEMBERS {
+        if !has_room(state.mls.members().count(), 1) {
             return Err(Error::GroupFull);
         }
         let kp = groups.received.remove(contact).ok_or(Error::NotFound)?;
@@ -526,9 +531,7 @@ impl Messenger {
                 let sound_adds = commit.add_proposals().all(|p| {
                     MemberCard::of_leaf(p.add_proposal().key_package().leaf_node()).is_some()
                 });
-                if !sound_adds
-                    || state.mls.members().count().saturating_add(adds) > MAX_GROUP_MEMBERS
-                {
+                if !sound_adds || !has_room(state.mls.members().count(), adds) {
                     return;
                 }
                 let removed: Vec<u32> = commit
