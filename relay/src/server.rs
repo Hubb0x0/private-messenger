@@ -3,14 +3,16 @@
 //! En production, le relais écoute en local et n'est joignable que par son service onion Tor
 //! (tâche 12) : il ne voit jamais l'adresse IP des clients, et n'en lit ni n'en conserve aucune.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pm_admission::{Proof, Registry, usable_slots};
 use pm_proto::pow::PowLedger;
-use pm_proto::{BLOCK_LEN, ErrorCode, Response, SMALL_BLOCK_LEN, SignedCommand, command_block_len};
+use pm_proto::{
+    BLOCK_LEN, ErrorCode, RecvId, Response, SMALL_BLOCK_LEN, SignedCommand, command_block_len,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -38,55 +40,8 @@ pub fn current_hour() -> u64 {
         .unwrap_or(0)
 }
 
-/// Registre des connexions ouvertes (parade RT-21). Il ne contient aucune donnée sur les clients :
-/// un numéro d'ordre local et de quoi fermer la connexion.
-///
-/// Une connexion est « muette » tant qu'aucune de ses commandes n'a été acceptée. Quand le relais est
-/// plein, la plus ancienne muette cède sa place au nouveau venu ; une connexion qui a fait accepter une
-/// commande (donc possède une file, créée contre une preuve de travail) n'est jamais évincée.
-#[derive(Debug, Default)]
-struct Registry {
-    next: u64,
-    open: usize,
-    /// Connexions muettes, par ordre d'arrivée.
-    silent: BTreeMap<u64, oneshot::Sender<()>>,
-    /// Connexions évincées dont la tâche n'a pas encore fini : leur place est déjà rendue.
-    evicted: BTreeSet<u64>,
-}
-
-impl Registry {
-    /// Enregistre une connexion. `None` : relais plein de connexions qui ont fait leurs preuves.
-    fn admit(&mut self, max: usize) -> Option<(u64, oneshot::Receiver<()>)> {
-        if self.open >= max {
-            // Le signal ferme la connexion évincée ; sa place est rendue tout de suite.
-            let (old, signal) = self.silent.pop_first()?;
-            let _ = signal.send(());
-            self.evicted.insert(old);
-            self.open = self.open.saturating_sub(1);
-        }
-        let id = self.next;
-        self.next = self.next.wrapping_add(1);
-        let (tx, rx) = oneshot::channel();
-        self.silent.insert(id, tx);
-        self.open = self.open.saturating_add(1);
-        Some((id, rx))
-    }
-
-    /// Première commande acceptée : la connexion ne peut plus être évincée.
-    fn proven(&mut self, id: u64) -> Option<oneshot::Sender<()>> {
-        self.silent.remove(&id)
-    }
-
-    /// Fin d'une connexion. C'est le registre, sous son verrou, qui sait si sa place a déjà été
-    /// rendue par [`Registry::admit`] : la tâche de la connexion ne peut pas le savoir sans course
-    /// (l'éviction peut arriver entre sa fin et cet appel).
-    fn close(&mut self, id: u64) {
-        self.silent.remove(&id);
-        if !self.evicted.remove(&id) {
-            self.open = self.open.saturating_sub(1);
-        }
-    }
-}
+/// Places du relais (red team RT-21) : voir [`pm_admission`].
+type Slots = Mutex<Registry<RecvId, oneshot::Sender<()>>>;
 
 /// Ouvre l'écoute et renvoie l'adresse effective et la future du serveur (à exécuter).
 pub async fn bind(
@@ -106,27 +61,6 @@ pub async fn bind(
     Ok((addr, serve(listener, state, idle, max)))
 }
 
-/// Descripteurs gardés pour autre chose que les connexions (écoute, sortie, marge).
-const RESERVED_DESCRIPTORS: usize = 64;
-
-/// Nombre de places réellement utilisables : jamais plus que ce que le système laisse ouvrir. Sinon
-/// les descripteurs manqueraient avant que le relais se sache plein, et l'éviction des connexions
-/// muettes (RT-21) ne se déclencherait pas. `limits` : contenu de `/proc/self/limits`, s'il est lisible.
-fn usable_slots(configured: usize, limits: Option<&str>) -> usize {
-    let soft = limits.and_then(|text| {
-        text.lines()
-            .find_map(|l| l.strip_prefix("Max open files"))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|v| v.parse::<usize>().ok())
-    });
-    match soft {
-        Some(soft) => configured
-            .min(soft.saturating_sub(RESERVED_DESCRIPTORS))
-            .max(1),
-        None => configured,
-    }
-}
-
 async fn serve(listener: TcpListener, state: Arc<Mutex<RelayState>>, idle: Duration, max: usize) {
     // Expiration périodique (TTL des blobs, files inactives).
     let sweeper = Arc::clone(&state);
@@ -140,7 +74,7 @@ async fn serve(listener: TcpListener, state: Arc<Mutex<RelayState>>, idle: Durat
         }
     });
 
-    let registry = Arc::new(Mutex::new(Registry::default()));
+    let registry = Arc::new(Mutex::new(Registry::new(max)));
     loop {
         // L'adresse du pair renvoyée par `accept` est ignorée immédiatement : jamais lue ni stockée.
         let Ok((stream, _)) = listener.accept().await else {
@@ -148,18 +82,17 @@ async fn serve(listener: TcpListener, state: Arc<Mutex<RelayState>>, idle: Durat
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let Some((id, evict)) = registry.lock().ok().and_then(|mut r| r.admit(max)) else {
-            // Plein de connexions prouvées : fermeture immédiate, sans `Hello`.
-            continue;
+        // Toujours admis : plein, le relais ferme une autre connexion en lâchant son signal.
+        let (signal, evicted) = oneshot::channel();
+        let Ok(id) = registry.lock().map(|mut r| r.admit(signal)) else {
+            return;
         };
         let state = Arc::clone(&state);
         let registry = Arc::clone(&registry);
         tokio::spawn(async move {
             tokio::select! {
                 _ = handle_connection(stream, state, idle, id, &registry) => {}
-                // Le signal n'arrive que par l'éviction ; l'émetteur lâché (connexion prouvée) ne
-                // ferme rien.
-                _ = evict => {}
+                _ = evicted => {}
             }
             if let Ok(mut r) = registry.lock() {
                 r.close(id);
@@ -173,7 +106,7 @@ async fn handle_connection(
     state: Arc<Mutex<RelayState>>,
     idle: Duration,
     id: u64,
-    registry: &Mutex<Registry>,
+    registry: &Slots,
 ) -> Result<(), ()> {
     let (nonce, pow_bits) = {
         let mut st = state.lock().map_err(|_| ())?;
@@ -191,9 +124,6 @@ async fn handle_connection(
     let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     // Preuves de travail déjà consommées dans cette session (rejeu refusé, red team RT-01).
     let mut ledger = PowLedger::new();
-    // Garde l'émetteur d'éviction en vie une fois la connexion prouvée (sinon le lâcher réveillerait
-    // la tâche).
-    let mut keep = None;
     loop {
         // Le début du bloc (version et code) fixe sa taille : petite pour une commande de contrôle,
         // grande pour un dépôt. Rien d'autre n'est lu d'un bloc de version ou de code inconnus.
@@ -216,19 +146,37 @@ async fn handle_connection(
         let Some(Ok(cmd)) = buf.get(..len).map(SignedCommand::decode) else {
             return refuse_malformed(&mut stream, idle).await;
         };
-        let response = if ledger.admit(&nonce, &cmd) {
-            state
-                .lock()
-                .map_err(|_| ())?
-                .handle(&cmd, &nonce, current_hour())
+        let (response, proof) = if ledger.admit(&nonce, &cmd) {
+            let mut st = state.lock().map_err(|_| ())?;
+            // Avant la commande : une destruction (`DEL`) oublie la file.
+            let owner = st.queue_of(cmd.command());
+            let response = st.handle(&cmd, &nonce, current_hour());
+            let proof = proof_of(&cmd, &response, owner);
+            (response, proof)
         } else {
-            Response::Err(ErrorCode::Refused)
+            (Response::Err(ErrorCode::Refused), None)
         };
-        if keep.is_none() && !matches!(response, Response::Err(_)) {
-            keep = registry.lock().map_err(|_| ())?.proven(id);
+        if let Some(proof) = proof {
+            registry.lock().map_err(|_| ())?.accepted(id, proof);
         }
         // La taille de la réponse dépend de la commande seule (toute réponse à une relève est grande).
         write_block(&mut stream, &response, cmd.command().response_len(), idle).await?;
+    }
+}
+
+/// Ce qui protège la connexion après cette réponse (RT-21) : la file dont le client a signé la commande
+/// (celle qu'il vient de créer, pour `NEW`), ou la preuve de travail d'un dépôt non signé. Rien si la
+/// commande a été refusée.
+fn proof_of(
+    cmd: &SignedCommand,
+    response: &Response,
+    owner: Option<RecvId>,
+) -> Option<Proof<RecvId>> {
+    match response {
+        Response::Err(_) => None,
+        Response::Ids { recv_id, .. } => Some(Proof::Key(*recv_id)),
+        _ if cmd.is_unsigned() => Some(Proof::Paid),
+        _ => owner.map(Proof::Key),
     }
 }
 
@@ -265,69 +213,69 @@ async fn write_block(
 
 #[cfg(test)]
 mod tests {
+    // Code de test uniquement (politique de clippy.toml).
+    #![allow(clippy::unwrap_used)]
+
+    use pm_proto::{AuthKey, Blob, Command, QueueLifetime, SendId, SessionNonce};
+
     use super::*;
 
+    /// Règle de protection (RT-21) : les deux identifiants d'une file ne donnent qu'un seul droit, un
+    /// dépôt non signé ne protège que sa connexion, un refus ne protège rien.
     #[test]
-    fn slots_never_exceed_what_the_system_lets_us_open() {
-        let limits = "Limit                     Soft Limit           Hard Limit           Units\n\
-                      Max cpu time              unlimited            unlimited            seconds\n\
-                      Max open files            1024                 524288               files\n";
-        assert_eq!(usable_slots(16_384, Some(limits)), 960);
-        assert_eq!(usable_slots(100, Some(limits)), 100);
-        assert_eq!(
-            usable_slots(16_384, Some("Max open files unlimited unlimited files")),
-            16_384
+    fn a_queue_counts_once_whatever_the_command_and_a_refusal_protects_nothing() {
+        let mut st = RelayState::new(crate::state::Limits {
+            pow_bits: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let nonce = SessionNonce::from_bytes([1; 32]);
+        let (owner, sender) = (
+            AuthKey::from_seed(&mut [2; 32]),
+            AuthKey::from_seed(&mut [3; 32]),
         );
-        assert_eq!(usable_slots(16_384, Some("Max open files 10 10 files")), 1);
-        assert_eq!(usable_slots(16_384, None), 16_384);
-        assert_eq!(usable_slots(16_384, Some("illisible")), 16_384);
-    }
+        let mut run = |cmd: SignedCommand| {
+            let queue = st.queue_of(cmd.command());
+            let response = st.handle(&cmd, &nonce, 0);
+            (proof_of(&cmd, &response, queue), response)
+        };
+        let signed = |c: Command, k: &AuthKey| SignedCommand::sign(c, k, &nonce);
 
-    #[test]
-    fn a_full_registry_evicts_the_oldest_silent_connection_only() {
-        let mut r = Registry::default();
-        let (a, mut a_rx) = r.admit(2).unwrap();
-        let (b, mut b_rx) = r.admit(2).unwrap();
-        // `a` fait ses preuves : c'est `b`, la seule muette, qui cède.
-        let keep = r.proven(a);
-        assert!(keep.is_some());
-        let (c, mut c_rx) = r.admit(2).unwrap();
-        assert!(a_rx.try_recv().is_err());
-        assert!(b_rx.try_recv().is_ok());
-        r.close(b);
-        assert_eq!(r.open, 2);
-        // Plus aucune muette après les preuves de `c` : refus, personne n'est évincé.
-        let keep_c = r.proven(c);
-        assert!(r.admit(2).is_none());
-        assert!(c_rx.try_recv().is_err());
-        assert_eq!(r.open, 2);
-        // Une fin normale rend la place.
-        r.close(a);
-        assert_eq!(r.open, 1);
-        assert!(r.admit(2).is_some());
-        drop((keep, keep_c));
-    }
+        let new = Command::New {
+            recipient_pub: owner.public(),
+            lifetime: QueueLifetime::Relay,
+        };
+        let (proof, response) = run(signed(new, &owner));
+        let Response::Ids { recv_id, send_id } = response else {
+            unreachable!()
+        };
+        let ours = Some(Proof::Key(recv_id));
+        assert_eq!(proof, ours);
 
-    /// Course signalée par le propriétaire : la connexion se termine d'elle-même, constate qu'elle n'a
-    /// pas reçu de signal d'éviction, puis — avant qu'elle ne prenne le verrou du registre — `admit`
-    /// l'évince et rend sa place. Sa fermeture ne doit pas rendre la place une seconde fois.
-    #[test]
-    fn an_eviction_racing_with_a_normal_end_frees_the_slot_once() {
-        let mut r = Registry::default();
-        let (a, _a_rx) = r.admit(2).unwrap();
-        let (b, _b_rx) = r.admit(2).unwrap();
-        // `a` a fini et n'a vu aucun signal ; le registre l'évince à cet instant pour `c`.
-        let (c, _c_rx) = r.admit(2).unwrap();
-        assert_eq!(r.open, 2);
-        // `a` ferme sans savoir qu'elle vient d'être évincée.
-        r.close(a);
-        assert_eq!(r.open, 2, "place rendue deux fois");
-        // Le compte reste juste ensuite : plein, donc `b` (muette) cède, et les fins normales rendent.
-        assert!(r.admit(2).is_some());
-        assert_eq!(r.open, 2);
-        r.close(b);
-        assert_eq!(r.open, 2, "`b` avait déjà été évincée");
-        r.close(c);
-        assert_eq!(r.open, 1);
+        let blob = Blob::from_bytes(&[4; pm_proto::BLOB_LEN]).unwrap();
+        let send = |send_id: SendId| Command::Send {
+            send_id,
+            blob: blob.clone(),
+        };
+        assert_eq!(
+            run(SignedCommand::unsigned(send(send_id))).0,
+            Some(Proof::Paid)
+        );
+        let key = Command::Key {
+            recv_id,
+            sender_pub: sender.public(),
+        };
+        assert_eq!(run(signed(key, &owner)).0, ours);
+        assert_eq!(run(signed(send(send_id), &sender)).0, ours);
+        let recv = || Command::Recv { recv_id, ack: None };
+        assert_eq!(run(signed(recv(), &owner)).0, ours);
+        // Refus : mauvaise clé, file inconnue.
+        assert_eq!(run(signed(recv(), &sender)).0, None);
+        assert_eq!(
+            run(signed(send(SendId::from_bytes([9; 32])), &sender)).0,
+            None
+        );
+        assert_eq!(run(signed(Command::Del { recv_id }, &owner)).0, ours);
+        assert_eq!(run(signed(recv(), &owner)).0, None, "file détruite");
     }
 }

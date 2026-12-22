@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "proto", "transport", "courier", "relay", "wake", "tests", "ffi", "ffi/bindgen", "release", "redteam"]
+members = ["core", "proto", "transport", "courier", "admission", "relay", "wake", "tests", "ffi", "ffi/bindgen", "release", "redteam"]
 exclude = ["core/fuzz", "courier/fuzz", "relay/fuzz", "release/fuzz", "wake/fuzz"]
 
 [workspace.package]

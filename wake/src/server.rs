@@ -8,11 +8,15 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pm_admission::{Proof, Registry, usable_slots};
 use pm_proto::pow::PowLedger;
-use pm_proto::{BLOCK_LEN, ErrorCode, Response, SMALL_BLOCK_LEN, SignedCommand, command_block_len};
+use pm_proto::{
+    BLOCK_LEN, Command, ErrorCode, Response, SMALL_BLOCK_LEN, SignedCommand, WakeId,
+    command_block_len,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, oneshot};
 
 use crate::config::Config;
 use crate::push::{PushOutcome, Pusher};
@@ -58,6 +62,9 @@ impl PushSink for Pusher {
 /// autant de connexions HTTPS simultanées).
 pub const MAX_CONCURRENT_PUSHES: usize = 256;
 
+/// Places du relais (red team RT-21) : voir [`pm_admission`].
+type Slots = Mutex<Registry<WakeId, oneshot::Sender<()>>>;
+
 /// Ouvre l'écoute ; renvoie l'adresse effective et la future du serveur (à exécuter).
 pub async fn bind<P: PushSink>(
     config: Config,
@@ -70,32 +77,46 @@ pub async fn bind<P: PushSink>(
         .map_err(|_| StartError)?;
     let addr = listener.local_addr().map_err(|_| StartError)?;
     let idle = Duration::from_secs(config.idle_timeout_secs);
-    let slots = Arc::new(Semaphore::new(config.max_connections));
-    Ok((addr, serve(listener, state, idle, slots, sink)))
+    let max = usable_slots(
+        config.max_connections,
+        std::fs::read_to_string("/proc/self/limits").ok().as_deref(),
+    );
+    Ok((addr, serve(listener, state, idle, max, sink)))
 }
 
 async fn serve<P: PushSink>(
     listener: TcpListener,
     state: Arc<Mutex<WakeState>>,
     idle: Duration,
-    slots: Arc<Semaphore>,
+    max: usize,
     sink: P,
 ) {
     let wakeup = Arc::new(Notify::new());
     tokio::spawn(scheduler(Arc::clone(&state), Arc::clone(&wakeup), sink));
+    let slots: Arc<Slots> = Arc::new(Mutex::new(Registry::new(max)));
     loop {
-        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
-            return;
-        };
         // L'adresse du pair est ignorée immédiatement : jamais lue ni stockée.
         let Ok((stream, _)) = listener.accept().await else {
+            // Panne passagère (par exemple plus de descripteurs) : ne pas tourner à vide.
+            tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
+        };
+        // Toujours admis : plein, le relais ferme une autre connexion en lâchant son signal.
+        let (signal, evicted) = oneshot::channel();
+        let Ok(id) = slots.lock().map(|mut r| r.admit(signal)) else {
+            return;
         };
         let state = Arc::clone(&state);
         let wakeup = Arc::clone(&wakeup);
+        let slots = Arc::clone(&slots);
         tokio::spawn(async move {
-            let _ = handle_connection(stream, state, idle, wakeup).await;
-            drop(permit);
+            tokio::select! {
+                _ = handle_connection(stream, state, idle, wakeup, id, &slots) => {}
+                _ = evicted => {}
+            }
+            if let Ok(mut r) = slots.lock() {
+                r.close(id);
+            }
         });
     }
 }
@@ -143,6 +164,8 @@ async fn handle_connection(
     state: Arc<Mutex<WakeState>>,
     idle: Duration,
     wakeup: Arc<Notify>,
+    id: u64,
+    slots: &Slots,
 ) -> Result<(), ()> {
     let (nonce, pow_bits) = {
         let mut st = state.lock().map_err(|_| ())?;
@@ -155,18 +178,28 @@ async fn handle_connection(
         idle,
     )
     .await?;
-    let mut buf = vec![0u8; BLOCK_LEN];
+    // Le grand tampon (16 Kio) n'est alloué qu'au premier grand bloc : une connexion muette ne coûte
+    // qu'un petit bloc (RT-21).
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
     // Preuves de travail déjà consommées dans cette session (rejeu refusé, red team RT-01).
     let mut ledger = PowLedger::new();
     loop {
         // Le début du bloc (version et code) fixe sa taille : petite pour une commande de contrôle,
         // grande pour un dépôt. Rien d'autre n'est lu d'un bloc de version ou de code inconnus.
-        let (start, rest) = buf.split_at_mut(SMALL_BLOCK_LEN);
+        let Some(start) = buf.get_mut(..SMALL_BLOCK_LEN) else {
+            return Err(());
+        };
         read_exact(&mut stream, start, idle).await?;
         let Ok(len) = command_block_len(start) else {
             return refuse_malformed(&mut stream, idle).await;
         };
-        if let Some(more) = rest.get_mut(..len.saturating_sub(SMALL_BLOCK_LEN)) {
+        if len > BLOCK_LEN {
+            return refuse_malformed(&mut stream, idle).await;
+        }
+        if buf.len() < len {
+            buf.resize(len, 0);
+        }
+        if let Some(more) = buf.get_mut(SMALL_BLOCK_LEN..len) {
             read_exact(&mut stream, more, idle).await?;
         }
         let Some(Ok(cmd)) = buf.get(..len).map(SignedCommand::decode) else {
@@ -180,10 +213,27 @@ async fn handle_connection(
         } else {
             Response::Err(ErrorCode::Refused)
         };
+        if let Some(proof) = proof_of(&cmd, &response) {
+            slots.lock().map_err(|_| ())?.accepted(id, proof);
+        }
         // Une échéance a pu être ajoutée : l'échéancier la recalcule.
         wakeup.notify_one();
         // La taille de la réponse dépend de la commande seule (toute réponse à une relève est grande).
         write_block(&mut stream, &response, cmd.command().response_len(), idle).await?;
+    }
+}
+
+/// Ce qui protège la connexion après cette réponse (RT-21) : l'inscription dont le propriétaire a signé
+/// la commande (celle qu'il vient de créer, pour une inscription), ou la preuve de travail d'une demande
+/// de réveil. Rien si la commande a été refusée.
+fn proof_of(cmd: &SignedCommand, response: &Response) -> Option<Proof<WakeId>> {
+    match (response, cmd.command()) {
+        (Response::Err(_), _) => None,
+        (Response::WakeId { wake_id }, _) => Some(Proof::Key(*wake_id)),
+        (_, Command::WakeTouch { wake_id } | Command::WakeDel { wake_id }) => {
+            Some(Proof::Key(*wake_id))
+        }
+        _ => Some(Proof::Paid),
     }
 }
 
@@ -216,4 +266,34 @@ async fn write_block(
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use pm_proto::{AuthKey, SessionNonce};
+
+    use super::*;
+
+    /// Règle de protection (RT-21) : une inscription ne donne qu'un seul droit, quelle que soit la
+    /// commande de son propriétaire ; une demande de réveil ne protège que sa connexion ; un refus rien.
+    #[test]
+    fn a_registration_counts_once_and_a_refusal_protects_nothing() {
+        let wake_id = WakeId::from_bytes([5; 32]);
+        let nonce = SessionNonce::from_bytes([1; 32]);
+        let owner = AuthKey::from_seed(&mut [2; 32]);
+        let signed = |c: Command| SignedCommand::sign(c, &owner, &nonce);
+        let ours = Some(Proof::Key(wake_id));
+        let refused = Response::Err(ErrorCode::Refused);
+        for cmd in [
+            signed(Command::WakeTouch { wake_id }),
+            signed(Command::WakeDel { wake_id }),
+        ] {
+            assert_eq!(proof_of(&cmd, &Response::Ok), ours);
+            assert_eq!(proof_of(&cmd, &refused), None);
+        }
+        let wake = SignedCommand::unsigned(Command::Wake { wake_id });
+        assert_eq!(proof_of(&wake, &Response::Ok), Some(Proof::Paid));
+        assert_eq!(proof_of(&wake, &refused), None);
+        assert_eq!(proof_of(&wake, &Response::WakeId { wake_id }), ours);
+    }
 }

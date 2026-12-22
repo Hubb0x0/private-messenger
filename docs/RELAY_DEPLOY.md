@@ -162,12 +162,11 @@ sur les relais). La seconde limite est atteinte bien avant la première.
 - Le nombre de connexions est un **majorant** (toutes les files ouvertes en même temps) ; l'usage réel
   n'a pas été mesuré à cette échelle, et aucun essai de charge n'a été fait au-delà de quelques dizaines
   de clients. Avant 100 utilisateurs réels, un essai de charge est nécessaire.
-- Pour 1 000 utilisateurs, relever `max_connections` (par exemple 4 096 : environ 64 Mio de tampons)
+- Pour 1 000 utilisateurs, plus de places par relais (par exemple 4 096 : environ 64 Mio de tampons)
   ramènerait le besoin à 4 relais (≈ 50 € par mois, ≈ 0,95 Tio chacun). Ce réglage n'a pas été essayé, et
   la capacité d'un seul service onion à tenir plusieurs milliers de circuits ouverts est inconnue.
-- RT-21 est **rouvert** : des connexions muettes n'occupent plus les places (la plus ancienne cède), mais
-  un attaquant qui possède une seule file peut toutes les occuper. Ne pas ouvrir un relais au public avant
-  la correction. Le
+- RT-21 est corrigé : un relais plein ne refuse plus personne, une autre connexion cède sa place. Il
+  reste une attaque à très haut débit (plusieurs milliers de connexions par seconde, REDTEAM RT-21). Le
   relais ne dépasse jamais la limite de descripteurs du système : avec systemd, mettre
   `LimitNOFILE=32768` ; avec Docker, `--ulimit nofile=32768:32768`. Sans cela il se limite de lui-même
   (par exemple 960 places pour une limite de 1 024).

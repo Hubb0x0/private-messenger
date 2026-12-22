@@ -1827,7 +1827,7 @@ Toutes ces tâches : **vérifié en local, CI et émulateur à faire**. Résulta
 cette section. Ensuite, plus aucun nouveau module : seulement les émulateurs, sur l'ordinateur du propriétaire.
 
 ## RT-21 rouvert (haute) ; course du registre
-Statut : **RT-21 ouvert, en attente du choix du propriétaire** ; course du registre corrigée
+Statut : course du registre corrigée ; RT-21 traité plus bas (« RT-21 : P1 + P2 »)
 Plan : écrire l'attaque « un seul NEW, puis un RECV signé par connexion » ; présenter les parades avant
 de coder ; corriger la phrase fausse ; vérifier la course entre l'éviction et la fin normale.
 Notes : test vu en échec (0 client servi sur 20, 500 places, 1 preuve), gardé comme constat ouvert.
@@ -1868,3 +1868,32 @@ pas par un échec préalable.
 
 ## Boucle commune (2026-12-22)
 Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric 120/120, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (courier_ipc, courier_state, app_message, app_message_structured, handshake, snapshot, backup : 311 s chacun, aucun arrêt) revue ✅ démo ⏳ (DEVICE_TESTING §16 à §18). **Vérifié en local, CI et émulateur à faire.**
+
+
+# Consigne du propriétaire (2026-12-22) — finir, puis fusionner
+
+Aucune nouvelle fonction avant la fin. Ordre : RT-21 ; mutants et boucle complète ; passage sur
+l'ordinateur du propriétaire ; message par Tor entre deux émulateurs puis tous les scénarios ; fusion dans
+`main` seulement quand tout est vert.
+
+## Options à décider à la fin (rien n'est codé)
+- Écran de réponse à un message.
+- Retrait du type « accusé ».
+- Réglage pour désactiver les vocaux.
+- Voix anonymisée, en module séparé.
+- Coffre leurre.
+- Mixnet.
+- Bluetooth.
+- Mode direct (`docs/studies/C5_MODE_SANS_RELAIS.md`).
+
+## RT-21 : P1 + P2 (K = 2), relais et relais de réveil
+Statut : codée ; mutants et boucle commune : voir la tâche suivante
+Plan : retourner le test d'attaque ; test d'attaque de `pm-wake` vu en échec ; registre commun ; client qui
+calcule sa preuve pendant l'attaque ; mesure du débit nécessaire ; mutants sur le registre.
+Fichiers touchés : `admission/` (nouveau, sans dépendance), `relay/src/{server,state}.rs`,
+`wake/src/{server,config}.rs`, `redteam/tests/{relay,wake}_attacks.rs`, docs.
+Risques sécurité : erreur de comptage (une place rendue deux fois, une file protégée trop de fois) : le
+registre est vérifié à chaque pas d'une longue suite d'événements quelconques.
+Tests vus en échec avant le code : cinq sur le relais (dont 0 servi sur 20), deux sur `pm-wake` (0 sur 5).
+Notes : la moitié des places reste réservée aux connexions sans preuve, précision ajoutée au codage
+(DECISIONS). Débits calculés avec un aller-retour Tor et un temps de preuve **supposés**, à mesurer.

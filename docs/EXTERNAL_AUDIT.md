@@ -129,7 +129,7 @@ Détail et tests dans `docs/REDTEAM.md` (21 constats numérotés, plus la relect
 
 | Référence | Fait | État |
 |---|---|---|
-| **RT-21** | **Occupation des places du relais** : les connexions muettes cèdent leur place, mais toute connexion dont une commande a réussi est protégée, et `RECV` ne demande aucune preuve de travail. Un `NEW`, puis un `RECV` signé de la même file sur chaque place : relais fermé à tous. Test : `redteam/tests/relay_attacks.rs`, `rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv` (affirme que l'attaque réussit) | **Ouvert, gravité haute** (disponibilité). Parades : `docs/studies/RT21_CONNEXIONS_MUETTES.md`, « Réouverture ». |
+| RT-21 | **Occupation des places des relais** par des connexions gratuites. Corrigé après une première correction fausse ; à relire : `admission/src/lib.rs` (règle d'éviction), `proof_of` dans les deux `server.rs`. Tests : `redteam/tests/relay_attacks.rs::rt21_*`, `redteam/tests/wake_attacks.rs::rt21_*` | **Corrigé.** Reste : un attaquant qui ouvre des milliers de connexions par seconde sans arrêt empêche les nouveaux venus de terminer leur preuve (chiffres : REDTEAM RT-21, hypothèses non mesurées sur Tor). |
 | RT-14 | Retour du coffre à une ancienne copie non détecté (il faut le fichier, la phrase de passe et l'accès au keystore) | **Ouvert**. Étude : `docs/studies/P4_7_RETOUR_ARRIERE_COFFRE.md`. |
 | RT-15 | Conversation reliable par les horaires en mode Rapide et dans les groupes | **Accepté** par le propriétaire, affiché à l'utilisateur. |
 | RT-17 | Une coupure réseau arrête toutes les files d'un appareil ensemble | **Atténué** (sens séparés, renouvellement quotidien décalé, leurres en option) ; un utilisateur à un seul relais reste exposé et en est averti. |

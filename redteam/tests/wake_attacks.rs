@@ -166,3 +166,110 @@ fn rt05_only_public_addresses_are_ever_contacted() {
 async fn rt05_resolver_refuses_names_resolving_to_loopback() {
     assert!(pm_wake::push::resolve_public("localhost").await.is_err());
 }
+
+/// Relais de réveil à `slots` places, difficulté faible.
+async fn rt21_wake_relay(slots: usize) -> std::net::SocketAddr {
+    let config = Config::parse(&format!(
+        "listen = \"127.0.0.1:0\"\npow_bits = 4\nmax_connections = {slots}\n"
+    ))
+    .unwrap();
+    let (addr, server) = bind(config, Sink).await.unwrap();
+    tokio::spawn(server);
+    addr
+}
+
+/// Ouvre une connexion ; `None` si `Hello` n'arrive pas.
+async fn hello(addr: std::net::SocketAddr) -> Option<(TcpStream, pm_proto::SessionNonce)> {
+    let mut s = TcpStream::connect(addr).await.ok()?;
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
+    tokio::time::timeout(std::time::Duration::from_secs(2), s.read_exact(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    match Response::decode(&buf).unwrap() {
+        Response::Hello { nonce, .. } => Some((s, nonce)),
+        r => panic!("{r:?}"),
+    }
+}
+
+async fn exchange(s: &mut TcpStream, cmd: &SignedCommand) -> Option<Response> {
+    s.write_all(&cmd.encode()).await.ok()?;
+    let mut buf = vec![0u8; SMALL_BLOCK_LEN];
+    s.read_exact(&mut buf).await.ok()?;
+    Some(Response::decode(&buf).unwrap())
+}
+
+/// Clients légitimes servis sur 5 pendant que l'attaquant garde ses connexions.
+async fn wake_clients_served(addr: std::net::SocketAddr) -> usize {
+    let mut served = 0;
+    for _ in 0..5 {
+        served += usize::from(hello(addr).await.is_some());
+    }
+    served
+}
+
+/// RT-21 (relais de réveil) — des connexions muettes, sans aucun calcul, bloquaient tout nouveau venu :
+/// il attendait qu'une place se libère. Vu en échec : 0 servi sur 5.
+#[tokio::test]
+async fn rt21_silent_connections_do_not_lock_the_wake_relay() {
+    const SLOTS: usize = 64;
+    let addr = rt21_wake_relay(SLOTS).await;
+    let mut held = Vec::new();
+    for _ in 0..SLOTS {
+        held.push(hello(addr).await.unwrap());
+    }
+    assert_eq!(wake_clients_served(addr).await, 5);
+}
+
+/// RT-21 (relais de réveil) — même attaque que sur le relais de messages : une inscription (une preuve),
+/// puis des `WAKE_TOUCH` gratuits sur chaque connexion. Vu en échec : 0 servi sur 5. Le propriétaire
+/// d'une autre inscription garde sa connexion.
+#[tokio::test]
+async fn rt21_one_registration_does_not_lock_the_wake_relay() {
+    const SLOTS: usize = 64;
+    let addr = rt21_wake_relay(SLOTS).await;
+    let register = |seed: u8, nonce: &pm_proto::SessionNonce| {
+        let owner = AuthKey::from_seed(&mut [seed; 32]);
+        let cmd = SignedCommand::sign(
+            Command::WakeRegister {
+                owner_pub: owner.public(),
+                target: target(),
+                cover: CoverRate::Off,
+            },
+            &owner,
+            nonce,
+        )
+        .solve_pow(nonce, 4)
+        .unwrap();
+        (owner, cmd)
+    };
+    let touch = |wake_id, owner: &AuthKey, nonce: &pm_proto::SessionNonce| {
+        SignedCommand::sign(Command::WakeTouch { wake_id }, owner, nonce)
+    };
+
+    let (mut victim, victim_nonce) = hello(addr).await.unwrap();
+    let (victim_key, cmd) = register(1, &victim_nonce);
+    let Some(Response::WakeId { wake_id: mine }) = exchange(&mut victim, &cmd).await else {
+        panic!()
+    };
+
+    let (mut first, nonce) = hello(addr).await.unwrap();
+    let (owner, cmd) = register(2, &nonce);
+    let Some(Response::WakeId { wake_id }) = exchange(&mut first, &cmd).await else {
+        panic!()
+    };
+    let mut held = vec![first];
+    while held.len() < SLOTS - 1 {
+        let (mut s, nonce) = hello(addr).await.unwrap();
+        let free = touch(wake_id, &owner, &nonce);
+        assert!(!free.needs_pow());
+        assert_eq!(exchange(&mut s, &free).await, Some(Response::Ok));
+        held.push(s);
+    }
+    assert_eq!(wake_clients_served(addr).await, 5);
+    assert_eq!(
+        exchange(&mut victim, &touch(mine, &victim_key, &victim_nonce)).await,
+        Some(Response::Ok),
+        "connexion légitime évincée"
+    );
+}

@@ -19,6 +19,7 @@ name = "pm-wake"
 path = "src/main.rs"
 
 [dependencies]
+pm-admission = { path = "../admission" }
 pm-proto = { path = "../proto" }
 rand = "0.9.4"
 serde = { version = "1.0.228", features = ["derive"] }

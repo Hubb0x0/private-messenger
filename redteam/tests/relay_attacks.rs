@@ -407,51 +407,44 @@ async fn rt21_silent_connections_no_longer_lock_out_legitimate_clients() {
     );
 }
 
-/// RT-21, **rouvert** (signalé par le propriétaire) — une seule preuve de travail suffit à fermer le
-/// relais à tous. Une connexion devient non évinçable dès qu'une de ses commandes réussit, or `RECV`
-/// ne demande aucune preuve de travail : l'attaquant crée **une** file (un `NEW`, une preuve), puis
-/// ouvre autant de connexions que de places et fait sur chacune un `RECV` signé de cette même file.
-/// Toutes sont « prouvées » ; plus aucune muette à évincer ; tout nouveau venu est refusé.
-///
-/// **Constat ouvert.** Écrit d'abord sous la forme « les 20 clients légitimes sont servis », ce test a
-/// échoué (0 servi sur 20, 500 places). En attendant le choix de la parade par le propriétaire, il
-/// affirme l'état actuel (l'attaque réussit), comme les autres constats ouverts de la campagne ; il
-/// sera retourné avec la correction (`assert_eq!(served, VICTIMS)`).
-#[tokio::test]
-async fn rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv() {
-    use std::time::Duration;
-    const SLOTS: usize = 500;
-    const VICTIMS: usize = 20;
-    let addr = start(Config {
-        listen: "127.0.0.1:0".into(),
-        max_connections: SLOTS,
-        pow_bits: BITS,
-        ..Config::default()
-    })
-    .await;
-
-    // Une seule preuve de travail, pour toute l'attaque.
-    let key = AuthKey::from_seed(&mut [9; 32]);
-    let (mut first, nonce) = connect(addr).await;
+/// Commande `NEW` de la clé `seed`, preuve de travail faite pour cette session.
+fn paid_new(seed: [u8; 32], nonce: &SessionNonce) -> (AuthKey, SignedCommand) {
+    let key = AuthKey::from_seed(&mut { seed });
     let new = SignedCommand::sign(
         Command::New {
             recipient_pub: key.public(),
             lifetime: QueueLifetime::Relay,
         },
         &key,
-        &nonce,
+        nonce,
     )
-    .solve_pow(&nonce, BITS)
+    .solve_pow(nonce, BITS)
     .unwrap();
+    (key, new)
+}
+
+async fn rt21_relay(slots: usize) -> std::net::SocketAddr {
+    start(Config {
+        listen: "127.0.0.1:0".into(),
+        max_connections: slots,
+        pow_bits: BITS,
+        ..Config::default()
+    })
+    .await
+}
+
+/// L'attaquant crée une file (une preuve) et l'interroge, par des `RECV` gratuits, depuis `n`
+/// connexions, la première comprise. Renvoie les connexions, à garder ouvertes.
+async fn occupy(addr: std::net::SocketAddr, seed: [u8; 32], n: usize) -> Vec<TcpStream> {
+    let (mut first, nonce) = connect(addr).await;
+    let (key, new) = paid_new(seed, &nonce);
     first.write_all(&new.encode()).await.unwrap();
     let Some(Response::Ids { recv_id, .. }) = read_response(&mut first).await else {
         panic!("file non créée")
     };
-
-    // Autant de connexions que de places, chacune « prouvée » par un RECV gratuit sur cette file.
     let mut held = vec![first];
     let mut big = vec![0u8; pm_proto::BLOCK_LEN];
-    while held.len() < SLOTS {
+    while held.len() < n {
         let (mut s, nonce) = connect(addr).await;
         let recv = SignedCommand::sign(Command::Recv { recv_id, ack: None }, &key, &nonce);
         assert!(!recv.needs_pow(), "RECV ne coûte aucune preuve de travail");
@@ -460,66 +453,139 @@ async fn rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv()
         assert!(matches!(Response::decode(&big), Ok(Response::Empty)));
         held.push(s);
     }
+    held
+}
 
-    // Les clients légitimes qui arrivent ensuite.
-    let mut served = 0;
-    for _ in 0..VICTIMS {
+/// Nouveaux venus servis (`Hello` reçu) sur `n` arrivées.
+async fn served(addr: std::net::SocketAddr, n: usize) -> usize {
+    let mut count = 0;
+    for _ in 0..n {
         let mut s = TcpStream::connect(addr).await.unwrap();
-        let hello = tokio::time::timeout(Duration::from_secs(3), read_response(&mut s)).await;
+        let hello =
+            tokio::time::timeout(std::time::Duration::from_secs(3), read_response(&mut s)).await;
         if matches!(hello, Ok(Some(Response::Hello { .. }))) {
-            served += 1;
+            count += 1;
         }
     }
+    count
+}
+
+/// Vrai si la connexion est encore servie : une commande quelconque y reçoit une réponse.
+async fn alive(s: &mut TcpStream, key: &AuthKey, nonce: &SessionNonce) -> bool {
+    let recv_id = pm_proto::RecvId::from_bytes([0xee; 32]);
+    let recv = SignedCommand::sign(Command::Recv { recv_id, ack: None }, key, nonce);
+    let mut big = vec![0u8; pm_proto::BLOCK_LEN];
+    s.write_all(&recv.encode()).await.is_ok() && s.read_exact(&mut big).await.is_ok()
+}
+
+/// RT-21, rouvert puis corrigé (P1 + P2) — une seule preuve de travail suffisait à fermer le relais à
+/// tous : `RECV` est gratuit et rendait toute connexion non évinçable. Vu en échec : 0 client servi
+/// sur 20.
+#[tokio::test]
+async fn rt21_one_proof_of_work_no_longer_locks_the_relay_through_free_recv() {
+    const SLOTS: usize = 500;
+    let addr = rt21_relay(SLOTS).await;
+    let held = occupy(addr, [9; 32], SLOTS).await;
     assert_eq!(
-        served, 0,
-        "constat ouvert : une seule preuve de travail ferme le relais ({served} servis sur {VICTIMS})"
+        served(addr, 20).await,
+        20,
+        "clients légitimes servis sur 20"
     );
     drop(held);
 }
 
-/// RT-21 : des connexions qui ont chacune fait accepter une commande ne sont pas évincées ; quand elles
-/// occupent tout, le nouveau venu est refusé tout de suite au lieu d'attendre. Ici chaque connexion paie
-/// un `NEW` ; le test précédent montre qu'un `RECV` gratuit suffit, ce qui rend l'attaque presque gratuite.
+/// P1 : une file ne protège que deux connexions. Celle d'un client légitime survit à un attaquant qui
+/// occupe le reste du relais avec une seule file, quel que soit son nombre d'arrivées.
 #[tokio::test]
-async fn rt21_proven_connections_are_never_evicted() {
-    use std::time::Duration;
-    const SLOTS: usize = 4;
-    let addr = start(Config {
-        listen: "127.0.0.1:0".into(),
-        max_connections: SLOTS,
-        pow_bits: BITS,
-        ..Config::default()
-    })
-    .await;
-    let mut proven = Vec::new();
+async fn rt21_a_single_queue_cannot_push_out_a_legitimate_connection() {
+    const SLOTS: usize = 40;
+    let addr = rt21_relay(SLOTS).await;
+    let (mut victim, nonce) = connect(addr).await;
+    let (key, new) = paid_new([7; 32], &nonce);
+    victim.write_all(&new.encode()).await.unwrap();
+    assert!(matches!(
+        read_response(&mut victim).await,
+        Some(Response::Ids { .. })
+    ));
+    let held = occupy(addr, [9; 32], 3 * SLOTS).await;
+    assert!(alive(&mut victim, &key, &nonce).await, "client évincé");
+    drop(held);
+}
+
+/// P2 : même un attaquant qui a payé pour chaque place ne peut plus faire refuser personne.
+#[tokio::test]
+async fn rt21_a_relay_full_of_paid_connections_still_serves_newcomers() {
+    const SLOTS: usize = 16;
+    let addr = rt21_relay(SLOTS).await;
+    let mut held = Vec::new();
     for i in 0..SLOTS {
-        let (mut s, nonce) = connect(addr).await;
-        let key = AuthKey::from_seed(&mut [u8::try_from(i).unwrap(); 32]);
-        let new = SignedCommand::sign(
-            Command::New {
-                recipient_pub: key.public(),
-                lifetime: QueueLifetime::Relay,
-            },
-            &key,
-            &nonce,
-        )
-        .solve_pow(&nonce, BITS)
-        .unwrap();
-        s.write_all(&new.encode()).await.unwrap();
-        assert!(matches!(
-            read_response(&mut s).await,
-            Some(Response::Ids { .. })
-        ));
-        proven.push(s);
+        held.extend(occupy(addr, [u8::try_from(i).unwrap(); 32], 1).await);
     }
-    // Plein de connexions prouvées : le nouveau venu est fermé sans `Hello`.
-    let mut late = TcpStream::connect(addr).await.unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(3), read_response(&mut late)).await;
-    assert!(matches!(r, Ok(None)), "refus immédiat, pas d'attente");
-    // Les connexions prouvées sont intactes ; une place rendue sert le suivant.
-    drop(proven.pop());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let _ = tokio::time::timeout(Duration::from_secs(3), connect(addr))
-        .await
-        .expect("servi");
+    assert_eq!(served(addr, 20).await, 20);
+    drop(held);
+}
+
+/// Un client légitime qui calcule sa preuve pour `NEW` est « muet » : il est évinçable. L'attaquant le
+/// plus fort a payé pour protéger toutes les places, puis inonde le relais. Le client garde quand même
+/// sa place pendant exactement `SLOTS / 2` arrivées : c'est ce qui fixe le débit nécessaire pour
+/// l'empêcher (docs/REDTEAM.md, RT-21).
+#[tokio::test]
+async fn rt21_a_client_computing_its_proof_survives_half_the_slots_of_arrivals() {
+    const SLOTS: usize = 32;
+    for (arrivals, created) in [(SLOTS / 2 - 1, true), (SLOTS / 2, false)] {
+        let addr = rt21_relay(SLOTS).await;
+        let mut held = Vec::new();
+        for i in 0..SLOTS {
+            held.extend(occupy(addr, [u8::try_from(i).unwrap(); 32], 1).await);
+        }
+        // Le relais est ramené à l'équilibre : la moitié des places reste aux connexions sans preuve.
+        for _ in 0..SLOTS {
+            held.push(connect(addr).await.0);
+        }
+        let (mut client, nonce) = connect(addr).await;
+        let (_, new) = paid_new([200; 32], &nonce);
+        for _ in 0..arrivals {
+            held.push(connect(addr).await.0);
+        }
+        let sent = client.write_all(&new.encode()).await.is_ok();
+        let ok = sent && matches!(read_response(&mut client).await, Some(Response::Ids { .. }));
+        assert_eq!(ok, created, "{arrivals} arrivées pendant le calcul");
+    }
+}
+
+/// Et au-delà de ce débit, il **finit par réussir** : la durée d'une preuve est aléatoire et chaque
+/// essai a sa chance. Ici l'attaquant tient le double du débit qui remplace la moitié des places pendant
+/// un calcul moyen ; un essai réussit alors avec une probabilité de 1 − e^(−1/2), soit 39 %.
+#[tokio::test]
+async fn rt21_a_client_computing_its_proof_ends_up_succeeding_under_a_heavier_flood() {
+    use rand::{Rng, SeedableRng};
+    const SLOTS: usize = 32;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(21);
+    let addr = rt21_relay(SLOTS).await;
+    let mut held = Vec::new();
+    for i in 0..SLOTS {
+        held.extend(occupy(addr, [u8::try_from(i).unwrap(); 32], 1).await);
+    }
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        assert!(
+            attempts <= 40,
+            "jamais servi (probabilité 2 sur un milliard)"
+        );
+        let (mut client, nonce) = connect(addr).await;
+        let (_, new) = paid_new([200; 32], &nonce);
+        // Durée du calcul en « moyennes » (loi exponentielle), convertie en arrivées de l'attaquant.
+        let duration = -(1.0 - rng.random::<f64>()).ln();
+        let mut arrivals = 0.0;
+        while arrivals < duration * 32.0 {
+            held.push(connect(addr).await.0);
+            arrivals += 1.0;
+        }
+        if client.write_all(&new.encode()).await.is_ok()
+            && matches!(read_response(&mut client).await, Some(Response::Ids { .. }))
+        {
+            break;
+        }
+    }
 }

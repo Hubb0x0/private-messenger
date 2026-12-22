@@ -42,7 +42,7 @@ impl Default for Config {
             max_pushes_per_hour: l.max_pushes_per_hour,
             registration_ttl_days: l.registration_ttl_hours / 24,
             idle_timeout_secs: 120,
-            max_connections: 1024,
+            max_connections: 16_384,
             pow_bits: l.pow_bits,
         }
     }

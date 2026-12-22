@@ -2251,3 +2251,21 @@ Commits séparés pour RT-21 et le registre, le modèle Tamarin, les tests issus
 du transport. G6, M7, la notification (B3), les cinq appuis (B2) et l'invitation (question 16) partagent les
 mêmes fichiers (formats, liaisons, modèle et écrans Android, textes) : un seul commit, dont le message
 détaille chaque tâche, plutôt que des états intermédiaires jamais compilés ni testés.
+
+## 2026-12-22 — RT-21 corrigé : P1 + P2, K = 2, relais et relais de réveil
+
+- Choix du propriétaire : P1 + P2, pas de P3. Nouveau membre du dépôt `pm-admission`, **sans dépendance
+  externe**, partagé par `pm-relay` et `pm-wake` ; jamais lié à l'application.
+- **Moitié des places pour les connexions sans preuve** (précision ajoutée au codage, à confirmer par le
+  propriétaire). P1 + P2 seuls évincent toujours les non protégées d'abord : un attaquant qui a payé
+  pour toutes les places sauf une chasserait, à chaque arrivée, le client qui calcule sa preuve pour
+  `NEW`. Au-delà de la moitié, c'est donc la protégée la plus longtemps inactive qui cède.
+- Une file compte une seule fois, qu'on la désigne par son identifiant de réception ou d'envoi : sinon elle
+  protégerait quatre connexions. Un dépôt non signé (qui paie sa preuve) protège sa seule connexion.
+- `pm-wake` : 16 384 places au lieu de 1 024, bornées par les descripteurs, tampon de 16 Kio alloué à la
+  demande ; l'attente d'une place libre avant d'accepter disparaît.
+- **Tests modifiés (règle 6)** : `rt21_open_finding_one_proof_of_work_…` affirmait que l'attaque réussit ; il
+  exige maintenant 20 clients servis sur 20. `rt21_proven_connections_are_never_evicted` exigeait qu'un
+  relais plein de connexions prouvées refuse le nouveau venu, ce qui est le défaut corrigé ; remplacé par
+  `rt21_a_relay_full_of_paid_connections_still_serves_newcomers`. Les tests unitaires du registre ont
+  suivi le code dans `admission/`.

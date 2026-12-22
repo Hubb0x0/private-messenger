@@ -37,7 +37,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **corrigé** (A2, protocole v2 : deux échanges par relève, toujours ; accusé porté par la relève suivante ; réponse de relève toujours de 16 Kio) | `rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds`, `a_collection_has_the_same_shape_whatever_the_queue_holds`, `every_answer_to_a_collection_has_the_same_size` |
 | RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
 | RT-20 | Décodeur Opus : panique sur un message vocal piégé | basse | contenu (processus isolé), décodeur remplacé | voir la section RT-20 |
-| RT-21 | Relais : des connexions qui ne coûtent rien le ferment à tous (muettes ; puis « prouvées » par un `RECV` gratuit sur une seule file) | haute (disponibilité) | **rouvert** : muettes évincées, mais une seule preuve de travail suffit encore à tout occuper | `relay_attacks::rt21_*` |
+| RT-21 | Places des deux relais occupées gratuitement (connexions muettes, puis `RECV` ou `WAKE_TOUCH` signés d'une seule file) | haute (disponibilité) | corrigé après réouverture ; reste un débit de plusieurs milliers de connexions par seconde | `relay_attacks.rs::rt21_*` (6), `wake_attacks.rs::rt21_*` (2), `admission/src/tests.rs` |
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -506,7 +506,7 @@ le chargement du décodeur dans le processus isolé se vérifie sur appareil (DE
 **Une heure de fuzzing** (2026-12-22, `voice_decode`, 3 601 s, 2 824 821 entrées) : aucun arrêt. C'est une
 absence de défaut trouvé, pas une preuve d'absence de défaut ; le bac à sable reste la vraie protection.
 
-### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, **rouvert**)
+### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, **corrigé** le 2026-12-22 après réouverture)
 **Signalé par** : le propriétaire.
 **Fait** : le relais acceptait 1 024 connexions à la fois et gardait 120 s une connexion qui ne dit
 rien, avant toute preuve de travail. 1 024 connexions muettes, rouvertes toutes les deux minutes,
@@ -527,17 +527,45 @@ non évinçable dès qu'**une commande quelconque** réussit, et `RECV` ne deman
 Il était donc faux d'écrire qu'il fallait « une preuve de travail par connexion » : **une seule preuve
 suffit pour toutes les places**. L'attaquant crée une file (un `NEW`), puis ouvre autant de connexions
 que de places et envoie sur chacune un `RECV` signé de cette même file. Mesuré : 500 places, 1 preuve,
-**0 client légitime servi sur 20** (`rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv`,
+**0 client légitime servi sur 20** (aujourd'hui `rt21_one_proof_of_work_no_longer_locks_the_relay_through_free_recv`,
 d'abord écrit pour exiger 20 servis sur 20 et vu en échec). Coût pour l'attaquant : une preuve, puis
-une signature et un bloc par connexion, à renouveler avant le délai d'inactivité (120 s). Parades à
-l'étude, non codées : `docs/studies/RT21_CONNEXIONS_MUETTES.md`, « Réouverture ».
-Quand tout est occupé ainsi, le nouveau venu est refusé tout de suite.
-**Course corrigée dans le registre** (signalée par le propriétaire) : si l'éviction arrivait entre la
-fin d'une connexion et sa sortie du registre, sa place était rendue deux fois ; le relais acceptait
-alors plus de connexions que de places. C'est maintenant le registre, sous son verrou, qui sait si la
-place a déjà été rendue (`an_eviction_racing_with_a_normal_end_frees_the_slot_once`, vu en échec). Non fait, par décision : délai
-court avant la première commande (après mesure sur téléphone), limites côté Tor (après vérification
-d'Arti).
+une signature et un bloc par connexion, à renouveler avant le délai d'inactivité (120 s).
+
+**Corrigé (P1 + P2, K = 2, choix du propriétaire ; `admission/`, commun aux deux relais).**
+- Un nouveau venu n'est **jamais** refusé : plein, le relais ferme une autre connexion.
+- P1 : une file protège au plus deux connexions, quel que soit l'identifiant utilisé (envoi ou réception).
+- P2 : une connexion protégée peut céder aussi, la moins récemment active d'abord.
+- **Précision ajoutée au codage** : les protégées ne gardent que la moitié des places. Avec P1 + P2 seuls,
+  un attaquant qui a payé pour toutes les places réduit la zone évinçable à une seule : un client en plein
+  calcul de preuve y est chassé par l'arrivée suivante. La moitié réservée lui laisse le temps.
+
+**Client qui calcule sa preuve pour `NEW` pendant l'attaque.** Il garde sa place jusqu'à la
+`places / 2`-ième arrivée après la sienne, même si l'attaquant a payé pour tout le reste (vérifié à une
+arrivée près : `rt21_a_client_computing_its_proof_survives_half_the_slots_of_arrivals`). Il a donc
+`zone / débit` secondes pour l'aller-retour Tor et le calcul. Un essai réussit avec la probabilité
+`1 − e^(−(zone/débit − aller-retour)/calcul)`, et chaque essai a de nouveau cette chance : il finit par
+réussir tant que `zone/débit` dépasse l'aller-retour. Au-delà, **aucun** essai ne réussit.
+
+Débit de nouvelles connexions que l'attaquant doit tenir en continu, 16 384 places :
+
+| Attaquant | Zone | Un essai sur deux échoue | Client bloqué |
+|---|---|---|---|
+| N'a rien payé, ou une file | 16 384 | ≈ 9 700 /s | ≈ 16 400 /s |
+| A payé pour la moitié des places (4 096 preuves) | 8 192 | ≈ 4 800 /s | ≈ 8 200 /s |
+
+Hypothèses : aller-retour Tor de 1 s et calcul moyen de 1 s sur téléphone. **Ni l'un ni l'autre n'est
+mesuré** (DEVICE_TESTING §2) ; les débits varient en proportion inverse. Avant la correction, 137
+connexions par seconde (16 384 en 120 s) suffisaient à fermer le relais à tous.
+Mesuré sans Tor, sur 4 cœurs, relais réel, preuve de 20 bits (63 ms) : 200 places et 30 000 arrivées/s,
+7 essais réussis sur 157 (théorie 7 %) ; 1 000 places et 21 600 arrivées/s, 105 sur 197 (théorie 46 %).
+
+**Reste** : au-delà de ces débits, le relais est inutilisable pour les nouveaux venus, et les clients dont
+la connexion cède en rouvrent une (latence, batterie, aucune perte de message). Un client évincé pendant
+`NEW` voit une erreur réseau : le facteur réessaie seul plus tard, l'utilisateur réessaie pour une invitation.
+
+**Relais de réveil (`pm-wake`)** : il n'avait aucune éviction, et 1 024 connexions muettes gratuites le
+bloquaient (deux tests vus en échec : 0 servi sur 5). Même registre, même règle (une inscription = une
+file), 16 384 places, grand tampon alloué à la demande.
 
 ### RT-22 — Demande d'invitation détournée vers une autre invitation (basse, corrigé)
 **Signalé par** : le modèle formel (`formal/one_to_one.spthy`, lemme `e4` : l'outil a trouvé la trace).

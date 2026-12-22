@@ -28,7 +28,7 @@ calcul. Le test d'attaque existe et réussit aujourd'hui.
 - **Pour un attaquant** : les connexions muettes ne bloquent plus personne. Pour tenir une place, il
   doit faire accepter une commande. **Erreur corrigée le 2026-12-22** : j'avais écrit ici que cela
   coûtait une preuve de travail à chaque connexion ; `RECV` n'en demande pas, donc une seule preuve
-  suffit pour toutes les places. RT-21 est rouvert (`RT21_CONNEXIONS_MUETTES.md`, « Réouverture »).
+  suffit pour toutes les places. RT-21, rouvert puis **corrigé** (P1 + P2, choix du propriétaire ; `RT21_CONNEXIONS_MUETTES.md`, « Réouverture »).
 - **Question 1** : d'accord pour coder B + C maintenant ?
 - **Question 2** : d'accord pour attendre la mesure sur téléphone avant de raccourcir le délai (A), et
   pour que je vérifie le comportement d'Arti avant d'abaisser la limite côté Tor (D) ?

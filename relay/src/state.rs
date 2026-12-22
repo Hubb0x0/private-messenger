@@ -172,6 +172,18 @@ impl RelayState {
         SessionNonce::from_bytes(self.rng.random())
     }
 
+    /// File visée par une commande de son destinataire ou de son expéditeur, si elle existe. Les deux
+    /// identifiants d'une file donnent la même réponse : elle ne compte qu'une fois (RT-21).
+    pub(crate) fn queue_of(&self, command: &Command) -> Option<RecvId> {
+        match command {
+            Command::Send { send_id, .. } => self.by_send.get(send_id).copied(),
+            Command::Key { recv_id, .. }
+            | Command::Recv { recv_id, .. }
+            | Command::Del { recv_id } => Some(*recv_id),
+            _ => None,
+        }
+    }
+
     /// Traite une commande et renvoie la réponse. `hour` = heure courante arrondie.
     pub fn handle(&mut self, cmd: &SignedCommand, nonce: &SessionNonce, hour: u64) -> Response {
         // Preuve de travail vérifiée en premier, avant toute recherche de file : son absence donne la

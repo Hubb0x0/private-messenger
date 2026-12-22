@@ -3898,6 +3898,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "pm-admission"
+version = "0.0.1"
+
+[[package]]
 name = "pm-core"
 version = "0.0.1"
 dependencies = [
@@ -4008,6 +4012,7 @@ dependencies = [
 name = "pm-relay"
 version = "0.0.1"
 dependencies = [
+ "pm-admission",
  "pm-proto",
  "rand 0.9.5",
  "serde",
@@ -4053,6 +4058,7 @@ dependencies = [
  "hyper-util",
  "openssl",
  "p256",
+ "pm-admission",
  "pm-proto",
  "rand 0.9.5",
  "rustls",

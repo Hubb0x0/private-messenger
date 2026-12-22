@@ -68,7 +68,13 @@ applications déjà installées continuent de fonctionner.
 3. D : d'accord pour que je vérifie le nombre de flux par circuit d'Arti et, si c'est sûr, que
    j'abaisse `HiddenServiceMaxStreams` ?
 
-## Réouverture (signalée par le propriétaire) — parades à choisir, rien n'est codé
+## Réouverture (signalée par le propriétaire)
+
+**Choix du propriétaire : P1 + P2, K = 2, pas de P3 ; même protection pour `pm-wake`. Codé** (crate
+`admission/`), avec une précision : les connexions protégées ne gardent que la moitié des places. Avec
+l'ordre d'éviction écrit plus bas, un attaquant qui a payé pour toutes les places aurait chassé à chaque
+arrivée le client en train de calculer sa preuve. Mesures : `docs/REDTEAM.md`, RT-21. La suite est
+l'étude d'origine.
 
 ### Ce qui ne tenait pas
 

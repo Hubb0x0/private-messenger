@@ -10,5 +10,5 @@ max_total_blobs = 50000       # blobs en attente au total (~12 Kio chacun : ~600
 blob_ttl_hours = 336          # durée de vie d'un blob non récupéré (1 à 336 h = 14 jours max)
 queue_inactivity_days = 90    # destruction des files sans activité du destinataire (0 = jamais)
 idle_timeout_secs = 120       # fermeture des connexions inactives (1 à 3600 s)
-max_connections = 16384       # connexions simultanées ; plein : la plus ancienne muette cède
+max_connections = 16384       # connexions simultanées ; plein : une autre cède (RT-21)
 pow_bits = 20                 # preuve de travail exigée pour créer une file / premier contact (0 à 28)
