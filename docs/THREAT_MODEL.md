@@ -178,6 +178,10 @@ métadonnée (checklist de revue, section 7 de `CLAUDE.md`).
   captures est une gêne, pas une garantie.
 - **Adversaire global** capable d'observer tout Internet : la corrélation de trafic de bout en bout reste
   possible. Tor et le bruit de trafic l'atténuent partiellement, sans l'éliminer.
+  Mesuré (RT-32) : seul, il ne relie pas une conversation en Discret (niveau du hasard), mais il relie toutes
+  celles en Rapide. **S'il s'allie au relais, il relie toutes les conversations**, dans tous les modes. Un mixnet
+  comme Nym n'y changerait presque rien : une coupure de réseau par jour suffit à en relier environ 9 sur 10 dès le
+  premier jour, et toutes en trois jours. Il ne ferait pas mieux que Tor contre le relais seul.
 - **Déni de service** ciblé contre les relais ou contre Tor (y compris l'épuisement des quotas d'un
   relais malgré la preuve de travail, tâche 9 ; la difficulté adaptative et le partage équitable de
   RT-06 en multiplient le coût par 14, sans l'empêcher pour un attaquant équipé d'une carte graphique) :

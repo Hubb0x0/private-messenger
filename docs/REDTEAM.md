@@ -44,6 +44,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
+| RT-32 | Observateur global, seul ou allié au relais : relier les deux téléphones d'une conversation, avec Tor puis avec un mixnet | haute (adversaire hors modèle) | **limite assumée**, mixnet non intégré | `redteam/tests/mixnet_prototype.rs` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -874,3 +875,30 @@ Le relecteur (sous-agent sans nos notes ni notre historique, avec le dépôt au 
 
 **Vus par nous seuls** : RT-06 (quotas globaux), RT-14 (retour en arrière du coffre, démontré),
 RT-15 (corrélation des dépôts, chiffrée), et les survivants de mutation.
+
+### RT-32 — Observateur global et mixnet (partie 2, module 6)
+
+Prototype hors de l'application : le vrai facteur, 100 téléphones, 50 conversations, transport simulé. Taux de
+conversations reliées, avec Tor puis avec le mixnet (chiffres d'une exécution ; hasard : environ 1 %) :
+
+| Situation | Relais seul | Observateur global seul | Les deux ensemble |
+|---|---|---|---|
+| Discret, téléphones jamais hors ligne, 3 jours | 1 % → 1 % | 1 % → 1 % | **100 % → 0 %** |
+| Discret, une coupure par jour, 1 jour | 1 % → 1 % | 1 % → 1 % | 100 % → 86 % |
+| Discret, une coupure par jour, 2 jours | 1 % → 1 % | 1 % → 1 % | 100 % → 98 % |
+| Discret, une coupure par jour, 3 jours et plus | 1 % → 1 % | 1 % → 1 % | 100 % → 100 % |
+| Rapide, une coupure par jour, 1 jour | 96 % → 96 % | **96 % → 1 %** | 100 % → 13 % |
+
+- **Pourquoi le mixnet s'effondre avec les coupures.** Il cache quand un paquet part, pas qu'un téléphone est éteint.
+  Une file n'est jamais servie pendant l'absence de son téléphone : l'attaquant élimine tous les autres
+  (attaque par intersection). Un téléphone réel a toujours des coupures.
+- **En Rapide**, 13 % après un jour contre 86 % en Discret : sans messages factices il y a bien moins de dépôts, donc
+  moins d'indices. Durée plus longue non mesurée ; le taux ne peut que monter. Le relais seul relie de toute façon 96 %
+  de ces conversations.
+- **Le mixnet est simulé dans son meilleur cas** : aucun nœud malveillant, aucune perte, débit jamais dépassé. Un vrai
+  réseau ferait au mieux aussi bien.
+- **Limites de la mesure** : 100 téléphones, une conversation chacun, coupures parfaitement datées par l'observateur.
+  Avec beaucoup plus de téléphones, l'élimination prend plus de temps. Aucun paquet n'a circulé sur le vrai réseau Nym :
+  ses passerelles ne sont pas joignables depuis la machine de développement.
+- **Ce qui protège aujourd'hui** : le relais et l'observateur doivent s'allier. Choisir ses relais, un relais par sens
+  (RT-17) et le mode Discret restent les vraies protections.

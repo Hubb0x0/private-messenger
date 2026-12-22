@@ -1922,7 +1922,7 @@ Après trois échecs sur un point : noté, puis suivant.
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
   [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
-  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
+  [ ] mode direct ; [ ] Bluetooth ; [x] mixnet (prototype hors de l'application, **non intégré**). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
@@ -1967,3 +1967,10 @@ Test vu en échec avant la correction (150 essais à la même milliseconde).
 Risques sécurité : aucun nouveau ; le mode Rapide montre déjà l'heure de chaque envoi.
 Note : les branches `claude/mod-coffre-leurre`, `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ;
 elles la recevront à la fusion.
+
+## Partie 2, module 6 — Mixnet
+Statut : prototype mesuré, **non intégré** ; vérifié en local, CI à faire
+Plan : relire l'étude, comparer avec Nym à jour, simuler avant/après face au relais, à un observateur global et aux deux.
+Fichiers touchés : `redteam/tests/mixnet_prototype.rs`, documentation. Aucun code de l'application, aucune dépendance,
+APK inchangé.
+Risques sécurité : aucun nouveau ; la limite face à un observateur global allié au relais est maintenant chiffrée.

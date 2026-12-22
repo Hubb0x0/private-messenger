@@ -2346,3 +2346,10 @@ les écritures ; aucun point d'entrée de test n'est ajouté au code.
 Après un dépôt Rapide échoué, le facteur attend un délai aléatoire, 5 s en moyenne puis doublé jusqu'à 2 min, au lieu de
 recommencer aussitôt. Alternative écartée : un délai fixe, plus simple, mais qui donnerait au relais un rythme régulier
 reconnaissable et ne soulagerait pas une longue panne. Le compteur reste en mémoire : l'état enregistré ne change pas.
+
+## Mixnet : mesuré, non intégré (partie 2, module 6, 2026-12-22)
+
+On garde Tor seul. Le prototype (RT-32, `redteam/tests/mixnet_prototype.rs`) montre qu'un mixnet idéal n'apporte rien
+contre le relais, rien en Discret contre un observateur global seul, et presque rien contre les deux alliés dès que les
+téléphones ont une coupure par jour. La consigne était de n'intégrer que si le gain est mesuré. Comparaison avec Nym à
+jour et conditions de réévaluation : `docs/studies/P3_5_MIXNET.md`. Aucune dépendance ajoutée.
