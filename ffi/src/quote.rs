@@ -158,6 +158,7 @@ mod tests {
             data: vec![1, 2, 3],
             view_once,
             opened,
+            missing: false,
         }
     }
 

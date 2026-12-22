@@ -296,14 +296,14 @@ l'application (appareil de test débogable ou rooté) :
    la fenêtre « Ce coffre n'est pas le plus récent » (« ancienne copie ») apparaît ; « Verrouiller »
    referme ; à la réouverture, « Continuer avec ce coffre » : le contact supprimé est revenu, et
    l'avertissement ne revient pas aux ouvertures suivantes.
-4. Même essai en copiant et remettant aussi `no_backup/vault_epoch` : la fenêtre apparaît avec le texte
+4. Même essai en copiant et remettant aussi `no_backup/vault_epochs` : la fenêtre apparaît avec le texte
    « ne retrouve plus la trace » (la clé de l'ancienne époque a été détruite). **Si aucune fenêtre
    n'apparaît, la clé n'a pas été détruite par ce keystore : à signaler.**
-5. Supprimer seulement `no_backup/vault_epoch` : même fenêtre.
+5. Supprimer seulement `no_backup/vault_epochs` : même fenêtre.
 6. Mise à jour du système, redémarrage, changement de code d'écran : aucun avertissement injustifié
    (un avertissement à chaque ouverture signifierait que ce keystore refuse ou perd les clés d'époque).
 7. Coffre créé par une version d'avant B6, puis mise à jour de l'application : aucune fenêtre à la
-   première ouverture.
+   première ouverture. (Sans objet avec le module « coffre leurre » : anciens coffres non repris.)
 
 ## 16. Files recréées une à une (relecture indépendante, M7)
 
@@ -335,3 +335,17 @@ Deux relais de test dans la liste, au moins trois contacts et un groupe.
    propose le second relais. « Annuler » : rien n'est créé. Recommencer, accepter : l'invitation s'affiche.
 2. Vérifier dans les réglages que le relais habituel n'a pas changé, et que le contact invité aboutit.
 3. Mode avion : chaque relais de la liste est proposé une fois, puis l'erreur s'affiche.
+
+## 19. Second coffre (module « coffre leurre »)
+
+Deux téléphones neufs et identiques, l'un avec un second coffre, l'autre sans.
+
+1. Durée de la création du compte (deux bases de 64 Mio, puis deux boîtes de 76 Mio) et de l'ouverture : la
+   noter, et vérifier qu'elle est la même sur les deux téléphones. Place prise : environ 280 Mio.
+2. Avec le second coffre : ouvrir l'un, écrire, verrouiller, ouvrir l'autre. Aucun contact, réglage, réveil ni
+   notification du premier n'y apparaît. Revenir : tout est là, les messages reçus entre-temps arrivent.
+3. Sur un appareil rooté, relever `ls -la --time=ctime` de `no_backup/` sur les deux téléphones, une heure après
+   le dernier déverrouillage : rien ne doit les distinguer.
+4. Même appareil : comparer `filefrag -v` de `a.db` et `b.db`. **Une différence nette entre les deux téléphones est attendue**
+   (limite documentée) ; noter de combien.
+5. Téléphone presque plein à la création du compte : un message clair, et rien de créé à moitié.

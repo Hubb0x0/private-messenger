@@ -152,6 +152,18 @@ const _: () = assert!(crate::message::MAX_ATTACHMENT_LEN == 1 << 20);
 /// Coffre local ouvert.
 pub struct Store {
     conn: Connection,
+    /// Coffre à deux emplacements : son dossier, dont les dates sont neutralisées. Déclaré après `conn` :
+    /// libéré après la fermeture de la base.
+    dir: Option<Dates>,
+}
+
+/// Neutralise les dates du dossier quand le coffre se ferme.
+struct Dates(std::path::PathBuf);
+
+impl Drop for Dates {
+    fn drop(&mut self) {
+        crate::slots::times(&self.0);
+    }
 }
 
 impl std::fmt::Debug for Store {
@@ -182,9 +194,8 @@ impl Store {
             let key = derive_storage_key(passphrase, &params.salt, device, kdf)?;
             let conn = open_encrypted(&db_path, &key)?;
             restrict_permissions(&db_path)?;
-            let store = Self { conn };
-            store.init_schema()?;
-            store.generate_identity()?;
+            let store = Self { conn, dir: None };
+            store.initialize()?;
             Ok(store)
         })();
         if result.is_err() {
@@ -206,7 +217,91 @@ impl Store {
         }
         let key = derive_storage_key(passphrase, &params.salt, device, params.kdf)?;
         let conn = open_encrypted(&db_path, &key)?;
-        let store = Self { conn };
+        let store = Self { conn, dir: None };
+        store.upgraded()
+    }
+
+    /// Ouvre la base d'un emplacement (`crate::slots`), limitée à `pages` pages.
+    pub(crate) fn at(path: &Path, key: &StorageKey, pages: u32, dir: &Path) -> Result<Self> {
+        let conn = open_encrypted(path, key)?;
+        conn.execute_batch(&format!("PRAGMA max_page_count = {pages};"))?;
+        Ok(Self {
+            conn,
+            dir: Some(Dates(dir.to_path_buf())),
+        })
+    }
+
+    /// Schéma et identité d'un coffre neuf.
+    pub(crate) fn initialize(&self) -> Result<()> {
+        self.init_schema()?;
+        self.generate_identity()
+    }
+
+    /// Étend le fichier à exactement `pages` pages, toutes chiffrées, puis les rend libres : le fichier ne
+    /// change plus de taille ensuite (jamais de `VACUUM`).
+    pub(crate) fn reserve(&self, pages: u32) -> Result<()> {
+        let full = |r: rusqlite::Result<usize>| match r {
+            Ok(_) => Ok(false),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::DiskFull => Ok(true),
+            Err(_) => Err(Error::Storage),
+        };
+        self.conn.execute_batch(
+            "PRAGMA synchronous = OFF; CREATE TABLE IF NOT EXISTS filler (b BLOB);",
+        )?;
+        for size in [1 << 20, 64 << 10, 4000_i64] {
+            while !full(
+                self.conn
+                    .execute("INSERT INTO filler VALUES (zeroblob(?1))", [size]),
+            )? {}
+        }
+        // Une table vide occupe exactement une page : les dernières pages sont prises une à une.
+        let mut extra = 0u32;
+        while self.page_count()? < pages {
+            if full(
+                self.conn
+                    .execute(&format!("CREATE TABLE filler_{extra} (b)"), []),
+            )? {
+                break;
+            }
+            extra = extra.saturating_add(1);
+        }
+        let mut drops = String::from("BEGIN; DROP TABLE filler;");
+        for i in 0..extra {
+            drops.push_str(&format!("DROP TABLE filler_{i};"));
+        }
+        drops.push_str("COMMIT; PRAGMA synchronous = FULL;");
+        self.conn.execute_batch(&drops)?;
+        if self.page_count()? != pages {
+            return Err(Error::Storage);
+        }
+        Ok(())
+    }
+
+    fn page_count(&self) -> Result<u32> {
+        Ok(self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?)
+    }
+
+    /// Place encore libre dans un coffre de taille fixe (octets) ; sans limite pour l'ancienne disposition.
+    pub fn free_bytes(&self) -> Result<u64> {
+        if self.dir.is_none() {
+            return Ok(u64::MAX);
+        }
+        let free: u32 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok(u64::from(free).saturating_mul(crate::slots::PAGE))
+    }
+
+    /// Neutralise les dates des fichiers après des écritures (coffre à deux emplacements).
+    pub fn settle(&self) {
+        if let Some(d) = &self.dir {
+            crate::slots::times(&d.0);
+        }
+    }
+
+    /// Applique les changements de schéma.
+    pub(crate) fn upgraded(self) -> Result<Self> {
+        let store = self;
         let mut version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -814,7 +909,7 @@ fn push_hex(s: &mut String, b: u8) {
 }
 
 /// Lit un fichier en refusant tout contenu plus grand que `max` (fichier local mais non fiable).
-fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = std::fs::File::open(path)?;
     let limit = u64::try_from(max)
@@ -828,7 +923,7 @@ fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn write_new_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_new_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]

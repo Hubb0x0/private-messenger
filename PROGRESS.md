@@ -1921,7 +1921,7 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [x] coffre leurre (vérifié en local) ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
   [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
@@ -1946,3 +1946,18 @@ d'une photo, dépôts redirigés, longueur d'un nom), puis survivants repassés.
 `noise_frame` (même octet), `RelayLink::spread_room` par défaut (même valeur), la double vérification du nombre
 de blocs dans `send_group_attachment`. Les autres survivants de la seconde passe (`Groups::read`, pauses leurres)
 portent sur du code d'avant cette partie.
+
+## Module 1 — Second coffre (« coffre leurre »), branche `claude/mod-coffre-leurre`
+Statut : vérifié en local, CI et émulateur à faire
+Plan : deux emplacements identiques chez tous ; facteur, notifications, mémoire d'époque et keystore compris ;
+attaque par un programme qui a tous les fichiers ; limites affichées à la création.
+Fichiers touchés : `core/src/{slots,parking,store,courier}.rs`, `core/src/messenger/`, `courier/src/`,
+`ffi/src/`, application Android, `redteam/tests/decoy_vault.rs`, `ffi/tests/two_vaults.rs`.
+Risques sécurité : trace oubliée (trois trouvées, corrigées : RT-25) ; perte d'un coffre au changement ; coffre
+plein bloqué par un contact (corrigé).
+Note : une partie des tests a été écrite en même temps que le code et non vue en échec d'abord ; les mutants
+servent de contrôle.
+Vérifications locales (2026-12-22) : boucle complète verte ; 138 tests Robolectric ; APK de publication conforme,
+50 955 806 octets (+90 Kio par rapport à la partie 1) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
+plantage : `courier_ipc` 22 423 exécutions, `courier_state` 107 707, `vault_slots` 13 023 613. Mutants : série en
+cours, résultat à ajouter ici.

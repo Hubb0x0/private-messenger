@@ -13,6 +13,7 @@ use std::sync::Arc;
 use pm_core::message::{AppMessage, Body, MessageId};
 use pm_core::secrets::{DeviceSecret, Passphrase};
 use pm_core::session::ContactId;
+use pm_core::slots::SLOT_FILES;
 use pm_core::store::{Store, StoredMessage};
 use pm_ffi::{InProcessRelay, MessengerEvent, PrivateMessenger};
 
@@ -43,12 +44,13 @@ fn reopen(dir: &Path, relay: &Arc<InProcessRelay>) -> Arc<PrivateMessenger> {
 /// plus tard) : ce qui y reste est lisible.
 fn raw_store(dir: &Path) -> Store {
     let mut d = DEVICE;
-    Store::open(
+    pm_core::slots::open(
         dir,
         &Passphrase::new(b"phrase").unwrap(),
         &DeviceSecret::from_bytes(&mut d),
     )
     .unwrap()
+    .0
 }
 
 fn connect(a: &PrivateMessenger, b: &PrivateMessenger) -> (String, String) {
@@ -267,8 +269,8 @@ fn tampered_or_truncated_vault_never_yields_a_different_state() {
     let (bob, _) = connect(&a, &b);
     a.send_text(bob.clone(), "secret".into(), None).unwrap();
     let expected = (a.contacts().unwrap(), a.history(bob.clone()).unwrap());
+    let path = da.path().join(SLOT_FILES[usize::from(a.slot().unwrap())]);
     drop(a);
-    let path = da.path().join(pm_core::store::DB_FILE);
     let original = std::fs::read(&path).unwrap();
     let observe = || {
         PrivateMessenger::open_in_process(
@@ -280,9 +282,11 @@ fn tampered_or_truncated_vault_never_yields_a_different_state() {
         .and_then(|m| Ok((m.contacts()?, m.history(bob.clone())?)))
     };
     let page = 4096;
-    // Deux octets par page (en-tête de page, milieu), plus le dernier octet.
+    // Deux octets par page (en-tête de page, milieu), plus le dernier octet. Le fichier a une taille fixe
+    // et beaucoup de pages libres : les 64 premières pages, puis une sur 61.
     let mut positions: Vec<usize> = (0..original.len())
         .step_by(page)
+        .filter(|p| *p < 64 * page || (p / page).is_multiple_of(61))
         .flat_map(|p| [p + 17, p + page / 2])
         .collect();
     positions.push(original.len() - 1);
@@ -323,8 +327,8 @@ fn rt14_a_rolled_back_vault_carries_an_older_epoch() {
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
     let (bob, _) = connect(&a, &b);
+    let path = da.path().join(SLOT_FILES[usize::from(a.slot().unwrap())]);
     drop(a);
-    let path = da.path().join(pm_core::store::DB_FILE);
     let old = std::fs::read(&path).unwrap();
     let a = reopen(da.path(), &relay);
     a.delete_contact(bob).unwrap();

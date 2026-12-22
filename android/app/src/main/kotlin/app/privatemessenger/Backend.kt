@@ -2,6 +2,7 @@
 package app.privatemessenger
 
 import java.io.File
+import uniffi.pm_ffi.CourierChannel
 import uniffi.pm_ffi.PrivateMessenger
 import uniffi.pm_ffi.PrivateMessengerInterface
 
@@ -18,6 +19,9 @@ interface BackendFactory {
 
     /** Crée le compte ; `passphrase` est effacée par l'appelant. */
     fun create(passphrase: ByteArray): Backend
+
+    /** [create], avec un second coffre indépendant ouvert par [second] ; rend le premier. */
+    fun createTwo(passphrase: ByteArray, second: ByteArray): Backend
 
     /** Ouvre le compte ; `passphrase` est effacée par l'appelant. */
     fun open(passphrase: ByteArray): Backend
@@ -45,13 +49,21 @@ class RustBackendFactory(
 
     override fun exists(): Boolean = secrets.exists()
 
-    override fun create(passphrase: ByteArray): Backend {
+    override fun create(passphrase: ByteArray): Backend = make { secret, channel ->
+        PrivateMessenger.create(vault.path, passphrase, secret, channel)
+    }
+
+    override fun createTwo(passphrase: ByteArray, second: ByteArray): Backend = make { secret, channel ->
+        PrivateMessenger.createTwo(vault.path, passphrase, second, secret, channel)
+    }
+
+    private fun make(op: (ByteArray, CourierChannel) -> PrivateMessenger): Backend {
         // Un essai précédent interrompu ne doit pas bloquer la création.
         vault.deleteRecursively()
         vault.mkdirs()
         val secret = secrets.create()
         try {
-            return RustBackend(PrivateMessenger.create(vault.path, passphrase, secret, courier.channel()), courier)
+            return RustBackend(op(secret, courier.channel()), courier)
         } catch (e: Exception) {
             courier.release()
             secrets.delete()

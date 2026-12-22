@@ -423,4 +423,16 @@
     <string name="rollback_memory_lost">Le téléphone ne retrouve plus la trace du dernier état de ce coffre : elle a été effacée, modifiée ou remplacée par une ancienne. Il est impossible de dire si ce coffre est le plus récent. Si vous n\'avez rien restauré ni réinitialisé vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
     <string name="rollback_continue">Continuer avec ce coffre</string>
     <string name="rollback_lock">Verrouiller</string>
+    <!-- Second coffre (module « coffre leurre ») -->
+    <string name="second_vault_switch">Ajouter un second coffre (facultatif)</string>
+    <string name="second_vault_hint">Phrase de passe du second coffre</string>
+    <string name="second_vault_text">Un second coffre a sa propre phrase de passe, sa propre identité et ses propres contacts. À l\'ouverture, la phrase tapée choisit le coffre. Vous pouvez donner la phrase de l\'un sans révéler l\'autre.\n\nIl ne peut être créé que maintenant. Il s\'ouvrira vide : ouvrez-le une première fois, réglez son relais dans les Réglages (de préférence un autre relais) et servez-vous-en, car un coffre vide n\'est pas crédible.\n\nCe que cela ne fait pas :\n• Un seul coffre reçoit et envoie à la fois : le dernier ouvert. Les messages de l\'autre attendent sur son relais et peuvent expirer.\n• Ouvrez en dernier le coffre que vous accepteriez de montrer. Un téléphone saisi pendant que l\'autre est ouvert le révèle.\n• Quelqu\'un qui copie le téléphone à deux dates différentes peut voir que les deux coffres ont servi. Un laboratoire équipé peut aussi trouver des traces dans le stockage.\n• Vos contacts, le relais, ou les réglages d\'une autre application (service de réveil) peuvent trahir l\'existence de l\'autre coffre.\n• L\'application permet à tout le monde d\'avoir un second coffre : on peut vous demander l\'autre phrase même si vous n\'en avez pas, et vous ne pourrez pas prouver qu\'il n\'existe pas.\n• Aucune phrase n\'efface quoi que ce soit.</string>
+    <string name="second_vault_title">Second coffre</string>
+    <string name="second_vault_settings">Un second coffre, ouvert par une autre phrase de passe, ne peut être créé qu\'au premier lancement. L\'application réserve la même place pour tout le monde, qu\'il y en ait un ou non, et ne peut pas dire si un autre coffre existe. Seul le dernier coffre ouvert reçoit et envoie.</string>
+    <string name="error_second_same">Les deux coffres doivent avoir des phrases de passe différentes.</string>
+    <string name="error_storage_full">Ce coffre est plein. Effacez l\'historique d\'une conversation pour retrouver de la place.</string>
+    <string name="conversation_missing">Pièce jointe reçue mais non gardée : le coffre est plein. Effacez un historique, puis demandez-la de nouveau.</string>
+    <string name="history_clear">Effacer l\'historique ici</string>
+    <string name="history_clear_title">Effacer l\'historique ?</string>
+    <string name="history_clear_text">Tous les messages de cette conversation seront effacés de ce téléphone seulement. Les autres gardent leur copie, et vous pouvez continuer à écrire.</string>
 </resources>

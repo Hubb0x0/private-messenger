@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pm_core::courier::{Channel, ChannelClosed, ChannelLink, Mode, Table};
 use pm_core::messenger::RelayLink;
+use pm_core::parking::LazyBoxes;
 use pm_courier::Courier;
 use pm_courier::courier::{Network, Prepared, Unreachable};
 use pm_proto::secrets::AuthKey;
@@ -196,6 +197,8 @@ pub struct CourierService {
     pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
     /// Nombre de ponts demandés en dernier.
     bridge_count: std::sync::atomic::AtomicU32,
+    /// Changements de coffre servi.
+    changes: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -209,11 +212,13 @@ impl CourierService {
     #[cfg(any(test, feature = "in-process-relay"))]
     pub(crate) fn with_network(
         saved: Option<Vec<u8>>,
+        boxes_dir: Option<&str>,
         now_ms: u64,
         net: Box<dyn Network + Send>,
     ) -> Arc<Self> {
         Self::with_readiness(
             saved,
+            boxes_dir,
             now_ms,
             net,
             Arc::new(AtomicBool::new(true)),
@@ -223,6 +228,7 @@ impl CourierService {
 
     fn with_readiness(
         saved: Option<Vec<u8>>,
+        boxes_dir: Option<&str>,
         now_ms: u64,
         net: Box<dyn Network + Send>,
         ready: Arc<AtomicBool>,
@@ -234,11 +240,16 @@ impl CourierService {
             .as_deref()
             .and_then(|s| Courier::load(s, now_ms).ok())
             .unwrap_or_default();
+        let courier = match boxes_dir {
+            Some(dir) => courier.with_parking(Box::new(LazyBoxes::new(Path::new(dir)))),
+            None => courier,
+        };
         Arc::new(Self {
             inner: Mutex::new(ServiceInner { courier, net }),
             ready,
             pending_bridges,
             bridge_count: std::sync::atomic::AtomicU32::new(0),
+            changes: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -251,14 +262,21 @@ impl CourierService {
 impl CourierService {
     /// Démarre le facteur avec son état enregistré (déchiffré par l'application ; `None` au premier
     /// lancement). Le client Tor (données dans `tor_dir`) démarre avec [`CourierService::warm_up`], ou à
-    /// la première commande. `now_ms` :
+    /// la première commande. `boxes_dir` : dossier des deux boîtes où l'état d'un coffre est mis de côté,
+    /// chiffré, quand un autre coffre s'ouvre (créées au premier usage). `now_ms` :
     /// horloge monotone de l'appareil (temps écoulé depuis le démarrage, sommeil compris).
     #[uniffi::constructor]
-    pub fn new(tor_dir: String, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<Self> {
+    pub fn new(
+        tor_dir: String,
+        boxes_dir: String,
+        saved: Option<Vec<u8>>,
+        now_ms: u64,
+    ) -> Arc<Self> {
         let ready = Arc::new(AtomicBool::new(false));
         let pending_bridges = Arc::new(Mutex::new(None));
         Self::with_readiness(
             saved,
+            Some(&boxes_dir),
             now_ms,
             Box::new(TorNet {
                 tor_dir,
@@ -315,7 +333,18 @@ impl CourierService {
         let request = zeroize::Zeroizing::new(request);
         let mut guard = self.lock()?;
         let ServiceInner { courier, net } = &mut *guard;
-        Ok(courier.handle(net.as_mut(), &request, now_ms))
+        let before = courier.served();
+        let answer = courier.handle(net.as_mut(), &request, now_ms);
+        if courier.served() != before {
+            self.changes.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(answer)
+    }
+
+    /// Nombre de fois où le facteur est passé d'un coffre à un autre depuis son démarrage. Le service oublie
+    /// alors ce qui concernait le précédent (compteurs, notification, jeton de réveil).
+    pub fn vault_changes(&self) -> u32 {
+        self.changes.load(Ordering::SeqCst)
     }
 
     /// Exécute au plus un créneau échu.

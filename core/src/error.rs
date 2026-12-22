@@ -13,6 +13,9 @@ pub enum Error {
     /// Phrase de passe ou secret d'appareil incorrect (indistinguables à dessein).
     #[error("identifiants invalides")]
     WrongCredentials,
+    /// Coffre plein : sa taille est fixe (module « coffre leurre »).
+    #[error("coffre plein")]
+    StorageFull,
     /// Un coffre existe déjà à cet emplacement.
     #[error("le coffre existe déjà")]
     AlreadyExists,
@@ -83,8 +86,13 @@ impl From<std::io::Error> for Error {
 }
 
 impl From<rusqlite::Error> for Error {
-    fn from(_: rusqlite::Error) -> Self {
-        Error::Storage
+    fn from(e: rusqlite::Error) -> Self {
+        match e {
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull => {
+                Error::StorageFull
+            }
+            _ => Error::Storage,
+        }
     }
 }
 

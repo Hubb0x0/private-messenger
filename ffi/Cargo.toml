@@ -42,3 +42,7 @@ required-features = ["in-process-relay"]
 [[test]]
 name = "quotes"
 required-features = ["in-process-relay"]
+
+[[test]]
+name = "two_vaults"
+required-features = ["in-process-relay"]

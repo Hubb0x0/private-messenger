@@ -679,3 +679,45 @@ fn the_announced_type_of_a_photo_comes_from_its_content() {
         assert_eq!(info.mime(), mime);
     }
 }
+
+/// Des envois jamais terminés n'occupent qu'une place bornée, et c'est celui qui en prend le plus qui
+/// perd, pas les autres.
+#[test]
+fn unfinished_attachments_are_bounded_and_the_greediest_contact_pays() {
+    let begin = |m: &mut Messenger, c: &ContactId, len: u32, blocks: u16| {
+        let id = MessageId::random().unwrap();
+        let info = AttachmentInfo::new(AttachmentKind::File, len, "a/b", None).unwrap();
+        let head = AppMessage::new(id, None, 0, Body::Attachment(info)).unwrap();
+        assert!(m.on_attachment_part(c, head).is_none());
+        for index in 0..blocks {
+            let body = Body::Chunk {
+                attachment: id,
+                index,
+                data: vec![1; crate::message::CHUNK_LEN],
+            };
+            let part = AppMessage::new(MessageId::random().unwrap(), None, 0, body).unwrap();
+            assert!(m.on_attachment_part(c, part).is_none());
+        }
+    };
+    let held = |m: &Messenger, c: &ContactId| -> usize {
+        m.contacts[c].incoming.iter().map(|i| i.data.len()).sum()
+    };
+    let mut m = Messenger::new(&crate::secrets::Identity::generate().unwrap()).unwrap();
+    let ids: Vec<ContactId> = (1..=3).map(|n| ContactId::from_bytes([n; 16])).collect();
+    for id in &ids {
+        m.contacts.insert(id.clone(), ready_contact(1));
+    }
+    let blocks = |len: usize| u16::try_from(len / crate::message::CHUNK_LEN).unwrap();
+    let whole = 1024 * 1024;
+    let len = u32::try_from(whole).unwrap();
+    begin(&mut m, &ids[0], len, blocks(200_000));
+    let modest = held(&m, &ids[0]);
+    for _ in 0..2 {
+        begin(&mut m, &ids[1], len, blocks(whole) - 1);
+        begin(&mut m, &ids[2], len, blocks(whole) - 1);
+    }
+    let total: usize = ids.iter().map(|c| held(&m, c)).sum();
+    assert!(total <= super::MAX_INCOMING_BYTES);
+    assert!(total > super::MAX_INCOMING_BYTES / 2, "borne trop sévère");
+    assert_eq!(held(&m, &ids[0]), modest);
+}

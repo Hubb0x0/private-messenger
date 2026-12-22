@@ -41,6 +41,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
+| RT-25 | Second coffre : un programme qui a tous les fichiers et la phrase du leurre cherche s'il en existe un autre | moyenne | **hasard (50 %)** après trois corrections ; système de fichiers non mesuré | `redteam/tests/decoy_vault.rs`, `ffi/tests/two_vaults.rs` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -711,6 +712,39 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-25 — Trahir l'existence d'un second coffre (moyenne, corrigé, avec des limites)
+
+Attaque menée pendant la conception du module « coffre leurre » (2026-12-22).
+- **Attaquant** : il a tous les fichiers de l'application, la phrase du coffre montré et la clé du keystore.
+- **Programme** (`redteam/tests/decoy_vault.rs`) : une trentaine de mesures par téléphone (uniformité des octets des
+  bases et des boîtes, blocs répétés, tailles, blocs alloués, droits, dates de modification **et de
+  changement**, place libre, état du facteur). Il apprend le meilleur seuil sur des téléphones dont il
+  connaît la réponse, puis juge des téléphones neufs. Témoin : avec un emplacement libre rempli moins
+  soigneusement, le même programme trouve plus de 95 fois sur 100.
+- **Résultat** : 54 % sur 150 téléphones jugés (hasard : 50 ± 16 %, borne du test) ; 49 et 50 % lors de deux campagnes
+  plus longues (300 et 600 jugés), avant l'ajout des mesures du défaut 2.
+- **Défaut 1, trouvé par ce programme** : la date de changement (`ctime`), tenue par le système, des deux
+  boîtes du facteur n'avançait qu'au passage d'un coffre à l'autre. Réussite **100 %**. Refaire les mêmes
+  gestes à chaque ouverture ne suffisait pas (92 % : l'effacement prend quelques millisecondes de plus).
+  Corrigé : les dates sont rafraîchies à chaque enregistrement du facteur, donc à des instants tirés au
+  sort. Reste la fenêtre entre un changement et le créneau suivant.
+- **Défaut 2, trouvé en relisant puis confirmé par l'attaque** : le premier coffre était créé avant l'autre. Si le
+  leurre était le *second* coffre saisi, l'ordre des numéros de fichiers et des dates de naissance prouvait qu'il y en
+  avait un autre (73 %, le maximum possible étant 75 %). Le test, trop tolérant, passait : seuil resserré, 300 téléphones,
+  leurre placé en premier ou en second au hasard. Corrigé : `a.db` puis `b.db`, toujours. De même, l'écran du
+  rythme ne s'affichait qu'à la création : le second coffre avait un réglage de moins, visible de qui l'ouvre.
+  Test : `both_vaults_end_up_with_the_same_kinds_of_settings`.
+- **Défaut 3 : bloquer un coffre de taille fixe.** Un contact qui envoie des photos remplissait le coffre ; les
+  relèves échouaient ensuite et plus aucun message, de personne, n'arrivait. Corrigé : un huitième de la capacité
+  est réservé, les pièces jointes qui l'entameraient ne sont pas gardées (mention dans la conversation), les
+  envois inachevés sont limités à 2 Mio en tout et c'est le contact qui en occupe le plus qui perd le sien.
+  Tests : `a_full_vault_refuses_photos_before_sending_and_still_takes_texts`,
+  `unfinished_attachments_are_bounded_and_the_greediest_contact_pays`.
+- **Choix pour éviter un défaut** : pas de conversion d'un ancien coffre. Remettre la copie d'avant conversion
+  aurait contourné l'alerte d'ancienne copie (RT-14).
+- **Limite de la mesure** : téléphones simulés sur le système de fichiers de cette machine, pas sur Android ;
+  la répartition des blocs (F2FS) n'est pas mesurée. Voir `docs/THREAT_MODEL.md`.
 
 ## Scénarios essayés sans faille trouvée
 

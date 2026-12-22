@@ -25,7 +25,10 @@ import uniffi.pm_ffi.SafetyNumberView
 import uniffi.pm_ffi.ScannedQr
 
 /** État persistant du faux cœur (survit au verrouillage, comme le coffre). */
-class FakeState {
+class FakeState(val slot: UByte = 0u) {
+    var epochNoted = false
+    val epochKey = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+
     /** Époque du coffre (B6). */
     var epoch = 0uL
     val contacts = mutableListOf<ContactView>()
@@ -60,7 +63,7 @@ class FakeState {
     var courierMode: CourierMode? = null
 
     /** Période de rotation des files (jours). */
-    var rotation: UInt? = null
+    var rotation: UInt? = Settings.DEFAULT_ROTATION_DAYS
 
     /** Relais de l'utilisateur et pauses leurres, comme le cœur les garde. */
     val relays = mutableListOf<String>()
@@ -244,7 +247,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         if (viewOnce && kind == AttachmentType.FILE) throw MessengerException.InvalidInput()
         // Vue unique : l'expéditeur ne garde aucune copie.
         val kept = if (viewOnce) ByteArray(0) else data
-        return add(contact, Content.Attachment(kind, mime, name, kept, viewOnce, viewOnce))
+        return add(contact, Content.Attachment(kind, mime, name, kept, viewOnce, viewOnce, false))
     }
 
     override fun openOnce(contact: String, message: String): ByteArray {
@@ -405,9 +408,34 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun vaultEpoch(): ULong = open().epoch
 
+    override fun slot(): UByte = open().slot
+
+    override fun epochNoted(): Boolean = open().epochNoted
+
+    // Comme le cœur : entrée que seul ce coffre sait lire.
+    override fun epochEntry(): ByteArray =
+        java.nio.ByteBuffer.allocate(EpochGuard.ENTRY_LEN).put(open().epochKey).putLong(open().epoch.toLong()).array()
+
+    override fun readEpochEntry(entry: ByteArray): ULong? =
+        java.nio.ByteBuffer.wrap(entry).let { b ->
+            val key = ByteArray(open().epochKey.size).also { b.get(it) }
+            if (key.contentEquals(open().epochKey)) b.long.toULong() else null
+        }
+
+    override fun clearHistory(contact: String) {
+        open().histories[contact]?.clear()
+        open().epoch += 1uL
+    }
+
+    override fun clearGroupHistory(group: String) {
+        group(group).history.clear()
+        open().epoch += 1uL
+    }
+
     override fun touchVaultEpoch(): ULong {
         // Comme le cœur : la première ouverture fait toujours avancer l'époque.
-        if (open().epoch == 0uL) open().epoch = 1uL
+        if (!open().epochNoted) open().epoch += 1uL
+        open().epochNoted = true
         return open().epoch
     }
 
@@ -477,7 +505,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         // Vue unique : l'expéditeur ne garde aucune copie.
         val kept = if (viewOnce) ByteArray(0) else data
         val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
-        val content = Content.Attachment(kind, mime, null, kept, viewOnce, viewOnce)
+        val content = Content.Attachment(kind, mime, null, kept, viewOnce, viewOnce, false)
         g.history += GroupMessageView("", MessageView(id, true, 1_700_000_000uL, null, null, null, content))
         return id
     }
@@ -520,6 +548,16 @@ class FakeFactory : BackendFactory {
     val opened = mutableListOf<FakeBackend>()
     private var stored: ByteArray? = null
 
+    /** Second coffre (`null` : pas demandé). */
+    val second = FakeState(slot = 1u)
+    private var storedSecond: ByteArray? = null
+
+    override fun createTwo(passphrase: ByteArray, second: ByteArray): Backend {
+        received += second
+        storedSecond = second.copyOf()
+        return create(passphrase)
+    }
+
     override fun exists(): Boolean = stored != null
 
     override fun create(passphrase: ByteArray): Backend {
@@ -531,6 +569,7 @@ class FakeFactory : BackendFactory {
 
     override fun open(passphrase: ByteArray): Backend {
         received += passphrase
+        if (storedSecond?.contentEquals(passphrase) == true) return FakeBackend(second).also { opened += it }
         if (!passphrase.contentEquals(stored ?: throw MessengerException.Vault())) {
             throw MessengerException.WrongCredentials()
         }
@@ -757,19 +796,19 @@ class FakePlayer : VoicePlayer {
 /** Application de test : faux cœur, appels sur le fil principal (déterministe), horloge manuelle. */
 /** Keystore de test pour les clés d'époque : clés AES en mémoire. */
 class FakeEpochKeys : EpochKeys {
-    val keys = mutableMapOf<Long, javax.crypto.SecretKey>()
+    val keys = mutableMapOf<String, javax.crypto.SecretKey>()
     var refuse = false
 
-    override fun generate(epoch: Long): javax.crypto.SecretKey {
+    override fun generate(name: String): javax.crypto.SecretKey {
         if (refuse) throw java.security.ProviderException("refus")
         val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-        return javax.crypto.spec.SecretKeySpec(raw, "AES").also { keys[epoch] = it }
+        return javax.crypto.spec.SecretKeySpec(raw, "AES").also { keys[name] = it }
     }
 
-    override fun get(epoch: Long) = keys[epoch]
+    override fun get(name: String) = keys[name]
 
-    override fun retainOnly(epoch: Long) {
-        keys.keys.retainAll(setOf(epoch))
+    override fun retainOnly(name: String) {
+        keys.keys.retainAll(setOf(name))
     }
 
     override fun deleteAll() = keys.clear()

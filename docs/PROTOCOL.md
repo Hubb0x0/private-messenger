@@ -39,7 +39,8 @@ Chaque installation génère localement, au premier lancement :
 | Pré-clés signées, pré-clés à usage unique, pré-clés Kyber (PQXDH) | Établissement de session asynchrone | libsignal |
 | Clé de stockage | Chiffre la base SQLCipher | dérivée (Argon2id) de la phrase de passe, combinée à une clé du keystore matériel |
 
-- **Stockage** (implémenté, tâche 3) : coffre = `vault.params` (32 octets non secrets : magie `PMVP`,
+- **Stockage** : dans l'application, deux emplacements (§12.2). Format à un seul coffre, encore utilisé par
+  les tests du cœur (tâche 3) : `vault.params` (32 octets non secrets : magie `PMVP`,
   version 1, parallélisme, 2 octets réservés nuls, mémoire Kio u32, itérations u32, sel 16 octets) et
   `vault.db` (SQLCipher 4, clé brute = HKDF-SHA256(sel = secret d'appareil, ikm = Argon2id(phrase de passe,
   sel), info = `pm-core/storage-key/v1`)). La paire d'identité est stockée sérialisée par libsignal.
@@ -834,9 +835,9 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 6)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 7)
 
-Trame ≤ 512 Kio : `version u8 (= 6) | type u8 | corps`. Un bloc du protocole relais y est écrit
+Trame ≤ 512 Kio : `version u8 (= 7) | type u8 | corps`. Un bloc du protocole relais y est écrit
 `taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
@@ -862,6 +863,7 @@ Demandes                              corps
 8 Spares       (vide)
 9 Retire       recv_id 32 (file de la table)
 10 Room        send_id 32 (file de la table)
+11 Claim       marque du coffre 32 (non nulle), avant toute autre demande
 Réponses
 0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
 0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc) |
@@ -874,6 +876,25 @@ Sur Android, chaque trame est une transaction Binder vers le service lié **non 
 vérifie en plus l'UID appelant ; d'autres transactions (hors format IPC) portent le jeton UnifiedPush
 (≤ 100 caractères), le réveil, l'état, les ponts et l'option de notification des conversations Rapides
 (un entier : −1 lire, 0 ou 1 régler ; toute autre valeur refusée).
+
+Un coffre s'ouvre par `Claim`. Si le facteur en sert un autre, il met l'état de celui-ci de côté puis reprend
+celui du coffre annoncé ; si la mise de côté échoue, il refuse et rien ne change. La table porte la même
+marque (32 octets, en tête) ; une table d'un autre coffre est refusée. L'état du facteur est en version 7.
+
+### 12.2 Coffre à deux emplacements (`pm_core::slots`) et mise de côté (`pm_core::parking`)
+
+Hors réseau. Entiers big-endian.
+
+```
+vault.slots = "PMVS" | version u8 (= 1) | voies u8 | réservé u16 (= 0) | mémoire Argon2id u32 (Kio) | passes u32
+            | sel_a [16] | sel_b [16]
+a.db, b.db  = SQLCipher 4, exactement 16 384 pages de 4 Kio ; clé : même dérivation que §2, avec son sel
+a.box, b.box = 1 216 × morceau ; morceau = nonce [24] | XChaCha20-Poly1305(marque, nonce, 64 Kio) | sceau [16]
+  AAD       = "pm-core/parking/v1" | rang u32 | lien (absent pour le rang 0)
+  contenu   = longueur u32 | lien [16] | état du facteur | zéros     (rang 0 écrit en dernier)
+entrée d'époque = nonce [24] | XChaCha20-Poly1305(clé du coffre, nonce, époque u64) | sceau [16]
+vault_epochs = version u8 (= 2) | nom de clé [16] | IV [12] | AES-256-GCM(clé du keystore, entrée_a | entrée_b)
+```
 
 ## 12 bis. Fichier de sauvegarde (B4 : `pm_core::backup`)
 

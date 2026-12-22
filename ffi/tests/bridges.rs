@@ -9,7 +9,12 @@ const B: &str = "[2001:db8::42]:9001 7DD62766BF2052432051D7B7E08A22F7E34A4543";
 #[test]
 fn bridges_are_set_all_or_nothing_and_pluggable_transports_are_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let service = CourierService::new(dir.path().to_str().unwrap().to_owned(), None, 0);
+    let service = CourierService::new(
+        dir.path().to_str().unwrap().to_owned(),
+        String::new(),
+        None,
+        0,
+    );
     assert_eq!(service.bridge_count(), 0);
     assert_eq!(service.set_bridges(format!("{A}\n{B}\n")).unwrap(), 2);
     assert_eq!(service.bridge_count(), 2);
