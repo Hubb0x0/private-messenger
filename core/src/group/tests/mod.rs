@@ -805,37 +805,51 @@ fn a_moved_box_redirects_only_its_own_pending_deposits() {
     let (mut net, mut alice, mut bob, carol, g) = world();
     let own = |m: &Messenger| m.groups.groups[&g].inbox.send_id;
     let (old, carols) = (own(&bob), own(&carol));
-    let card = alice.groups.groups[&g]
+    let groups = &mut bob.groups;
+    let st = groups.groups.get_mut(&g).unwrap();
+    let card = st
         .mls
         .own_leaf_node()
         .and_then(MemberCard::of_leaf)
         .unwrap();
-    let st = alice.groups.groups.get_mut(&g).unwrap();
+    let to = |byte| {
+        let mut c = card.clone();
+        c.send_id = SendId::from_bytes([byte; 32]);
+        c
+    };
+    let notice = AppMessage::new(
+        MessageId::random().unwrap(),
+        None,
+        0,
+        Body::GroupBox {
+            leaf: st.mls.own_leaf_index().u32(),
+            seq: 1,
+            card: to(9).encode().unwrap().to_vec(),
+        },
+    )
+    .unwrap();
+    let bytes = st
+        .mls
+        .create_message(&groups.provider, &st.signer, &notice.encode().unwrap())
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap();
+    let outbox = &mut alice.groups.groups.get_mut(&g).unwrap().outbox;
     for send_id in [old, carols] {
         let mut card = card.clone();
         card.send_id = send_id;
-        st.outbox.push(super::state::Outgoing {
+        outbox.push(super::state::Outgoing {
             card,
             frame: vec![0],
             seed: Zeroizing::new([5; 32]),
             tries: 1,
         });
     }
-    let bytes = {
-        assert_eq!(bob.renew_group_boxes(&mut net, NOW).unwrap(), 1);
-        own(&bob)
-    };
-    let events = alice.poll(&mut net, NOW);
-    assert!(events.is_ok());
+    alice.on_group_message(&mut net, &g, bytes, 0, &mut Vec::new());
     let left: Vec<_> = alice.groups.groups[&g]
         .outbox
         .iter()
-        .map(|o| o.card.send_id)
+        .map(|o| (o.card.send_id, o.tries))
         .collect();
-    assert!(!left.contains(&old), "plus rien pour l'ancienne boîte");
-    assert!(left.iter().all(|id| *id == bytes || *id == carols));
-    assert!(
-        left.iter().filter(|id| **id == bytes).count() <= 1,
-        "le dépôt pour Carol n'est pas détourné"
-    );
+    assert_eq!(left, [(SendId::from_bytes([9; 32]), 0), (carols, 1)]);
 }
