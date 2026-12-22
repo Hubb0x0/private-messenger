@@ -3,7 +3,7 @@
 //! En production, le relais écoute en local et n'est joignable que par son service onion Tor
 //! (tâche 12) : il ne voit jamais l'adresse IP des clients, et n'en lit ni n'en conserve aucune.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,8 @@ struct Registry {
     open: usize,
     /// Connexions muettes, par ordre d'arrivée.
     silent: BTreeMap<u64, oneshot::Sender<()>>,
+    /// Connexions évincées dont la tâche n'a pas encore fini : leur place est déjà rendue.
+    evicted: BTreeSet<u64>,
 }
 
 impl Registry {
@@ -57,8 +59,9 @@ impl Registry {
     fn admit(&mut self, max: usize) -> Option<(u64, oneshot::Receiver<()>)> {
         if self.open >= max {
             // Le signal ferme la connexion évincée ; sa place est rendue tout de suite.
-            let (_, evicted) = self.silent.pop_first()?;
-            let _ = evicted.send(());
+            let (old, signal) = self.silent.pop_first()?;
+            let _ = signal.send(());
+            self.evicted.insert(old);
             self.open = self.open.saturating_sub(1);
         }
         let id = self.next;
@@ -74,10 +77,12 @@ impl Registry {
         self.silent.remove(&id)
     }
 
-    /// Fin d'une connexion. `evicted` : sa place a déjà été rendue par [`Registry::admit`].
-    fn close(&mut self, id: u64, evicted: bool) {
+    /// Fin d'une connexion. C'est le registre, sous son verrou, qui sait si sa place a déjà été
+    /// rendue par [`Registry::admit`] : la tâche de la connexion ne peut pas le savoir sans course
+    /// (l'éviction peut arriver entre sa fin et cet appel).
+    fn close(&mut self, id: u64) {
         self.silent.remove(&id);
-        if !evicted {
+        if !self.evicted.remove(&id) {
             self.open = self.open.saturating_sub(1);
         }
     }
@@ -143,27 +148,21 @@ async fn serve(listener: TcpListener, state: Arc<Mutex<RelayState>>, idle: Durat
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let Some((id, mut evict)) = registry.lock().ok().and_then(|mut r| r.admit(max)) else {
+        let Some((id, evict)) = registry.lock().ok().and_then(|mut r| r.admit(max)) else {
             // Plein de connexions prouvées : fermeture immédiate, sans `Hello`.
             continue;
         };
         let state = Arc::clone(&state);
         let registry = Arc::clone(&registry);
         tokio::spawn(async move {
-            let evicted = tokio::select! {
-                _ = handle_connection(stream, state, idle, id, &registry) => false,
+            tokio::select! {
+                _ = handle_connection(stream, state, idle, id, &registry) => {}
                 // Le signal n'arrive que par l'éviction ; l'émetteur lâché (connexion prouvée) ne
                 // ferme rien.
-                r = &mut evict => r.is_ok(),
-            };
-            let evicted = if evicted {
-                true
-            } else {
-                // `handle_connection` a fini : l'éviction a pu arriver au même instant.
-                evict.try_recv().is_ok()
-            };
+                _ = evict => {}
+            }
             if let Ok(mut r) = registry.lock() {
-                r.close(id, evicted);
+                r.close(id);
             }
         });
     }
@@ -295,7 +294,7 @@ mod tests {
         let (c, mut c_rx) = r.admit(2).unwrap();
         assert!(a_rx.try_recv().is_err());
         assert!(b_rx.try_recv().is_ok());
-        r.close(b, true);
+        r.close(b);
         assert_eq!(r.open, 2);
         // Plus aucune muette après les preuves de `c` : refus, personne n'est évincé.
         let keep_c = r.proven(c);
@@ -303,9 +302,32 @@ mod tests {
         assert!(c_rx.try_recv().is_err());
         assert_eq!(r.open, 2);
         // Une fin normale rend la place.
-        r.close(a, false);
+        r.close(a);
         assert_eq!(r.open, 1);
         assert!(r.admit(2).is_some());
         drop((keep, keep_c));
+    }
+
+    /// Course signalée par le propriétaire : la connexion se termine d'elle-même, constate qu'elle n'a
+    /// pas reçu de signal d'éviction, puis — avant qu'elle ne prenne le verrou du registre — `admit`
+    /// l'évince et rend sa place. Sa fermeture ne doit pas rendre la place une seconde fois.
+    #[test]
+    fn an_eviction_racing_with_a_normal_end_frees_the_slot_once() {
+        let mut r = Registry::default();
+        let (a, _a_rx) = r.admit(2).unwrap();
+        let (b, _b_rx) = r.admit(2).unwrap();
+        // `a` a fini et n'a vu aucun signal ; le registre l'évince à cet instant pour `c`.
+        let (c, _c_rx) = r.admit(2).unwrap();
+        assert_eq!(r.open, 2);
+        // `a` ferme sans savoir qu'elle vient d'être évincée.
+        r.close(a);
+        assert_eq!(r.open, 2, "place rendue deux fois");
+        // Le compte reste juste ensuite : plein, donc `b` (muette) cède, et les fins normales rendent.
+        assert!(r.admit(2).is_some());
+        assert_eq!(r.open, 2);
+        r.close(b);
+        assert_eq!(r.open, 2, "`b` avait déjà été évincée");
+        r.close(c);
+        assert_eq!(r.open, 1);
     }
 }

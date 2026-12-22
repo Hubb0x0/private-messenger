@@ -407,9 +407,79 @@ async fn rt21_silent_connections_no_longer_lock_out_legitimate_clients() {
     );
 }
 
-/// RT-21, limite restante (documentée) : des connexions qui ont chacune fait accepter une commande
-/// (donc payé une preuve de travail) ne sont pas évincées ; quand elles occupent tout, le nouveau venu
-/// est refusé tout de suite au lieu d'attendre. C'est l'attaque payante de RT-06, plus l'attaque gratuite.
+/// RT-21, **rouvert** (signalé par le propriétaire) — une seule preuve de travail suffit à fermer le
+/// relais à tous. Une connexion devient non évinçable dès qu'une de ses commandes réussit, or `RECV`
+/// ne demande aucune preuve de travail : l'attaquant crée **une** file (un `NEW`, une preuve), puis
+/// ouvre autant de connexions que de places et fait sur chacune un `RECV` signé de cette même file.
+/// Toutes sont « prouvées » ; plus aucune muette à évincer ; tout nouveau venu est refusé.
+///
+/// **Constat ouvert.** Écrit d'abord sous la forme « les 20 clients légitimes sont servis », ce test a
+/// échoué (0 servi sur 20, 500 places). En attendant le choix de la parade par le propriétaire, il
+/// affirme l'état actuel (l'attaque réussit), comme les autres constats ouverts de la campagne ; il
+/// sera retourné avec la correction (`assert_eq!(served, VICTIMS)`).
+#[tokio::test]
+async fn rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv() {
+    use std::time::Duration;
+    const SLOTS: usize = 500;
+    const VICTIMS: usize = 20;
+    let addr = start(Config {
+        listen: "127.0.0.1:0".into(),
+        max_connections: SLOTS,
+        pow_bits: BITS,
+        ..Config::default()
+    })
+    .await;
+
+    // Une seule preuve de travail, pour toute l'attaque.
+    let key = AuthKey::from_seed(&mut [9; 32]);
+    let (mut first, nonce) = connect(addr).await;
+    let new = SignedCommand::sign(
+        Command::New {
+            recipient_pub: key.public(),
+            lifetime: QueueLifetime::Relay,
+        },
+        &key,
+        &nonce,
+    )
+    .solve_pow(&nonce, BITS)
+    .unwrap();
+    first.write_all(&new.encode()).await.unwrap();
+    let Some(Response::Ids { recv_id, .. }) = read_response(&mut first).await else {
+        panic!("file non créée")
+    };
+
+    // Autant de connexions que de places, chacune « prouvée » par un RECV gratuit sur cette file.
+    let mut held = vec![first];
+    let mut big = vec![0u8; pm_proto::BLOCK_LEN];
+    while held.len() < SLOTS {
+        let (mut s, nonce) = connect(addr).await;
+        let recv = SignedCommand::sign(Command::Recv { recv_id, ack: None }, &key, &nonce);
+        assert!(!recv.needs_pow(), "RECV ne coûte aucune preuve de travail");
+        s.write_all(&recv.encode()).await.unwrap();
+        s.read_exact(&mut big).await.unwrap();
+        assert!(matches!(Response::decode(&big), Ok(Response::Empty)));
+        held.push(s);
+    }
+
+    // Les clients légitimes qui arrivent ensuite.
+    let mut served = 0;
+    for _ in 0..VICTIMS {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let hello = tokio::time::timeout(Duration::from_secs(3), read_response(&mut s)).await;
+        if matches!(hello, Ok(Some(Response::Hello { .. }))) {
+            served += 1;
+        }
+    }
+    assert_eq!(
+        served, 0,
+        "constat ouvert : une seule preuve de travail ferme le relais ({served} servis sur {VICTIMS})"
+    );
+    drop(held);
+}
+
+/// RT-21 : des connexions qui ont chacune fait accepter une commande ne sont pas évincées ; quand elles
+/// occupent tout, le nouveau venu est refusé tout de suite au lieu d'attendre. Ici chaque connexion paie
+/// un `NEW` ; le test précédent montre qu'un `RECV` gratuit suffit, ce qui rend l'attaque presque gratuite.
 #[tokio::test]
 async fn rt21_proven_connections_are_never_evicted() {
     use std::time::Duration;
