@@ -1,5 +1,7 @@
 //! Tests unitaires de la messagerie.
 
+mod introductions;
+
 use super::relay_ops::random_auth;
 use super::state::{SendQueue, Upkeep};
 use super::*;

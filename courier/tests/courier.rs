@@ -1565,3 +1565,62 @@ fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
         assert!(now < start + 4 * H, "devenue urgente : créée vite");
     }
 }
+
+/// Remettre la même table au facteur (à chaque déverrouillage) ne déplace aucun créneau : ni la relève,
+/// ni la création d'une réserve. Seul un vrai changement de réglage replanifie. Sans cela, l'heure des
+/// échanges révélerait celle des déverrouillages.
+#[test]
+fn handing_over_an_unchanged_table_moves_no_slot() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let collected = |fast: bool| {
+        let mut t = table(Mode::Discreet, &[&a], &[]);
+        t.recv[0].fast = fast;
+        t
+    };
+    let reserved = |urgent: bool| {
+        let mut t = table(Mode::Discreet, &[], &[]);
+        let mut e = spare(5).0;
+        e.urgent = urgent;
+        t.spares = vec![e];
+        t.renew_mean_ms = 24 * H;
+        t
+    };
+    let cases: [&dyn Fn(bool) -> Table; 2] = [&collected, &reserved];
+    for make in cases {
+        for flag in [false, true] {
+            let mut c = Courier::new();
+            set(&mut c, &mut net, make(flag), 0);
+            let slot = c.next_in_ms(0).unwrap();
+            for _ in 0..10 {
+                set(&mut c, &mut net, make(flag), 0);
+                assert_eq!(c.next_in_ms(0), Some(slot), "créneau déplacé");
+            }
+            set(&mut c, &mut net, make(!flag), 0);
+            assert_ne!(c.next_in_ms(0), Some(slot), "changement ignoré");
+        }
+    }
+}
+
+/// En Rapide, reprendre les blobs en attente vide la sortie : le créneau qui restait prévu n'envoie
+/// rien, surtout pas un message factice.
+#[test]
+fn a_fast_slot_emptied_before_its_time_sends_nothing() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, table(Mode::Fast, &[], &[&a]), 0);
+    let put = Request::Enqueue {
+        send_id: a.send_id,
+        blob: blob(7),
+    };
+    assert_eq!(c.apply(&mut net, put, 0), Reply::Ok);
+    let take = Request::TakePending { send_id: a.send_id };
+    assert_eq!(c.apply(&mut net, take, 0), Reply::Blobs(vec![blob(7)]));
+    net.seen.clear();
+    for hour in 0..5 {
+        c.tick(&mut net, hour * H);
+        c.save().unwrap();
+    }
+    assert!(net.seen.is_empty(), "{:?}", net.seen);
+}

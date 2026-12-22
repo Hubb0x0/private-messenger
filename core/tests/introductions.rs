@@ -756,6 +756,53 @@ fn an_invitation_that_could_not_be_sent_is_withdrawn() {
     assert_eq!(t.bob.pending_invitations(), 1);
 }
 
+/// Réseau coupé au moment d'utiliser l'invitation transmise : rien n'est perdu, on peut réessayer.
+/// Accepter deux fois, ou accepter un identifiant inconnu pendant qu'une autre proposition attend,
+/// est refusé.
+#[test]
+fn finishing_can_be_retried_and_accepting_applies_to_one_proposal_once() {
+    let mut net = Local::new();
+    let mut t = trio(&mut net);
+    let id = t
+        .alice
+        .introduce(&mut net, &t.bob_at_alice, &t.carol_at_alice, NOW)
+        .unwrap();
+    t.bob.poll(&mut net, NOW).unwrap();
+    t.carol.poll(&mut net, NOW).unwrap();
+    let unknown = IntroId::random().unwrap();
+    for m in [&mut t.bob, &mut t.carol] {
+        assert!(matches!(
+            m.accept_introduction(&mut net, &unknown, &relay(RELAY_B), NOW),
+            Err(Error::NotFound)
+        ));
+        assert_eq!(received(m)[0].2, ReceivedState::Proposed);
+    }
+    t.bob
+        .accept_introduction(&mut net, &id, &relay(RELAY_B), NOW)
+        .unwrap();
+    t.carol
+        .accept_introduction(&mut net, &id, &relay(RELAY_A), NOW)
+        .unwrap();
+    assert!(matches!(
+        t.carol
+            .accept_introduction(&mut net, &id, &relay(RELAY_A), NOW),
+        Err(Error::NotFound)
+    ));
+    t.alice.poll(&mut net, NOW).unwrap();
+    t.alice.forward_introduction(&mut net, &id).unwrap();
+    t.carol.poll(&mut net, NOW).unwrap();
+
+    let relays = std::mem::take(&mut net.relays);
+    assert!(matches!(
+        t.carol.finish_introduction(&mut net, &id, NOW),
+        Err(Error::Network)
+    ));
+    assert_eq!(received(&t.carol)[0].2, ReceivedState::Ready);
+    net.relays = relays;
+    t.carol.finish_introduction(&mut net, &id, NOW).unwrap();
+    assert!(received(&t.carol).is_empty());
+}
+
 /// Présenter exige deux contacts connectés et distincts.
 #[test]
 fn only_two_distinct_connected_contacts_can_be_introduced() {
