@@ -122,15 +122,27 @@ impl Messenger {
                     // sinon, la perte est signalée.
                     if response == Response::Err(pm_proto::ErrorCode::Refused) {
                         if !self.lost.contains(&id) {
-                            if self.restored.insert(id.clone()) && self.restore_queue(link, &id)? {
-                                events.push(Event::QueueRestored {
-                                    contact: id.clone(),
-                                });
+                            let outcome = if self.restored.insert(id.clone()) {
+                                self.restore_queue(link, &id)?
+                            } else if link.creates_spares()
+                                && self.contacts.get(&id).is_some_and(|c| c.upkeep.recv_lost)
+                            {
+                                // Remplacement en cours par une réserve du facteur (M7).
+                                None
                             } else {
-                                self.lost.insert(id.clone());
-                                events.push(Event::QueueLost {
+                                Some(false)
+                            };
+                            match outcome {
+                                Some(true) => events.push(Event::QueueRestored {
                                     contact: id.clone(),
-                                });
+                                }),
+                                Some(false) => {
+                                    self.lost.insert(id.clone());
+                                    events.push(Event::QueueLost {
+                                        contact: id.clone(),
+                                    });
+                                }
+                                None => {}
                             }
                         }
                     } else {
@@ -412,6 +424,7 @@ impl Messenger {
                     send_id,
                     queue_key,
                     sender_seed,
+                    seq,
                 },
             ) => {
                 // Relecture indépendante, M2 : l'identifiant annoncé ne doit pas être celui d'une
@@ -419,14 +432,19 @@ impl Messenger {
                 if self.send_id_taken(&send_id, id) {
                     return Ok(None);
                 }
+                // Relecture indépendante, G6 : une annonce plus ancienne que la dernière suivie
+                // (livrée en retard par le relais) désigne une file peut-être détruite : ignorée.
                 let old = match self.contacts.get_mut(id) {
-                    Some(c) => c.send.replace(SendQueue {
-                        relay,
-                        send_id,
-                        auth: AuthSeed::from_bytes(&sender_seed),
-                        key: queue_key,
-                    }),
-                    None => None,
+                    Some(c) if seq > c.upkeep.move_seen => {
+                        c.upkeep.move_seen = seq;
+                        c.send.replace(SendQueue {
+                            relay,
+                            send_id,
+                            auth: AuthSeed::from_bytes(&sender_seed),
+                            key: queue_key,
+                        })
+                    }
+                    _ => return Ok(None),
                 };
                 if let Some(old) = old {
                     self.reseal_pending(link, id, &old);
@@ -453,7 +471,15 @@ impl Messenger {
                     if let Some(c) = self.contacts.get_mut(id) {
                         c.upkeep.renew_served = now.max(1);
                     }
-                    let _ = self.replace_recv(link, id, Some(now));
+                    // Avec le facteur, la nouvelle file est une réserve urgente créée par lui à un
+                    // instant qui lui est propre (relecture indépendante, M7) ; sinon, tout de suite.
+                    if link.creates_spares() {
+                        if self.request_urgent_spare(id) {
+                            link.checkpoint(self)?;
+                        }
+                    } else {
+                        let _ = self.replace_recv(link, id, Some(now));
+                    }
                 }
                 Ok(None)
             }

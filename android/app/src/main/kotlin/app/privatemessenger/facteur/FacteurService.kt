@@ -49,12 +49,15 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
 
     override fun tick(nowMs: Long): Tick {
         val t = inner.tick(nowMs.toULong())
-        return Tick(t.nextInMs?.toLong(), t.received.toInt(), t.fired)
+        return Tick(t.nextInMs?.toLong(), t.received.toInt(), t.fired, t.receivedFast.toInt())
     }
 
     override fun nextInMs(nowMs: Long): Long? = inner.nextInMs(nowMs.toULong())?.toLong()
 
-    override fun collectNow(): Int = inner.collectNow().toInt()
+    override fun collectNow(): Tick {
+        val t = inner.collectNow()
+        return Tick(null, t.received.toInt(), false, t.receivedFast.toInt())
+    }
 
     override fun takeState(): ByteArray? = inner.takeState()
 
@@ -145,6 +148,11 @@ class FacteurService : Service() {
     private lateinit var state: SealedFile
     private lateinit var tokenFile: SealedFile
     private lateinit var bridgesFile: SealedFile
+
+    /** Option « notification pour les conversations Rapides » : présence du fichier (aucun secret). */
+    private lateinit var notifyFastFile: File
+
+    @Volatile private var notifyFast = false
     private lateinit var wakeLock: PowerManager.WakeLock
     // Réveil de la boucle (requête du processus principal, arrêt) : verrou et condition explicites.
     private val signalLock = ReentrantLock()
@@ -171,12 +179,14 @@ class FacteurService : Service() {
                 override fun wake(token: String) {
                     val expected = wakeToken ?: return
                     if (!sameToken(token, expected)) return
-                    val received = synchronized(writeLock) { engine.collectNow() }
+                    val got = synchronized(writeLock) { engine.collectNow() }
                     persist()
                     // La suite de la relève (second échange de chaque file) est exécutée par la boucle,
                     // après cet enregistrement.
                     signalLock.withLock { signal.signalAll() }
-                    if (shouldNotify(engine.fast(), received, bound > 0)) notifyPossibleMessage()
+                    if (shouldNotify(engine.fast(), got.received, bound > 0, got.receivedFast, notifyFast)) {
+                        notifyPossibleMessage()
+                    }
                 }
 
                 override fun setWakeToken(token: String?) {
@@ -198,6 +208,14 @@ class FacteurService : Service() {
                 }
 
                 override fun bridgeCount(): Int = engine.bridgeCount()
+
+                override fun notifyFast(set: Boolean?): Boolean {
+                    if (set != null) {
+                        if (set) runCatching { notifyFastFile.createNewFile() } else notifyFastFile.delete()
+                        notifyFast = notifyFastFile.exists()
+                    }
+                    return notifyFast
+                }
             },
             debug = BuildConfig.DEBUG,
         )
@@ -216,6 +234,8 @@ class FacteurService : Service() {
         // quand des ponts sont demandés). Fichier illisible ou refusé : pas de pont, comme à l'origine.
         bridgesFile = SealedFile(File(dir, "bridges"), STATE_ALIAS)
         bridgesFile.read()?.let { engine.setBridges(String(it)) }
+        notifyFastFile = File(dir, "notify_fast")
+        notifyFast = notifyFastFile.exists()
         createChannels()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pm:facteur")
@@ -297,7 +317,7 @@ class FacteurService : Service() {
             val t = synchronized(writeLock) { engine.tick(now()) }
             if (t.fired) stats.fired(now())
             persist()
-            if (shouldNotify(engine.fast(), t.received, bound > 0)) notifyPossibleMessage()
+            if (shouldNotify(engine.fast(), t.received, bound > 0, t.receivedFast, notifyFast)) notifyPossibleMessage()
         }
     }
 

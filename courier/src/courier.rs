@@ -50,11 +50,15 @@ pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
 /// Version du format d'état enregistré (2 : réserves et retraits).
-const STATE_VERSION: u8 = 4;
+const STATE_VERSION: u8 = 5;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
 const RETRY_MEAN_MS: u64 = 1_800_000;
+/// Délai moyen de création d'une réserve urgente (relecture indépendante, M7) : dix minutes, tiré
+/// séparément pour chaque réserve. Assez court pour « renouveler toutes mes files » après une saisie,
+/// assez étalé pour qu'un relais ne regroupe pas les files d'un utilisateur par leur heure de création.
+pub const URGENT_SPARE_MEAN_MS: u64 = 600_000;
 /// Échanges enchaînés au plus pour vider une file retirée avant sa destruction (au-delà : nouvel essai).
 const RETIRE_DRAIN_ROUNDS: usize = 64;
 /// Durée minimale et maximale d'une pause leurre, en millisecondes.
@@ -137,6 +141,24 @@ struct PendingAck {
     saved: bool,
 }
 
+/// Blobs relevés par un réveil ([`Courier::collect_now`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// Blobs nouveaux (vrais ou factices).
+    pub received: usize,
+    /// Parmi eux, ceux relevés sur une file au rythme effectif Rapide.
+    pub received_fast: usize,
+}
+
+impl Collected {
+    fn add(&mut self, net: usize, fast: bool) {
+        self.received = self.received.saturating_add(net);
+        if fast {
+            self.received_fast = self.received_fast.saturating_add(net);
+        }
+    }
+}
+
 /// Résultat d'un créneau.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tick {
@@ -144,6 +166,9 @@ pub struct Tick {
     pub next_in_ms: Option<u64>,
     /// Blobs relevés pendant ce créneau (vrais ou factices : le facteur ne peut pas les distinguer).
     pub received: usize,
+    /// Parmi eux, ceux relevés sur une file au rythme effectif Rapide (rythme général Rapide, ou
+    /// conversation réglée sur Rapide). Sert seulement à décider d'une notification sans contenu.
+    pub received_fast: usize,
     /// Vrai si un créneau (dépôt ou relève) a été exécuté par cet appel. Sert aux mesures de l'écran
     /// de debug ; jamais écrit nulle part.
     pub fired: bool,
@@ -345,7 +370,11 @@ impl Courier {
                 None if self.outbox.get(&id).is_some_and(|q| !q.is_empty()) => Some(0),
                 None => None,
             },
-            Slot::Spare(_) => Some(self.table.renew_mean_ms),
+            Slot::Spare(p) => Some(if self.spare_urgent(&p) {
+                URGENT_SPARE_MEAN_MS
+            } else {
+                self.table.renew_mean_ms
+            }),
             Slot::Retire(_) => Some(RETIRE_MEAN_MS),
         };
         match mean {
@@ -358,6 +387,14 @@ impl Courier {
                 self.due.remove(&slot);
             }
         }
+    }
+
+    /// Vrai si la réserve de clé publique `p` est marquée urgente dans la table.
+    fn spare_urgent(&self, p: &[u8; PUB_LEN]) -> bool {
+        self.table
+            .spares
+            .iter()
+            .any(|e| e.urgent && &e.recipient_pub() == p)
     }
 
     fn retry(&mut self, slot: Slot, now: u64) {
@@ -395,6 +432,13 @@ impl Courier {
                 .is_some_and(|old| old.fast != e.fast)
             {
                 switched.push(Slot::Send(e.send_id));
+            }
+        }
+        // Une réserve qui devient urgente (ou cesse de l'être) est replanifiée, elle seule.
+        for e in &table.spares {
+            let p = e.recipient_pub();
+            if self.spare_pubs.contains(&p) && self.spare_urgent(&p) != e.urgent {
+                switched.push(Slot::Spare(p));
             }
         }
         self.spare_pubs = table.spares.iter().map(|e| e.recipient_pub()).collect();
@@ -584,11 +628,13 @@ impl Courier {
     pub fn tick(&mut self, net: &mut dyn Network, now: u64) -> Tick {
         // Suite d'un créneau : ordre fixe (octets de l'identifiant), indépendant du contenu.
         if let Some(id) = self.owed.keys().min_by_key(|id| *id.as_bytes()).copied() {
-            let received = self.owed_exchange(net, &id);
+            let mut got = Collected::default();
+            got.add(self.owed_exchange(net, &id), self.is_fast(&id));
             self.dirty = true;
             return Tick {
                 next_in_ms: self.next_in_ms(now),
-                received,
+                received: got.received,
+                received_fast: got.received_fast,
                 fired: false,
             };
         }
@@ -598,7 +644,7 @@ impl Courier {
             .filter(|(_, t)| **t <= now)
             .min_by_key(|(_, t)| **t)
             .map(|(s, t)| (*s, *t));
-        let mut received = 0;
+        let mut got = Collected::default();
         if let Some((slot, due)) = next {
             match slot {
                 Slot::Recv(id) => {
@@ -611,7 +657,7 @@ impl Courier {
                         EXCHANGES_PER_SLOT
                     };
                     self.owed.insert(id, exchanges);
-                    received = self.owed_exchange(net, &id);
+                    got.add(self.owed_exchange(net, &id), self.is_fast(&id));
                     self.schedule(slot, now);
                 }
                 Slot::Send(id) => {
@@ -627,7 +673,7 @@ impl Courier {
                 }
                 Slot::Retire(id) => {
                     self.due.remove(&slot);
-                    received = self.retire_step(net, &id, now);
+                    got.add(self.retire_step(net, &id, now), false);
                 }
             }
             // Chaque créneau, réel ou factice, demande un enregistrement : les dates d'écriture du fichier
@@ -636,9 +682,15 @@ impl Courier {
         }
         Tick {
             next_in_ms: self.next_in_ms(now),
-            received,
+            received: got.received,
+            received_fast: got.received_fast,
             fired: next.is_some(),
         }
+    }
+
+    /// Vrai si la file est relevée au rythme Rapide (rythme général, ou conversation réglée ainsi).
+    fn is_fast(&self, id: &RecvId) -> bool {
+        self.table.recv_mode(id) == Mode::Fast
     }
 
     /// Exécute un des échanges dus pour `id` ; renvoie le nombre de blobs nouveaux (0 ou 1). Un échec
@@ -678,7 +730,7 @@ impl Courier {
     /// réception, de la même forme qu'un créneau ([`EXCHANGES_PER_SLOT`] échanges, les suivants étant
     /// exécutés par [`Courier::tick`]), sans déplacer les créneaux ni rien déposer. Renvoie le nombre de
     /// blobs nouveaux du premier échange.
-    pub fn collect_now(&mut self, net: &mut dyn Network) -> usize {
+    pub fn collect_now(&mut self, net: &mut dyn Network) -> Collected {
         let ids: Vec<RecvId> = self
             .all_slots()
             .into_iter()
@@ -687,14 +739,14 @@ impl Courier {
                 _ => None,
             })
             .collect();
-        let mut received = 0usize;
+        let mut got = Collected::default();
         for id in ids {
             let owed = self.owed.get(&id).copied().unwrap_or(0);
             self.owed.insert(id, owed.max(EXCHANGES_PER_SLOT));
-            received = received.saturating_add(self.owed_exchange(net, &id));
+            got.add(self.owed_exchange(net, &id), self.is_fast(&id));
         }
         self.dirty = true;
-        received
+        got
     }
 
     /// Un échange de relève : `RECV` portant l'acquittement du blob précédent (s'il est enregistré),

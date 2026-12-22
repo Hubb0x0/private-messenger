@@ -245,6 +245,7 @@ impl Messenger {
                 moved: Vec::new(),
                 own_card: None,
                 retiring: None,
+                spare: None,
             },
         );
         // Clé de l'époque 0 ; sans réseau, la relève suivante l'enregistrera.
@@ -407,6 +408,7 @@ impl Messenger {
                 moved: Vec::new(),
                 own_card: None,
                 retiring: None,
+                spare: None,
             },
         );
         if let Some(state) = self.groups.groups.get_mut(&id) {
@@ -479,15 +481,19 @@ impl Messenger {
                 // Boîte déplacée : un membre ne peut annoncer que la sienne (le message est signé par
                 // sa feuille MLS). La carte est conservée, les dépôts en attente pour l'ancienne boîte
                 // sont redirigés ; rien n'est envoyé, rien n'est affiché (règle A4).
-                if let Body::GroupBox { leaf, card } = message.body() {
+                if let Body::GroupBox { leaf, seq, card } = message.body() {
                     let index = LeafNodeIndex::new(*leaf);
                     let own = state.mls.own_leaf_index();
                     let old = member_card(&state.mls, &state.moved, index);
+                    // G6 : une annonce plus ancienne que la carte suivie (livrée en retard par le
+                    // relais), ou la même annonce répétée, ne change rien.
                     if sender.u32() == *leaf
                         && index != own
                         && let Some(old) = old
+                        && *seq > old.seq
                         && let Ok(mut new) = MemberCard::parse(card)
                     {
+                        new.seq = *seq;
                         // Le nom affiché reste celui de la feuille : une annonce ne renomme personne.
                         new.name = old.name.clone();
                         if let Ok(seed) = epoch_seed(&state.mls, &groups.provider, &new.send_id) {

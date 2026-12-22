@@ -13,8 +13,8 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::message::{AppMessage, Body};
 use crate::messenger::{
-    Event, MAX_BLOBS_PER_POLL, Messenger, RecvQueue, RelayAddress, RelayLink, create_queue,
-    delete_queue, expect_ok,
+    Event, MAX_BLOBS_PER_POLL, Messenger, RecvQueue, RelayAddress, RelayLink, Spare, create_queue,
+    delete_queue, expect_ok, random_auth,
 };
 use crate::queue::{open_blob, seal_blob};
 
@@ -22,7 +22,10 @@ use super::card::{MemberCard, member_cards};
 use super::frames::{Reassembly, parse_frame, split_frames};
 use super::membership::{allowed_in_group, try_welcome};
 use super::state::{GroupState, Outgoing, Retiring};
-use super::{GroupId, INBOX_SENDER_LABEL, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_OUTBOX, SEED_LEN};
+use super::{
+    GroupId, INBOX_SENDER_LABEL, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_OUTBOX, REANNOUNCE_SECS,
+    SEED_LEN,
+};
 
 /// Graine d'envoi de la boîte `send_id` pour l'époque courante du groupe : exporteur MLS (RFC 9420
 /// §8.5), connu des seuls membres de cette époque. Chaque membre enregistre la clé publique qui en dérive
@@ -119,6 +122,7 @@ pub(super) fn create_inbox(
         queue_key: inbox.key.clone(),
         sender_seed: seed,
         name: name.to_owned(),
+        seq: 0,
     };
     Ok((inbox, card))
 }
@@ -349,27 +353,144 @@ impl Messenger {
                 continue;
             };
             let relay = state.inbox.relay.clone();
-            let (inbox, card) = create_inbox(link, &relay, lifetime, &own.name)?;
-            let old = std::mem::replace(&mut state.inbox, inbox);
-            let reassembly = std::mem::take(&mut state.reassembly);
-            state.retiring = Some(Retiring {
-                inbox: old,
-                until: now.saturating_add(crate::courier::RETIRE_GRACE_SECS),
-                reassembly,
-            });
-            // Jamais annoncée encore : l'époque « impossible » force l'annonce ci-dessous.
-            state.own_card = Some((card, u64::MAX));
-            // La nouvelle boîte reçoit la clé d'envoi de l'époque courante (RT-12).
-            state.keyed_epoch = None;
-            let _ = rekey_inbox(link, &groups.provider, state);
-            // Hors ligne : l'annonce attend dans la sortie du groupe, l'entretien la refera au besoin.
-            match self.announce_box(link, &id) {
-                Ok(()) | Err(Error::Network) => {}
-                Err(e) => return Err(e),
-            }
+            // Numéro de l'annonce : supérieur à celui de la précédente (G6). Épuisé : pas de déplacement.
+            let previous = state.own_card.as_ref().map_or(0, |(card, _)| card.seq);
+            let Some(seq) = previous.checked_add(1) else {
+                continue;
+            };
+            let (inbox, mut card) = create_inbox(link, &relay, lifetime, &own.name)?;
+            card.seq = seq;
+            self.install_box(link, &id, inbox, card, now)?;
             renewed = renewed.saturating_add(1);
         }
         Ok(renewed)
+    }
+
+    /// Met en service une nouvelle boîte pour ce groupe : l'ancienne passe en retrait (relevée pendant
+    /// [`crate::courier::RETIRE_GRACE_SECS`]), la nouvelle reçoit la clé d'envoi de l'époque et est
+    /// annoncée aux membres.
+    fn install_box(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &GroupId,
+        inbox: RecvQueue,
+        card: MemberCard,
+        now: u64,
+    ) -> Result<()> {
+        let groups = &mut self.groups;
+        let state = groups.groups.get_mut(id).ok_or(Error::NotFound)?;
+        let old = std::mem::replace(&mut state.inbox, inbox);
+        let reassembly = std::mem::take(&mut state.reassembly);
+        state.retiring = Some(Retiring {
+            inbox: old,
+            until: now.saturating_add(crate::courier::RETIRE_GRACE_SECS),
+            reassembly,
+            announced_at: now,
+        });
+        // Jamais annoncée encore : l'époque « impossible » force l'annonce ci-dessous.
+        state.own_card = Some((card, u64::MAX));
+        // La nouvelle boîte reçoit la clé d'envoi de l'époque courante (RT-12).
+        state.keyed_epoch = None;
+        let _ = rekey_inbox(link, &groups.provider, state);
+        // Hors ligne : l'annonce attend dans la sortie du groupe, l'entretien la refera au besoin.
+        match self.announce_box(link, id) {
+            Ok(()) | Err(Error::Network) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// « Renouveler toutes mes files » avec le facteur, côté groupes (relecture indépendante, M7) :
+    /// demande une boîte de réserve urgente par groupe, sur un autre relais si la liste le permet.
+    /// Rien n'est créé ici : le facteur crée chaque boîte à un instant qui lui est propre, et
+    /// l'entretien suivant l'adopte ([`Self::adopt_group_spare`]). Renvoie le nombre de demandes.
+    pub(crate) fn request_group_spares(&mut self) -> Result<usize> {
+        let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
+        let mut asked = 0usize;
+        for id in ids {
+            let Some(state) = self.groups.groups.get(&id) else {
+                continue;
+            };
+            if state.retiring.is_some() || state.mls.own_leaf_node().is_none() {
+                continue;
+            }
+            if state.spare.is_none() {
+                let current = state.inbox.relay.clone();
+                let relay = self.pick_relay(&current).unwrap_or(current);
+                let spare = Spare {
+                    relay,
+                    auth: random_auth()?,
+                    sender: random_auth()?,
+                    urgent: true,
+                };
+                if let Some(state) = self.groups.groups.get_mut(&id) {
+                    state.spare = Some(spare);
+                }
+            } else if let Some(spare) = self
+                .groups
+                .groups
+                .get_mut(&id)
+                .and_then(|g| g.spare.as_mut())
+            {
+                spare.urgent = true;
+            }
+            asked = asked.saturating_add(1);
+        }
+        Ok(asked)
+    }
+
+    /// Adopte la boîte de réserve d'un groupe une fois créée par le facteur (M7) : elle devient la
+    /// boîte du groupe, l'ancienne passe en retrait. La clé d'envoi enregistrée par le facteur (celle
+    /// de la réserve) devient la graine de la carte annoncée, comme pour une boîte créée ici.
+    fn adopt_group_spare(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &GroupId,
+        ready: &[pm_courier::SpareIds],
+        now: u64,
+    ) {
+        let Some(state) = self.groups.groups.get_mut(id) else {
+            return;
+        };
+        if state.retiring.is_some() {
+            return;
+        }
+        let Some(spare) = &state.spare else {
+            return;
+        };
+        let public = spare.auth.key().public();
+        let Some(ids) = ready.iter().find(|s| s.recipient_pub == public) else {
+            return;
+        };
+        let Some(own) = state.mls.own_leaf_node().and_then(MemberCard::of_leaf) else {
+            return;
+        };
+        // Numéro de l'annonce : supérieur à celui de la précédente (G6). Épuisé : pas de déplacement.
+        let previous = state.own_card.as_ref().map_or(0, |(card, _)| card.seq);
+        let Some(seq) = previous.checked_add(1) else {
+            return;
+        };
+        let Ok(key) = crate::secrets::QueueKey::random() else {
+            return;
+        };
+        let Some(spare) = state.spare.take() else {
+            return;
+        };
+        let inbox = RecvQueue {
+            relay: spare.relay.clone(),
+            recv_id: ids.recv_id,
+            send_id: ids.send_id,
+            auth: crate::secrets::AuthSeed::from_bytes(spare.auth.expose()),
+            key: key.clone(),
+        };
+        let card = MemberCard {
+            relay: spare.relay.clone(),
+            send_id: ids.send_id,
+            queue_key: key,
+            sender_seed: Zeroizing::new(*spare.sender.expose()),
+            name: own.name,
+            seq,
+        };
+        let _ = self.install_box(link, id, inbox, card, now);
     }
 
     /// Annonce notre boîte déplacée aux membres du groupe (message chiffré du groupe, signé par notre
@@ -386,6 +507,7 @@ impl Messenger {
             0,
             Body::GroupBox {
                 leaf: state.mls.own_leaf_index().u32(),
+                seq: card.seq,
                 card: card.encode()?.to_vec(),
             },
         )?;
@@ -418,10 +540,18 @@ impl Messenger {
 
     /// Entretien des groupes, appelé par l'application et jamais par un message réseau (règle A4) :
     /// détruit l'ancienne boîte en fin de grâce, et ré-annonce une boîte déplacée quand l'époque a
-    /// changé depuis la dernière annonce (un membre ajouté entre-temps ne la connaît pas).
-    pub(crate) fn maintain_groups(&mut self, link: &mut dyn RelayLink, now: u64) {
+    /// changé depuis la dernière annonce (un membre ajouté entre-temps ne la connaît pas), ou une
+    /// fois par jour tant que l'ancienne boîte est relevée (relecture indépendante, G6 : une annonce
+    /// perdue est réparée avant la destruction de l'ancienne boîte).
+    pub(crate) fn maintain_groups(
+        &mut self,
+        link: &mut dyn RelayLink,
+        now: u64,
+        ready: &[pm_courier::SpareIds],
+    ) {
         let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
         for id in ids {
+            self.adopt_group_spare(link, &id, ready, now);
             let Some(state) = self.groups.groups.get_mut(&id) else {
                 continue;
             };
@@ -432,10 +562,17 @@ impl Messenger {
                 let _ = delete_queue(link, &old.inbox);
             }
             let epoch = state.mls.epoch().as_u64();
+            let daily = state.retiring.as_mut().is_some_and(|old| {
+                let due = now >= old.announced_at.saturating_add(REANNOUNCE_SECS);
+                if due {
+                    old.announced_at = now;
+                }
+                due
+            });
             if state
                 .own_card
                 .as_ref()
-                .is_some_and(|(_, announced)| *announced != epoch)
+                .is_some_and(|(_, announced)| daily || *announced != epoch)
             {
                 let _ = self.announce_box(link, &id);
             }

@@ -100,6 +100,12 @@ sealed interface Screen {
     data class Archive(val archive: String) : Screen
 }
 
+/**
+ * Le relais [failed] n'a pas pu créer l'invitation (injoignable, ou refus) : [next] est proposé à sa
+ * place. [tried] : relais déjà essayés pour cette invitation, jamais proposés de nouveau.
+ */
+data class InviteFallback(val failed: String, val next: String, val tried: Set<String>)
+
 /** Groupe tel qu'affiché : son nom est local à cet appareil, jamais envoyé. */
 data class GroupSummary(val id: String, val name: String)
 
@@ -498,6 +504,7 @@ class AppModel(
 
     private fun hideState() {
         rollback = null
+        inviteFallback = null
         threatsRead = ""
         stopVoice()
         viewOnce = false
@@ -566,7 +573,10 @@ class AppModel(
             // État des contacts à jour sur chaque écran (alerte de changement de clé, vérification).
             refresh(b)
             when (target) {
-                Screen.Settings -> refreshBridges()
+                Screen.Settings -> {
+                    refreshBridges()
+                    refreshNotifyFast()
+                }
                 is Screen.Safety -> runCatching { withContext(io) { b.safetyNumber(target.contact) } }
                     .onSuccess { if (backend === b) safety = it }
                     .onFailure { if (it is CancellationException) throw it else error = describe(it) }
@@ -595,9 +605,46 @@ class AppModel(
 
     // --- Contacts ---
 
-    /** Publie une invitation sur le relais choisi. */
-    fun invite() = act({ it.invite(settings.relay) to it.ownFingerprint() }) { (link, fingerprint) ->
-        screen = Screen.Invite(link, fingerprint)
+    /** Autre relais proposé après l'échec d'une invitation (question 16, option B). */
+    var inviteFallback by mutableStateOf<InviteFallback?>(null)
+        private set
+
+    /** Publie une invitation sur le relais choisi dans les réglages. */
+    fun invite() = inviteOn(settings.relay, emptySet())
+
+    /** L'utilisateur accepte le relais proposé, pour cette invitation seulement. */
+    fun acceptInviteFallback() {
+        val f = inviteFallback ?: return
+        inviteOn(f.next, f.tried)
+    }
+
+    /** L'utilisateur refuse le relais proposé : rien n'est essayé. */
+    fun declineInviteFallback() {
+        inviteFallback = null
+    }
+
+    /**
+     * Crée l'invitation sur [relay]. Relais injoignable ou qui refuse : le suivant de la liste qui n'a
+     * pas été essayé est **proposé**, jamais utilisé sans accord (question 16, option B).
+     */
+    private fun inviteOn(relay: String, tried: Set<String>) {
+        inviteFallback = null
+        act({ b ->
+            try {
+                Result.success(b.invite(relay) to b.ownFingerprint())
+            } catch (e: MessengerException.Network) {
+                Result.failure(e)
+            } catch (e: MessengerException.Relay) {
+                Result.failure(e)
+            }
+        }) { result ->
+            result.onSuccess { (link, fingerprint) -> screen = Screen.Invite(link, fingerprint) }
+                .onFailure { e ->
+                    val used = tried + relay
+                    val next = settings.relays.firstOrNull { it !in used }
+                    if (next == null) error = describe(e) else inviteFallback = InviteFallback(relay, next, used)
+                }
+        }
     }
 
     /**
@@ -1175,6 +1222,28 @@ class AppModel(
     /** Ouvre l'écran « Mesures (debug) » (sans effet hors APK de debug). */
     fun openMeasures() {
         if (debugTools) show(Screen.Measures)
+    }
+
+    // --- Notification pour les conversations Rapides (option, désactivée par défaut) ---
+
+    /** Option en vigueur dans le facteur ; `null` tant qu'il n'a pas répondu. */
+    var notifyFast by mutableStateOf<Boolean?>(null)
+        private set
+
+    /** Relit l'option (écran des réglages). */
+    fun refreshNotifyFast() {
+        val c = courier ?: return
+        scope.launch { notifyFast = withContext(io) { runCatching { c.notifyFast(null) }.getOrNull() } }
+    }
+
+    /**
+     * Active ou non la notification « Nouveau message possible » pour les conversations réglées sur
+     * Rapide. Le réglage vit dans le facteur, seul à pouvoir notifier quand l'application est fermée.
+     */
+    fun setNotifyFast(on: Boolean) {
+        val c = courier ?: return
+        touch()
+        scope.launch { notifyFast = withContext(io) { runCatching { c.notifyFast(on) }.getOrNull() } }
     }
 
     // --- Ponts Tor (étape 1 : ponts simples) ---

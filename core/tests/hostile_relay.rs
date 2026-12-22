@@ -518,3 +518,53 @@ fn a_request_moved_to_another_invitation_is_ignored() {
     ));
     assert_eq!(alice.pending_invitations(), 1);
 }
+
+/// Relecture indépendante, G6 : le relais retient l'annonce de la nouvelle file d'Alice (`Move`), puis
+/// la livre après une annonce plus récente. Sans fraîcheur, Bob reviendrait à une file qu'Alice détruit
+/// ensuite : le relais qui porte un sens de la conversation couperait l'autre. Chaque annonce porte un
+/// numéro croissant ; une annonce plus ancienne que la dernière suivie est ignorée.
+#[test]
+fn g6_an_older_move_delivered_late_does_not_revert_the_queue() {
+    const GRACE: u64 = pm_core::courier::RETIRE_GRACE_SECS + 1;
+    let mut s = scene();
+    s.alice.set_rotation(None).unwrap();
+    s.bob.set_rotation(None).unwrap();
+    // La file où Alice écrit à Bob.
+    s.alice.send(&mut s.net, &s.b, &text("un")).unwrap();
+    let ab = s.net.recorded.last().unwrap().0;
+    s.bob.poll(&mut s.net, NOW).unwrap();
+
+    // Première annonce : acceptée par le relais, retenue.
+    let before = s.net.recorded.len();
+    s.net.withhold = Some(ab);
+    assert_eq!(s.alice.renew_all_queues(&mut s.net, NOW).unwrap(), 1);
+    s.net.withhold = None;
+    let (queue, old_move) = s.net.recorded[before].clone();
+    assert_eq!(queue, ab);
+
+    // Fin de la grâce : seconde annonce, livrée normalement. Bob la suit.
+    let t1 = NOW + GRACE;
+    s.alice.poll(&mut s.net, t1).unwrap();
+    s.alice.maintain(&mut s.net, t1);
+    assert_eq!(s.alice.renew_all_queues(&mut s.net, t1).unwrap(), 1);
+    s.bob.poll(&mut s.net, t1).unwrap();
+    s.alice.poll(&mut s.net, t1).unwrap();
+
+    // Le relais livre maintenant l'ancienne annonce.
+    s.net.inject(&ab, old_move);
+    s.bob.poll(&mut s.net, t1).unwrap();
+
+    // Fin de la seconde grâce : Alice détruit la file de la première annonce.
+    let t2 = t1 + GRACE;
+    s.alice.poll(&mut s.net, t2).unwrap();
+    s.alice.maintain(&mut s.net, t2);
+    let _ = s.bob.send(&mut s.net, &s.a, &text("toujours joignable"));
+    let events = s.alice.poll(&mut s.net, t2).unwrap();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::Message { message, .. } if matches!(message.body(), Body::Text(t) if t == "toujours joignable")
+        )),
+        "le message de Bob est parti dans une file détruite : {events:?}"
+    );
+}

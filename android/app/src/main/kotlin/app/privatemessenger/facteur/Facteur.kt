@@ -22,8 +22,8 @@ interface CourierEngine {
     /** Délai avant le prochain créneau (`null` : aucune file). */
     fun nextInMs(nowMs: Long): Long?
 
-    /** Réveil UnifiedPush : relève une fois chaque file ; renvoie le nombre de blobs reçus. */
-    fun collectNow(): Int
+    /** Réveil UnifiedPush : relève une fois chaque file ; renvoie les blobs reçus (pas de créneau). */
+    fun collectNow(): Tick
 
     /** État à enregistrer (après chaque créneau et chaque requête), `null` s'il n'y a rien à écrire. */
     fun takeState(): ByteArray?
@@ -60,8 +60,11 @@ fun nextStartupWait(previousMs: Long): Long =
 const val STARTUP_WAIT_MIN_MS = 2_000L
 const val STARTUP_WAIT_MAX_MS = 60_000L
 
-/** Résultat d'un créneau ; [fired] : un créneau a été exécuté. */
-data class Tick(val nextInMs: Long?, val received: Int, val fired: Boolean = false)
+/**
+ * Résultat d'un créneau ; [fired] : un créneau a été exécuté ; [receivedFast] : parmi les blobs reçus,
+ * ceux d'une file au rythme effectif Rapide (rythme général, ou conversation réglée sur Rapide).
+ */
+data class Tick(val nextInMs: Long?, val received: Int, val fired: Boolean = false, val receivedFast: Int = 0)
 
 /** Mesures du facteur pour l'écran « Mesures (debug) » (test de 24 h, docs/DEVICE_TESTING.md). */
 data class FacteurStats(val elapsedMs: Long, val slots: Long, val maxGapMs: Long, val expectedPerHour: Long) {
@@ -99,8 +102,18 @@ class SlotStats(private val startMs: Long) {
  * Notification « nouveau message possible » (décision A1 du propriétaire) : jamais en Discret ni en
  * Équilibré (le facteur ne distingue pas un vrai message d'un factice, et ne doit pas le pouvoir) ; en
  * Rapide, seulement si quelque chose est arrivé et que l'application est verrouillée (aucun client lié).
+ *
+ * Option [fastConversations] (désactivée par défaut, réponse du propriétaire) : même notification, sans
+ * aucun contenu ni nom, quand le rythme général n'est pas Rapide mais qu'un blob est arrivé sur la file
+ * d'une conversation réglée sur Rapide ([receivedFast]). Les autres files ne notifient jamais.
  */
-fun shouldNotify(fast: Boolean, received: Int, appBound: Boolean): Boolean = fast && received > 0 && !appBound
+fun shouldNotify(
+    fast: Boolean,
+    received: Int,
+    appBound: Boolean,
+    receivedFast: Int = 0,
+    fastConversations: Boolean = false,
+): Boolean = !appBound && ((fast && received > 0) || (fastConversations && receivedFast > 0))
 
 /**
  * Point d'entrée du processus principal (service lié **non exporté**). Défense en profondeur : chaque
@@ -136,6 +149,12 @@ class FacteurBinder(
 
         /** Nombre de ponts en vigueur. */
         fun bridgeCount(): Int = 0
+
+        /**
+         * Option « notification pour les conversations Rapides » : la fixe ([set] non nul) ou la lit ;
+         * renvoie la valeur en vigueur.
+         */
+        fun notifyFast(set: Boolean?): Boolean = false
     }
 
     /** Vrai si l'appelant est notre application ; à appeler en tête de chaque transaction. */
@@ -186,6 +205,17 @@ class FacteurBinder(
                 if (text != null && text.length > MAX_BRIDGES_TEXT) return false
                 reply.writeInt(if (text == null) handler.bridgeCount() else handler.setBridges(text))
             }
+            NOTIFY_FAST -> {
+                if (reply == null) return false
+                // -1 : simple lecture ; 0 ou 1 : nouvelle valeur ; toute autre valeur est refusée.
+                val set = when (data.readInt()) {
+                    -1 -> null
+                    0 -> false
+                    1 -> true
+                    else -> return false
+                }
+                reply.writeInt(if (handler.notifyFast(set)) 1 else 0)
+            }
             else -> return false
         }
         return true
@@ -209,6 +239,9 @@ class FacteurBinder(
 
         /** Ponts Tor : fixe (texte) ou lit (texte absent) ; réponse : nombre de ponts, -1 si refusé. */
         const val BRIDGES = FIRST_CALL_TRANSACTION + 5
+
+        /** Notification des conversations Rapides : -1 lit, 0 ou 1 fixe ; réponse : valeur en vigueur. */
+        const val NOTIFY_FAST = FIRST_CALL_TRANSACTION + 6
 
         /** Taille maximale du texte des ponts (`pm_transport::tor::MAX_BRIDGES_TEXT`). */
         const val MAX_BRIDGES_TEXT = 4096

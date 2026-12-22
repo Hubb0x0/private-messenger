@@ -163,6 +163,7 @@ Le propriétaire a demandé l'essai des deux candidats et le remplacement si l'u
 | `ruopus` 0.2.0 | 601 s | 2 878 877 | aucun arrêt |
 | `opus-rs` 0.1.42 | 601 s | 8 106 147 | aucun arrêt |
 | `ruopus` 0.2.0, cible `voice_decode` du dépôt après remplacement | 901 s | 1 638 130 | aucun arrêt |
+| `ruopus` 0.2.0, même cible, **une heure** (demandée par le propriétaire, 2026-12-22) | 3 601 s | 2 824 821 | aucun arrêt |
 
 **Son rendu** : `tone-440hz.pmv` donne 37 120 échantillons et la même énergie (valeur efficace
 0,0877) avec `ruopus` et `opus-rs` ; le test du dépôt (fréquence attendue) passe avec `ruopus`. Le paquet

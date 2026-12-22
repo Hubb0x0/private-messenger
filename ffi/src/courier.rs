@@ -87,6 +87,8 @@ pub struct CourierTick {
     pub next_in_ms: Option<u64>,
     /// Blobs relevés pendant ce créneau (vrais ou factices : indiscernables pour le facteur).
     pub received: u32,
+    /// Parmi eux, ceux relevés sur une file au rythme effectif Rapide (notification sans contenu).
+    pub received_fast: u32,
     /// Vrai si un créneau a été exécuté (mesures de l'écran de debug, jamais écrites).
     pub fired: bool,
 }
@@ -324,16 +326,23 @@ impl CourierService {
         Ok(CourierTick {
             next_in_ms: t.next_in_ms,
             received: u32::try_from(t.received).unwrap_or(u32::MAX),
+            received_fast: u32::try_from(t.received_fast).unwrap_or(u32::MAX),
             fired: t.fired,
         })
     }
 
     /// Réveil UnifiedPush (option) : relève une fois chaque file de réception, sans déplacer les
-    /// créneaux ; renvoie le nombre de blobs nouveaux.
-    pub fn collect_now(&self) -> Result<u32> {
+    /// créneaux ; renvoie le nombre de blobs nouveaux (`fired` est toujours faux, `next_in_ms` vide).
+    pub fn collect_now(&self) -> Result<CourierTick> {
         let mut guard = self.lock()?;
         let ServiceInner { courier, net } = &mut *guard;
-        Ok(u32::try_from(courier.collect_now(net.as_mut())).unwrap_or(u32::MAX))
+        let got = courier.collect_now(net.as_mut());
+        Ok(CourierTick {
+            next_in_ms: None,
+            received: u32::try_from(got.received).unwrap_or(u32::MAX),
+            received_fast: u32::try_from(got.received_fast).unwrap_or(u32::MAX),
+            fired: false,
+        })
     }
 
     /// Délai avant le prochain créneau, sans rien exécuter.

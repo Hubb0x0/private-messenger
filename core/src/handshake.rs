@@ -76,6 +76,11 @@ pub enum Handshake {
         queue_key: QueueKey,
         /// Graine d'envoi (clé publique déjà enregistrée par `KEY`).
         sender_seed: Zeroizing<[u8; AUTH_SEED_LEN]>,
+        /// Numéro de l'annonce, croissant pour un même contact (à partir de 1). Une annonce dont le
+        /// numéro n'est pas supérieur à celui de la dernière suivie est ignorée : un relais qui livre
+        /// une ancienne annonce en retard ne ramène pas le contact à une file détruite (relecture
+        /// indépendante, G6).
+        seq: u16,
     },
     /// « Renouveler toutes mes files » (après saisie ou perte du téléphone) : demande au contact de
     /// remplacer à son tour sa file de réception pour nous, ce qui rend inutile la graine d'envoi que
@@ -116,8 +121,10 @@ impl Handshake {
                 send_id,
                 queue_key,
                 sender_seed,
+                seq,
             } => {
-                out.extend_from_slice(&[KIND_MOVE, 0, 0]);
+                let [hi, lo] = seq.to_be_bytes();
+                out.extend_from_slice(&[KIND_MOVE, hi, lo]);
                 push_queue(&mut out, relay, send_id, queue_key)?;
                 out.extend_from_slice(sender_seed.as_slice());
             }
@@ -141,7 +148,9 @@ impl Handshake {
         let [version, kind, r0, r1] = header else {
             return Err(Error::Malformed);
         };
-        if *version != VERSION || *r0 != 0 || *r1 != 0 {
+        // Les deux octets suivant le type sont nuls, sauf pour `Move` : son numéro d'annonce (≥ 1).
+        let seq = u16::from_be_bytes([*r0, *r1]);
+        if *version != VERSION || (seq == 0) == (*kind == KIND_MOVE) {
             return Err(Error::Malformed);
         }
         let msg = match Some(kind) {
@@ -167,6 +176,7 @@ impl Handshake {
                     send_id,
                     queue_key,
                     sender_seed: Zeroizing::new(*seed),
+                    seq,
                 }
             }
             Some(&KIND_ACCEPT) => {
@@ -248,9 +258,33 @@ mod tests {
                 send_id: SendId::from_bytes([5; 32]),
                 queue_key: QueueKey::random().unwrap(),
                 sender_seed: Zeroizing::new([6; 32]),
+                seq: 0x0102,
             },
             Handshake::Renew,
         ]
+    }
+
+    /// G6 : le numéro d'annonce de `Move` voyage dans les deux octets qui suivent le type ; il vaut au
+    /// moins 1, et ces octets restent nuls pour tous les autres messages.
+    #[test]
+    fn only_a_move_carries_a_sequence_number_and_never_zero() {
+        for h in samples() {
+            let mut e = h.encode().unwrap().to_vec();
+            let is_move = matches!(h, Handshake::Move { .. });
+            assert_eq!((e[2], e[3]) != (0, 0), is_move);
+            if is_move {
+                assert_eq!((e[2], e[3]), (1, 2));
+                e[2] = 0;
+                e[3] = 0;
+                assert!(Handshake::decode(&e).is_err(), "numéro nul refusé");
+            } else {
+                e[3] = 1;
+                assert!(
+                    Handshake::decode(&e).is_err(),
+                    "octet réservé non nul refusé"
+                );
+            }
+        }
     }
 
     #[test]
@@ -271,9 +305,13 @@ mod tests {
             let mut bad = e.to_vec();
             bad[0] = 2;
             assert!(Handshake::decode(&bad).is_err());
-            let mut bad = e.to_vec();
-            bad[2] = 1;
-            assert!(Handshake::decode(&bad).is_err());
+            // Octets réservés : nuls, sauf pour `Move` dont ils portent le numéro d'annonce (G6 ; voir
+            // `only_a_move_carries_a_sequence_number_and_never_zero`).
+            if !matches!(h, Handshake::Move { .. }) {
+                let mut bad = e.to_vec();
+                bad[2] = 1;
+                assert!(Handshake::decode(&bad).is_err());
+            }
             let mut bad = e.to_vec();
             bad[APP_MESSAGE_LEN - 1] = 1;
             assert!(Handshake::decode(&bad).is_err());

@@ -145,6 +145,9 @@ pub struct SpareEntry {
     pub sender_pub: [u8; PUB_LEN],
     /// Durée de vie demandée au relais.
     pub lifetime: QueueLifetime,
+    /// Réserve urgente (« renouveler toutes mes files », file perdue par un relais) : créée vite, mais
+    /// toujours à un instant aléatoire qui lui est propre (relecture indépendante, M7).
+    pub urgent: bool,
 }
 
 impl SpareEntry {
@@ -250,6 +253,7 @@ impl Table {
             w.raw(e.seed.expose());
             w.raw(&e.sender_pub);
             w.u8(lifetime_code(e.lifetime));
+            w.u8(flag(e.urgent));
         }
         w.u64(self.renew_mean_ms);
         w.u8(self.decoy_pauses);
@@ -301,6 +305,7 @@ impl Table {
                 seed: Seed(r.array()?),
                 sender_pub: r.array()?,
                 lifetime: lifetime_from_code(r.u8()?)?,
+                urgent: flag_from(r.u8()?)?,
             };
             let p = e.recipient_pub();
             if pubs.contains(&p) {

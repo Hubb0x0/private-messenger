@@ -1,6 +1,9 @@
-# Partie 4, point 5 — Plusieurs relais par invitation : note de conception (en attente de décision)
+# Partie 4, point 5 — Plusieurs relais par invitation : note de conception (option B retenue)
 
-Statut : **rien n'est codé**. Ce point n'était pas marqué [ÉTUDE] dans le plan de travail, mais sa mise
+Statut : **option B codée** (2026-12-22, décision du propriétaire) : repli proposé à la création, un seul
+relais dans l'invitation, format et usage unique inchangés. Les autres options ne sont pas codées.
+
+*Texte d'origine :* rien n'est codé. Ce point n'était pas marqué [ÉTUDE] dans le plan de travail, mais sa mise
 en œuvre touche une garantie de sécurité documentée (l'usage unique d'une invitation). La règle 10 de
 CLAUDE.md demande dans ce cas de s'arrêter et de poser la question.
 

@@ -1030,7 +1030,7 @@ fn a_wake_collects_every_queue_once_without_moving_slots() {
     let sends = net.seen.iter().filter(|c| **c == "SEND").count();
     net.seen.clear();
     // Premier échange de chaque file tout de suite ; la suite après enregistrement, par `tick`.
-    assert_eq!(c.collect_now(&mut net), 2);
+    assert_eq!(c.collect_now(&mut net).received, 2);
     c.save().unwrap();
     while c.mid_slot() {
         assert_eq!(c.next_in_ms(now), Some(0));
@@ -1090,6 +1090,7 @@ fn spare(n: u8) -> (SpareEntry, AuthKey) {
         seed: Seed::from_bytes(&[n; 32]),
         sender_pub: sender.public(),
         lifetime: QueueLifetime::Relay,
+        urgent: false,
     };
     (e, sender)
 }
@@ -1435,4 +1436,132 @@ fn decoy_pauses_are_off_by_default_and_silence_each_queue_alone() {
         common * 2 < pa.len(),
         "pauses indépendantes ({common} communes)"
     );
+}
+
+/// Notification « nouveau message possible » pour une conversation Rapide (réponse du propriétaire) :
+/// le facteur compte à part les blobs relevés sur une file dont le rythme effectif est Rapide. Il ne
+/// sait toujours pas si un blob est vrai ou factice, ni rien de son contenu.
+#[test]
+fn blobs_collected_on_fast_queues_are_counted_apart() {
+    let mut net = FakeNet::new();
+    let (a, b) = (queue(&mut net, 1), queue(&mut net, 2));
+    let post = |net: &mut FakeNet, q: &Queue, n: u8| {
+        let sk = AuthKey::from_seed(&mut q.sender.clone());
+        let send = Command::Send {
+            send_id: q.send_id,
+            blob: blob(n),
+        };
+        assert_eq!(net.run(send, &sk), Response::Ok);
+    };
+    for n in 0..2 {
+        post(&mut net, &a, n);
+        post(&mut net, &b, n);
+    }
+    // `a` : conversation Rapide ; `b` suit le rythme général (Discret).
+    let mut t = table(Mode::Discreet, &[&a, &b], &[]);
+    t.recv[0].fast = true;
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t, now);
+
+    // Réveil : un blob de chaque file, dont un seul sur la file Rapide.
+    let woken = c.collect_now(&mut net);
+    assert_eq!((woken.received, woken.received_fast), (2, 1));
+    c.save().unwrap();
+
+    // Créneaux ordinaires : le second blob de chaque file.
+    let (mut all, mut fast) = (0, 0);
+    for _ in 0..200 {
+        if all == 2 {
+            break;
+        }
+        let t = c.tick(&mut net, now);
+        all += t.received;
+        fast += t.received_fast;
+        c.save().unwrap();
+        now += c.next_in_ms(now).unwrap_or(0);
+    }
+    assert_eq!((all, fast), (2, 1));
+
+    // Rythme général Rapide : toutes les files comptent.
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 3);
+    post(&mut net, &q, 9);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, table(Mode::Fast, &[&q], &[]), 0);
+    let woken = c.collect_now(&mut net);
+    assert_eq!((woken.received, woken.received_fast), (1, 1));
+}
+
+/// Relecture indépendante, M7 : une réserve « urgente » (renouveler toutes mes files, file perdue par
+/// un relais) est créée vite, mais toujours à un instant aléatoire qui lui est propre — jamais toutes
+/// ensemble, jamais à la remise de la table. Une réserve ordinaire de la même table garde son rythme.
+#[test]
+fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
+    let mut net = FakeNet::new();
+    let a = queue(&mut net, 1);
+    let n: u8 = 60;
+    let entries: Vec<SpareEntry> = (0..n)
+        .map(|i| {
+            let mut e = spare(i + 10).0;
+            e.urgent = true;
+            e
+        })
+        .collect();
+    let slow = spare(200).0;
+    let mut t = table(Mode::Discreet, &[&a], &[]);
+    t.spares = entries.clone();
+    t.spares.push(slow.clone());
+    // Renouvellement ordinaire : 30 jours en moyenne.
+    t.renew_mean_ms = 30 * 24 * H;
+    let mut c = Courier::new();
+    let mut now = 1_000;
+    set(&mut c, &mut net, t.clone(), now);
+    assert!(
+        !net.seen.contains(&"NEW"),
+        "rien n'est créé à la remise de la table"
+    );
+
+    let mut created_at: Vec<u64> = Vec::new();
+    while created_at.len() < usize::from(n) {
+        step(&mut c, &mut net, &mut now);
+        let k = spares(&mut c, &mut net, now)
+            .iter()
+            .filter(|s| s.recipient_pub != slow.recipient_pub())
+            .count();
+        while created_at.len() < k {
+            created_at.push(now - 1_000);
+        }
+        assert!(
+            now < 1_000 + 4 * H,
+            "les réserves urgentes sont créées vite"
+        );
+    }
+    let mut sorted = created_at.clone();
+    sorted.dedup();
+    assert_eq!(sorted.len(), created_at.len(), "un instant par réserve");
+    let mean = created_at.iter().sum::<u64>() / u64::from(n);
+    let expected = pm_courier::courier::URGENT_SPARE_MEAN_MS;
+    assert_eq!(expected, 600_000, "dix minutes en moyenne");
+    assert!(
+        (expected / 2..2 * expected).contains(&mean),
+        "moyenne {mean} ms"
+    );
+    assert!(
+        !spares(&mut c, &mut net, now)
+            .iter()
+            .any(|s| s.recipient_pub == slow.recipient_pub()),
+        "la réserve ordinaire attend son propre instant"
+    );
+
+    // Une réserve ordinaire qui devient urgente est replanifiée.
+    let mut slow_now = slow.clone();
+    slow_now.urgent = true;
+    t.spares = vec![slow_now];
+    set(&mut c, &mut net, t, now);
+    let start = now;
+    while spares(&mut c, &mut net, now).is_empty() {
+        step(&mut c, &mut net, &mut now);
+        assert!(now < start + 4 * H, "devenue urgente : créée vite");
+    }
 }

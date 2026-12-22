@@ -13,6 +13,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.WindowManager
 import android.widget.EditText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -228,6 +230,69 @@ class AppTest {
         )
     }
 
+    /**
+     * Question 16, option B : si le relais des invitations ne répond pas (ou refuse), l'application
+     * **propose** le suivant de la liste ; rien n'est essayé sans accord et le relais choisi dans les
+     * réglages ne change pas.
+     */
+    @Test
+    fun a_silent_invitation_relay_leads_to_a_proposed_fallback() {
+        val third = "tiers.onion:5223"
+        onboard()
+        rule.runOnUiThread { model.addRelay(OTHER_RELAY) }
+        rule.waitForIdle()
+        rule.runOnUiThread { model.addRelay(third) }
+        rule.waitForIdle()
+        state.silentRelays += RELAY
+        state.refusingRelays += OTHER_RELAY
+
+        click("invite")
+        assertEquals("un seul relais essayé sans accord", listOf(RELAY), state.inviteRelays)
+        rule.onNodeWithTag("invite-fallback-text").assertTextContains(RELAY, substring = true)
+            .assertTextContains(OTHER_RELAY, substring = true)
+        assertEquals(Screen.Contacts, model.screen)
+
+        // Refus : rien n'est essayé.
+        click("invite-fallback-cancel")
+        rule.onAllNodesWithTagCount("invite-fallback-text").let { assertEquals(0, it) }
+        assertEquals(listOf(RELAY), state.inviteRelays)
+
+        // Accord : le suivant est essayé ; il refuse, le troisième est proposé à son tour.
+        click("invite")
+        click("invite-fallback-use")
+        assertEquals(listOf(RELAY, RELAY, OTHER_RELAY), state.inviteRelays)
+        rule.onNodeWithTag("invite-fallback-text").assertTextContains(third, substring = true)
+        click("invite-fallback-use")
+        rule.onNodeWithTag("invite-link").assertTextContains("pm://invite/", substring = true)
+        assertEquals("le relais des réglages ne change pas", RELAY, state.prefs["relay"])
+        assertEquals(RELAY, model.settings.relay)
+    }
+
+    /** Plus aucun relais à proposer : l'erreur est affichée, sans boucle ni proposition. */
+    @Test
+    fun without_another_relay_the_invitation_error_is_shown() {
+        onboard()
+        state.silentRelays += RELAY
+        click("invite")
+        rule.onAllNodesWithTagCount("invite-fallback-text").let { assertEquals(0, it) }
+        assertEquals(AppModel.describe(model.texts, uniffi.pm_ffi.MessengerException.Network()), model.error)
+
+        rule.runOnUiThread { model.addRelay(OTHER_RELAY) }
+        rule.waitForIdle()
+        state.silentRelays += OTHER_RELAY
+        click("invite")
+        click("invite-fallback-use")
+        assertEquals(listOf(RELAY, RELAY, OTHER_RELAY), state.inviteRelays)
+        rule.onAllNodesWithTagCount("invite-fallback-text").let { assertEquals(0, it) }
+        assertEquals(AppModel.describe(model.texts, uniffi.pm_ffi.MessengerException.Network()), model.error)
+
+        // La proposition ne survit pas au verrouillage.
+        click("invite")
+        rule.runOnUiThread { model.lock() }
+        rule.waitForIdle()
+        assertNull(model.inviteFallback)
+    }
+
     @Test
     fun invitation_is_shown_as_link_and_qr() {
         onboard()
@@ -424,14 +489,13 @@ class AppTest {
     }
 
     @Test
-    fun three_quick_volume_down_presses_lock_in_emergency_from_any_screen() {
+    fun five_quick_volume_down_presses_lock_in_emergency_from_any_screen() {
         onboard()
         fun press() = rule.runOnUiThread {
             rule.activity.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN))
         }
-        press()
-        press()
-        assertTrue("deux appuis ne suffisent pas", model.unlocked)
+        repeat(4) { press() }
+        assertTrue("quatre appuis ne suffisent pas", model.unlocked)
         press()
         assertFalse(model.unlocked)
         assertEquals(1, app.ended)
@@ -883,7 +947,9 @@ class AppTest {
         state.calls.clear()
         click("renew-queues")
         assertEquals(listOf("renewAllQueues", "syncCourier"), state.calls.take(2))
-        rule.onNodeWithTag("notice").assertTextContains("1 file(s) remplacée(s)", substring = true)
+        // M7 : le message ne prétend pas que c'est déjà fait.
+        rule.onNodeWithTag("notice").assertTextContains("1 file(s) à remplacer", substring = true)
+        rule.onNodeWithTag("notice").assertTextContains("au déverrouillage suivant", substring = true)
         click("rotation-90")
         assertEquals(90u, state.rotation)
         click("rotation-0")
@@ -1211,6 +1277,21 @@ class AppTest {
         rule.waitForIdle()
         assertEquals(1, app.player.played.size)
         assertEquals(1, state.calls.count { it == "openOnce" })
+    }
+
+    @Test
+    fun the_fast_conversation_notification_is_an_option_off_by_default() {
+        onboard()
+        click("settings")
+        rule.onNodeWithTag("notify-fast-text").assertTextContains("sans aucun contenu", substring = true)
+        rule.onNodeWithTag("notify-fast").assertIsOff()
+        assertFalse(app.courier.notifyFast)
+        click("notify-fast")
+        assertTrue(app.courier.notifyFast)
+        rule.onNodeWithTag("notify-fast").assertIsOn()
+        click("notify-fast")
+        assertFalse(app.courier.notifyFast)
+        rule.onNodeWithTag("notify-fast").assertIsOff()
     }
 
     @Test

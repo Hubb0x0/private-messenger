@@ -52,6 +52,12 @@ interface CourierControl {
 
     /** Nombre de ponts en vigueur ; `null` si le facteur est injoignable. Bloquant. */
     fun bridgeCount(): Int? = null
+
+    /**
+     * Option « notification pour les conversations Rapides » du facteur : la fixe ([set] non nul) ou la
+     * lit ; renvoie la valeur en vigueur, `null` si le facteur est injoignable. Bloquant.
+     */
+    fun notifyFast(set: Boolean?): Boolean? = null
 }
 
 /** Canal IPC par Binder : une transaction par requête, réponse bornée. */
@@ -97,6 +103,22 @@ class BinderChannel(private val binder: IBinder) : CourierChannel {
             data.writeString(text)
             if (!binder.transact(FacteurBinder.BRIDGES, data, reply, 0)) return null
             reply.readInt().takeIf { it >= 0 }
+        } catch (e: android.os.RemoteException) {
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /** Notification des conversations Rapides : fixe ou lit (`null`) ; `null` si injoignable. */
+    fun notifyFast(set: Boolean?): Boolean? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInt(if (set == null) -1 else if (set) 1 else 0)
+            if (!binder.transact(FacteurBinder.NOTIFY_FAST, data, reply, 0)) return null
+            reply.readInt() == 1
         } catch (e: android.os.RemoteException) {
             null
         } finally {
@@ -170,6 +192,9 @@ class AndroidCourier(context: Context) : CourierControl {
 
     override fun bridgeCount(): Int? =
         runCatching { (channel() as BinderChannel).bridges(null) }.getOrNull()
+
+    override fun notifyFast(set: Boolean?): Boolean? =
+        runCatching { (channel() as BinderChannel).notifyFast(set) }.getOrNull()
 
     @Synchronized
     override fun release() {

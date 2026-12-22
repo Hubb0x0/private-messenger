@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
         if (isObscured(ev)) true else super.dispatchTouchEvent(ev)
 
-    /** Verrouillage d'urgence : trois appuis rapides sur « volume bas » (jamais consommés). */
+    /** Verrouillage d'urgence : cinq appuis rapides sur « volume bas » (jamais consommés). */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.repeatCount == 0 && panic.press()) {
             model.emergencyLock()

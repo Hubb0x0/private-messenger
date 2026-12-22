@@ -1820,3 +1820,51 @@ Résultat boucle : build ✅ tests ✅ (la simulation passe) fmt ✅ clippy ✅ 
 Notes : la batterie n'est **pas** chiffrée (aucune mesure possible ici) ; les délais viennent d'un
 modèle de présence simplifié, pas de téléphones réels.
 
+
+# Réponses du propriétaire (2026-12-22) — corrections, puis dernier module
+
+Toutes ces tâches : **vérifié en local, CI et émulateur à faire**. Résultat de la boucle commune : fin de
+cette section. Ensuite, plus aucun nouveau module : seulement les émulateurs, sur l'ordinateur du propriétaire.
+
+## RT-21 rouvert (haute) ; course du registre
+Statut : **RT-21 ouvert, en attente du choix du propriétaire** ; course du registre corrigée
+Plan : écrire l'attaque « un seul NEW, puis un RECV signé par connexion » ; présenter les parades avant
+de coder ; corriger la phrase fausse ; vérifier la course entre l'éviction et la fin normale.
+Notes : test vu en échec (0 client servi sur 20, 500 places, 1 preuve), gardé comme constat ouvert.
+Parades : plafond de connexions protégées par file, éviction de la plus ancienne inactive même prouvée,
+preuve de travail quand le relais est presque plein (`docs/studies/RT21_CONNEXIONS_MUETTES.md`,
+« Réouverture »). Course confirmée : une place rendue deux fois ; test vu en échec, corrigé. Constat de
+lecture : le relais de réveil n'a aucune éviction.
+
+## G6 — annonces de file et de boîte numérotées
+Statut : terminée
+Notes : trois tests vus en échec. Formats modifiés : `Move`, `GroupBox`, instantané v12. Fuzz : voir plus bas.
+
+## M7 — files de réserve du facteur et autre relais
+Statut : terminée
+Plan : ne plus rien créer sur-le-champ quand le facteur est là ; réserve « urgente » à dix minutes de
+moyenne, sur un autre relais ; adoption à l'entretien.
+Notes : trois tests vus en échec (facteur, renouveler tout, files perdues) ; deux écrits après le code
+(autre relais et redémarrage, seconde perte). Quatre tests existants adaptés (DECISIONS). Formats modifiés :
+table du facteur, IPC v5, état v5.
+Risques sécurité : délai pendant lequel un état de facteur copié reste utile (dit dans THREAT_MODEL) ; contact
+qui ne peut pas écrire après une perte jusqu'au déverrouillage suivant (dit à l'écran).
+
+## B2 et B3 — cinq appuis ; notification Rapide en option
+Statut : terminée (geste et notification réels : DEVICE_TESTING §10 et §17)
+
+## RT-20 — une heure de fuzzing d'Opus
+Statut : terminée. 3 601 s, 2 824 821 entrées, aucun arrêt.
+
+## Modèle Tamarin réécrit après RT-22
+Statut : terminée. 37 lemmes vérifiés, aucun falsifié (354 s) ; contrôle de sensibilité dans les deux sens.
+Second modèle : plus tard (décision).
+
+## Question 16 — invitation, autre relais proposé (option B) ; transport séparé du cœur
+Statut : terminée (DEVICE_TESTING §18)
+Notes : deux tests Robolectric vus en échec. Aucun changement de cœur ni de format. La séparation du
+transport était déjà respectée ; un test la fige désormais (`courier_deps.rs`), vérifié par un témoin,
+pas par un échec préalable.
+
+## Boucle commune (2026-12-22)
+Résultat boucle : build ✅ tests ✅ (Rust, liaisons, Robolectric 120/120, audit de l'APK) fmt ✅ clippy ✅ audit ✅ deny ✅ semgrep ✅ fuzz ✅ (courier_ipc, courier_state, app_message, app_message_structured, handshake, snapshot, backup : 311 s chacun, aucun arrêt) revue ✅ démo ⏳ (DEVICE_TESTING §16 à §18). **Vérifié en local, CI et émulateur à faire.**

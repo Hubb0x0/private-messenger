@@ -93,6 +93,31 @@ import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.QueueExpiry
 
+/** Le relais des invitations ne répond pas ou refuse : un autre est proposé, jamais essayé d'office. */
+@Composable
+private fun InviteFallbackDialog(model: AppModel, fallback: app.privatemessenger.InviteFallback) {
+    AlertDialog(
+        onDismissRequest = { model.declineInviteFallback() },
+        title = { Text(stringResource(R.string.invite_fallback_title)) },
+        text = {
+            Text(
+                stringResource(R.string.invite_fallback_text, fallback.failed, fallback.next),
+                Modifier.testTag("invite-fallback-text"),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { model.acceptInviteFallback() }, Modifier.testTag("invite-fallback-use")) {
+                Text(stringResource(R.string.invite_fallback_use))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { model.declineInviteFallback() }, Modifier.testTag("invite-fallback-cancel")) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
 /**
  * Le coffre ouvert est une ancienne copie, ou l'appareil ne sait plus quel état il avait vu (RT-14).
  * L'utilisateur choisit : continuer avec ce coffre, ou le refermer. Pas de fermeture en touchant à côté.
@@ -139,6 +164,7 @@ fun App(model: AppModel) {
                     )
                 }
                 model.rollback?.let { RollbackDialog(model, it) }
+                model.inviteFallback?.let { InviteFallbackDialog(model, it) }
                 model.error?.let { Banner(it, error = true) { model.dismissNotice() } }
                 model.notice?.let { Banner(it, error = false) { model.dismissNotice() } }
                 when (val s = model.screen) {
@@ -1516,6 +1542,23 @@ private fun SettingsScreen(model: AppModel) {
                 OutlinedButton(onClick = { model.openMeasures() }, Modifier.testTag("measures-open")) {
                     Text(stringResource(R.string.measures_title))
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.notify_fast_title), fontWeight = FontWeight.Bold)
+                    Text(
+                        stringResource(R.string.notify_fast_text),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("notify-fast-text"),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = model.notifyFast == true,
+                    onCheckedChange = { model.setNotifyFast(it) },
+                    enabled = model.notifyFast != null,
+                    modifier = Modifier.testTag("notify-fast"),
+                )
             }
             val bridges = remember { FieldHandle() }
             Text(stringResource(R.string.bridges_title), fontWeight = FontWeight.Bold)

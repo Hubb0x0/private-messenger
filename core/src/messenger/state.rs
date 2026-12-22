@@ -167,6 +167,16 @@ pub(super) struct Upkeep {
     /// (`Handshake::Move`) et pas encore déposés dans la nouvelle file : gardés dans le coffre jusqu'au
     /// dépôt effectif, dans l'ordre (bug « messages en attente non rechiffrés », partie A, point 3).
     pub(super) unsent: Vec<Zeroizing<Vec<u8>>>,
+    /// Numéro de notre dernière annonce `Handshake::Move` à ce contact (G6).
+    pub(super) move_sent: u16,
+    /// Numéro de la dernière annonce `Handshake::Move` suivie, venant de ce contact (G6).
+    pub(super) move_seen: u16,
+    /// « Renouveler toutes mes files » en cours pour ce contact : une fois la réserve urgente adoptée,
+    /// lui demander de changer sa file aussi (`Handshake::Renew`) (relecture indépendante, M7).
+    pub(super) renew_wanted: bool,
+    /// Notre file de réception a disparu du relais (RT-13) : une réserve urgente la remplacera, sans
+    /// délai de grâce puisqu'il n'y a plus rien à relever (M7).
+    pub(super) recv_lost: bool,
 }
 
 impl Upkeep {
@@ -179,6 +189,10 @@ impl Upkeep {
             retire_asked: false,
             spare: None,
             unsent: Vec::new(),
+            move_sent: 0,
+            move_seen: 0,
+            renew_wanted: false,
+            recv_lost: false,
         }
     }
 
@@ -206,6 +220,10 @@ impl Upkeep {
                 s.write(w)?;
             }
         }
+        w.u16(self.move_sent);
+        w.u16(self.move_seen);
+        w.u8(u8::from(self.renew_wanted));
+        w.u8(u8::from(self.recv_lost));
         Ok(())
     }
 
@@ -244,43 +262,64 @@ impl Upkeep {
                 1 => Some(Spare::read(r)?),
                 _ => return Err(Error::Corrupted),
             },
+            move_sent: r.u16()?,
+            move_seen: r.u16()?,
+            renew_wanted: read_flag(r)?,
+            recv_lost: read_flag(r)?,
         })
+    }
+}
+
+fn read_flag(r: &mut Reader<'_>) -> Result<bool> {
+    match r.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::Corrupted),
     }
 }
 
 /// File de réserve d'une conversation (red team RT-17) : graines générées ici et gardées dans le coffre ;
 /// le facteur crée la file à un instant aléatoire et ne rend que ses identifiants.
-pub(super) struct Spare {
+pub(crate) struct Spare {
     /// Relais choisi (autre que celui de la file du contact si possible).
-    pub(super) relay: RelayAddress,
+    pub(crate) relay: RelayAddress,
     /// Graine du destinataire (nous).
-    pub(super) auth: AuthSeed,
+    pub(crate) auth: AuthSeed,
     /// Graine d'expéditeur, transmise au contact dans l'annonce `Move`.
-    pub(super) sender: AuthSeed,
+    pub(crate) sender: AuthSeed,
+    /// Réserve urgente : le facteur la crée vite (relecture indépendante, M7).
+    pub(crate) urgent: bool,
 }
 
 impl Spare {
-    fn write(&self, w: &mut Writer) -> Result<()> {
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<()> {
         w.str(self.relay.as_str())?;
         w.raw(self.auth.expose());
         w.raw(self.sender.expose());
+        w.u8(u8::from(self.urgent));
         Ok(())
     }
 
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             relay: RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?,
             auth: AuthSeed::from_bytes(&r.array()?),
             sender: AuthSeed::from_bytes(&r.array()?),
+            urgent: match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::Corrupted),
+            },
         })
     }
 
-    pub(super) fn entry(&self, lifetime: QueueLifetime) -> pm_courier::SpareEntry {
+    pub(crate) fn entry(&self, lifetime: QueueLifetime) -> pm_courier::SpareEntry {
         pm_courier::SpareEntry {
             relay: self.relay.clone(),
             seed: pm_courier::Seed::from_bytes(self.auth.expose()),
             sender_pub: self.sender.key().public(),
             lifetime,
+            urgent: self.urgent,
         }
     }
 }

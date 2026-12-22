@@ -14,7 +14,7 @@ use pm_proto::SendId;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::messenger::{Event, RecvQueue};
+use crate::messenger::{Event, RecvQueue, Spare};
 use crate::session::{CONTACT_ID_LEN, ContactId};
 use crate::snapshot::{Reader as SnapReader, Writer};
 
@@ -111,6 +111,9 @@ pub(super) struct GroupState {
     pub(super) own_card: Option<(MemberCard, u64)>,
     /// Ancienne boîte, encore relevée pendant la période de grâce.
     pub(super) retiring: Option<Retiring>,
+    /// Boîte de réserve demandée au facteur (« renouveler toutes mes files », relecture indépendante,
+    /// M7) : créée par lui à un instant qui lui est propre, adoptée à l'entretien suivant.
+    pub(super) spare: Option<Spare>,
 }
 
 /// Ancienne boîte de groupe après un déplacement : relevée jusqu'à `until`, puis détruite.
@@ -118,6 +121,9 @@ pub(super) struct Retiring {
     pub(super) inbox: RecvQueue,
     pub(super) until: u64,
     pub(super) reassembly: Reassembly,
+    /// Dernière annonce de la nouvelle boîte (secondes) : ré-annoncée une fois par jour tant que
+    /// l'ancienne est relevée, pour réparer une annonce perdue (relecture indépendante, G6).
+    pub(super) announced_at: u64,
 }
 
 impl GroupState {
@@ -184,6 +190,11 @@ impl Groups {
             .collect()
     }
 
+    /// Boîtes de réserve demandées au facteur (M7).
+    pub(crate) fn spares(&self) -> impl Iterator<Item = &Spare> {
+        self.groups.values().filter_map(|g| g.spare.as_ref())
+    }
+
     /// Boîtes de groupe à relever par le facteur (relais, identifiant, graine ; aucune clé).
     pub(crate) fn courier_entries(&self) -> Vec<pm_courier::RecvEntry> {
         self.groups
@@ -226,12 +237,14 @@ impl Groups {
             w.len(st.moved.len())?;
             for (leaf, card) in &st.moved {
                 w.u32(*leaf);
+                w.u32(card.seq);
                 w.bytes(&card.encode()?)?;
             }
             match &st.own_card {
                 None => w.u8(0),
                 Some((card, epoch)) => {
                     w.u8(1);
+                    w.u32(card.seq);
                     w.bytes(&card.encode()?)?;
                     w.u64(*epoch);
                 }
@@ -243,6 +256,14 @@ impl Groups {
                     old.inbox.write(w)?;
                     w.u64(old.until);
                     old.reassembly.write(w)?;
+                    w.u64(old.announced_at);
+                }
+            }
+            match &st.spare {
+                None => w.u8(0),
+                Some(spare) => {
+                    w.u8(1);
+                    spare.write(w)?;
                 }
             }
         }
@@ -325,7 +346,9 @@ impl Groups {
             let mut moved: Vec<(u32, MemberCard)> = Vec::new();
             for _ in 0..n_moved {
                 let leaf = r.u32()?;
-                let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                let seq = r.u32()?;
+                let mut card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                card.seq = seq;
                 if moved.iter().any(|(l, _)| *l == leaf) {
                     return Err(Error::Corrupted);
                 }
@@ -334,7 +357,9 @@ impl Groups {
             let own_card = match r.u8()? {
                 0 => None,
                 1 => {
-                    let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                    let seq = r.u32()?;
+                    let mut card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+                    card.seq = seq;
                     Some((card, r.u64()?))
                 }
                 _ => return Err(Error::Corrupted),
@@ -345,7 +370,13 @@ impl Groups {
                     inbox: RecvQueue::read(r)?,
                     until: r.u64()?,
                     reassembly: Reassembly::read(r)?,
+                    announced_at: r.u64()?,
                 }),
+                _ => return Err(Error::Corrupted),
+            };
+            let spare = match r.u8()? {
+                0 => None,
+                1 => Some(Spare::read(r)?),
                 _ => return Err(Error::Corrupted),
             };
             let state = GroupState {
@@ -360,6 +391,7 @@ impl Groups {
                 moved,
                 own_card,
                 retiring,
+                spare,
             };
             if out.groups.insert(id, state).is_some() {
                 return Err(Error::Corrupted);

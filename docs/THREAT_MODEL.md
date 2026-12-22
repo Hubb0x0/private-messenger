@@ -326,7 +326,14 @@ testée, auditée) et les risques restants sont tenus dans `docs/AUDIT.md`.
   (trafic Tor régulier), pas avec qui elle parle.
 - **Notification** (Rapide seulement, application verrouillée ; ou application déverrouillée en
   arrière-plan) : son apparition révèle qu'un message est peut-être arrivé (pas de qui ni quoi) à
-  quelqu'un qui voit l'écran.
+  quelqu'un qui voit l'écran. L'option « Notifier les conversations en Rapide » (désactivée par défaut)
+  l'étend aux rythmes Discret et Équilibré : qui voit l'écran, ou lit l'état des notifications,
+  apprend alors aussi qu'au moins une conversation est en Rapide. Un observateur du réseau n'apprend
+  rien de plus : le facteur relève de la même façon, option active ou non.
+- **« Renouveler toutes mes files »** (M7) : les files sont recréées une par une par le facteur, à dix
+  minutes de moyenne, puis annoncées au déverrouillage suivant. Pendant ce temps, qui a copié l'état du
+  facteur garde l'accès aux anciennes files (relève de blobs chiffrés, dépôts parasites) : l'urgence est
+  échangée contre l'impossibilité, pour le relais, de regrouper les files par l'heure.
 - **Android peut retarder** les créneaux (mode Doze) si l'application n'est pas exemptée de
   l'optimisation de batterie : exemption obligatoire en Discret et Équilibré, demandée au premier
   lancement, jamais de contournement par un service tiers.
@@ -529,7 +536,8 @@ téléphone déverrouillé ou accès système), sans pouvoir réécrire le keyst
 ## Demande d'invitation détournée (RT-22) et modèle formel (B7)
 
 Un attaquant qui tient le relais et a lu deux invitations du même invitant ne peut plus faire aboutir
-la demande de l'une dans le contact de l'autre (corrigé, `docs/REDTEAM.md` RT-22). La limite documentée
+la demande de l'une dans le contact de l'autre (corrigé, `docs/REDTEAM.md` RT-22 ; prouvé dans le
+modèle, lemmes `e4` et `e5`). La limite documentée
 de l'invitation reste : qui lit le lien avant l'invité peut prendre sa place, et seul le numéro de
 sécurité le révèle. Le modèle formel (`formal/`) établit, pour le 1-à-1 et dans ses abstractions, le
 secret des clés de file, des graines d'envoi et des messages, et l'accord des deux côtés en fin de

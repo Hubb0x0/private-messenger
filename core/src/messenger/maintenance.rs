@@ -52,6 +52,7 @@ impl Messenger {
             .contacts
             .values()
             .filter_map(|c| c.upkeep.spare.as_ref())
+            .chain(self.groups.spares())
             .map(|s| s.entry(self.queue_lifetime))
             .collect();
         spares.truncate(pm_courier::table::MAX_QUEUES);
@@ -74,6 +75,12 @@ impl Messenger {
     /// sienne (`Handshake::Renew`). Les boîtes de groupe sont remplacées aussi (annonce chiffrée dans le
     /// groupe, [`Body::GroupBox`]). Renvoie le nombre de files remplacées (conversations et groupes) ;
     /// une erreur réseau arrête au premier échec (relancer plus tard).
+    ///
+    /// Avec le facteur (relecture indépendante, M7), rien n'est créé ici : une réserve urgente est
+    /// demandée pour chaque file ; le facteur crée chacune à un instant aléatoire qui lui est propre
+    /// (dix minutes en moyenne), sur un autre relais si la liste le permet, et l'entretien suivant
+    /// ([`Self::maintain`]) adopte chaque file prête, l'annonce, puis envoie la demande au contact.
+    /// Le nombre renvoyé est alors celui des remplacements demandés.
     pub fn renew_all_queues(&mut self, link: &mut dyn RelayLink, now: u64) -> Result<usize> {
         let ids: Vec<ContactId> = self
             .contacts
@@ -82,6 +89,20 @@ impl Messenger {
             .map(|(id, _)| id.clone())
             .collect();
         let mut renewed = 0usize;
+        if link.creates_spares() {
+            for id in ids {
+                if !self.request_urgent_spare(&id) {
+                    continue;
+                }
+                if let Some(c) = self.contacts.get_mut(&id) {
+                    c.upkeep.renew_wanted = true;
+                }
+                renewed = renewed.saturating_add(1);
+            }
+            renewed = renewed.saturating_add(self.request_group_spares()?);
+            link.checkpoint(self)?;
+            return Ok(renewed);
+        }
         for id in ids {
             if !self.replace_recv(link, &id, Some(now))? {
                 continue;
@@ -103,19 +124,19 @@ impl Messenger {
     pub fn maintain(&mut self, link: &mut dyn RelayLink, now: u64) {
         self.flush_all_unsent(link);
         self.expire_introductions(now);
-        self.maintain_groups(link, now);
+        // Réserves déjà créées par le facteur (renouvellement décalé, RT-17 ; urgentes, M7).
+        let ready = if link.creates_spares() {
+            link.spares().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.maintain_groups(link, now, &ready);
         let ids: Vec<ContactId> = self
             .contacts
             .iter()
             .filter(|(_, c)| c.stage == Stage::Ready)
             .map(|(id, _)| id.clone())
             .collect();
-        // Réserves déjà créées par le facteur (renouvellement décalé, RT-17).
-        let ready = if link.creates_spares() {
-            link.spares().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         for id in ids {
             let expired = self.contacts.get(&id).is_some_and(|c| {
                 // M6 : tant qu'un message repris (peut-être l'annonce de la nouvelle file) n'est pas
@@ -131,8 +152,9 @@ impl Messenger {
                 // Fin de grâce sans dépôt du contact dans la nouvelle file.
                 self.retire_old(link, &id);
             }
-            if self.rotation_days.is_some() && link.creates_spares() {
+            if link.creates_spares() {
                 self.renew_with_spare(link, &id, &ready, now);
+                self.ask_renew_after_adoption(link, &id);
             } else if let Some(days) = self.rotation_days {
                 let Some(c) = self.contacts.get_mut(&id) else {
                     continue;

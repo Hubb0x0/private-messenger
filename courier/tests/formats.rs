@@ -52,6 +52,7 @@ fn table(n: usize) -> Table {
                 seed: Seed::from_bytes(&[u8::try_from(i).unwrap().wrapping_add(40); 32]),
                 sender_pub: [9; 32],
                 lifetime: QueueLifetime::Week,
+                urgent: i % 2 == 0,
             })
             .collect(),
         renew_mean_ms: 3_600_000,
@@ -377,6 +378,8 @@ fn fuzz_seeds_are_accepted_by_the_current_formats() {
     };
     // La graine exerce la marque Rapide par file (B3).
     assert!(seeded.recv.iter().any(|e| e.fast) && seeded.send.iter().any(|e| !e.fast));
+    // … et la marque « urgente » des réserves (M7).
+    assert!(seeded.spares.iter().any(|e| e.urgent) && seeded.spares.iter().any(|e| !e.urgent));
     assert!(Reply::decode(&read("courier_ipc/reply_blobs")).is_ok());
     // Suite de messages préfixés par leur longueur : chacun est accepté.
     let sequence = read("courier_ipc/sequence");

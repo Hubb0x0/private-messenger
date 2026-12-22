@@ -26,8 +26,9 @@ calcul. Le test d'attaque existe et réussit aujourd'hui.
 - **Coût** : données, batterie, vitesse : rien pour l'utilisateur. Dépendances : aucune. Protocole
   inchangé, seul le relais change.
 - **Pour un attaquant** : les connexions muettes ne bloquent plus personne. Pour tenir une place, il
-  doit payer une preuve de travail par connexion : l'attaque gratuite devient l'attaque payante déjà
-  connue (RT-06).
+  doit faire accepter une commande. **Erreur corrigée le 2026-12-22** : j'avais écrit ici que cela
+  coûtait une preuve de travail à chaque connexion ; `RECV` n'en demande pas, donc une seule preuve
+  suffit pour toutes les places. RT-21 est rouvert (`RT21_CONNEXIONS_MUETTES.md`, « Réouverture »).
 - **Question 1** : d'accord pour coder B + C maintenant ?
 - **Question 2** : d'accord pour attendre la mesure sur téléphone avant de raccourcir le délai (A), et
   pour que je vérifie le comportement d'Arti avant d'abaisser la limite côté Tor (D) ?
@@ -362,4 +363,6 @@ affaiblir : l'application affiche « Définissez d'abord un verrouillage d'écra
 | 12 (cœur isolé) | Non | aucun code |
 | 15 (mode hors réseau) | Pas maintenant | aucun code |
 | 24 | Le dépôt reste public | — |
-| 16 (invitation multi-relais), 20, 21, 22 (budget, paiement, pays des relais) | **En attente** : le propriétaire hésite à garder des serveurs relais | aucun code ; étude `C5_MODE_SANS_RELAIS.md` |
+| 16 (invitation multi-relais) | **Option B** (2026-12-22) : repli proposé à la création, l'invitation ne porte toujours qu'un relais | codé (PROGRESS.md) |
+| Étude C5 (mode sans relais) | **On garde les relais.** Pas de mode direct dans la première version ; l'étude reste une option pour plus tard, d'où la règle « transport séparé du cœur » (DECISIONS.md) | aucun code |
+| 20, 21, 22 (budget, paiement, pays des relais) | Sans réponse à ce jour | aucun code |

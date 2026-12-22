@@ -233,7 +233,7 @@ fixe que les messages applicatifs (8 192 octets avant chiffrement) : le relais n
 d'un message ordinaire.
 
 ```
-en-tête : version u8 (= 1) | type u8 | réservé (2 octets nuls) | charge utile | zéros
+en-tête : version u8 (= 1) | type u8 | 2 octets (nuls, sauf type 15 : numéro d'annonce u16, jamais nul) | charge utile | zéros
 type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) | clé publique d'envoi (32)
 type 9  acceptation  : clé publique d'envoi (32)
 type 10 prêt         : (vide)
@@ -327,6 +327,22 @@ relève, entretien ou envoi ; un doublon est écarté par libsignal. L'ancienne 
 qu'un message repris reste à déposer. Retour à l'ancienne file seulement si l'annonce n'a jamais pu
 partir (échec avant l'enregistrement), ou, pour une file disparue (RT-13), si le relais du contact refuse
 le dépôt (sa file a disparu aussi : perte signalée).
+
+**Numéro d'annonce** (relecture indépendante, G6). Chaque « file déplacée » porte un numéro u16
+croissant, propre à la conversation et au sens, jamais réutilisé même si l'annonce échoue. Le contact ne
+suit que l'annonce dont le numéro dépasse le dernier suivi : une annonce plus ancienne, livrée en retard
+par un relais, ne ramène plus l'envoi vers une file abandonnée. À 65 535 annonces, la file de cette
+conversation n'est plus remplacée (environ 179 ans au rythme d'un renouvellement par jour).
+
+**Réserves urgentes** (relecture indépendante, M7). « Renouveler toutes mes files », la demande
+`renouvellement` d'un contact et la file disparue (RT-13) ne créent plus rien sur-le-champ : le principal
+demande au facteur une réserve marquée *urgente*, créée à un instant exponentiel propre de moyenne
+10 min (au lieu de la période de rotation). Relais : un autre que celui de la file actuelle et que celui où nous
+écrivons au contact, si la liste en offre un ; sinon un autre que celui où nous écrivons ; sinon
+l'actuel. L'entretien suivant l'adopte comme les autres, puis envoie, pour « renouveler toutes mes
+files », la demande `renouvellement` au contact. Une file disparue est remplacée sans délai de grâce ;
+d'ici l'adoption (créneau du facteur **puis** déverrouillage), le contact ne peut pas nous écrire. Perdue
+une seconde fois dans la même session, elle est signalée perdue, sans nouvel essai.
 
 **Renouvellement automatique décalé** (red team RT-17 ; période moyenne 1 jour par défaut, 7, 30, 90,
 365 jours ou désactivé). Par conversation établie : (1) à l'entretien, le principal ajoute à la table du
@@ -603,9 +619,13 @@ Tout conteneur qui s'écarte de ce format est refusé à l'envoi et affiché « 
 - **Contenu** : seuls texte, modification et suppression (sans éphémère) circulent dans un groupe ; tout
   autre type est refusé à l'envoi et ignoré à la réception, sauf l'annonce de boîte déplacée ci-dessous,
   que seule l'application émet.
-- **Boîte déplacée** (« renouveler toutes mes files », `Messenger::renew_all_queues`) : le membre crée
-  une boîte neuve sur le même relais, y enregistre la clé d'envoi de l'époque courante, puis l'annonce
-  aux autres par un message applicatif MLS de type 18 (`feuille ‖ carte de membre`). L'ancienne boîte
+- **Boîte déplacée** (« renouveler toutes mes files », `Messenger::renew_all_queues`) : le membre demande
+  au facteur une boîte de réserve urgente (§4.2, M7), sur un autre relais si sa liste en offre un ; à
+  l'entretien suivant il l'adopte, y enregistre la clé d'envoi de l'époque courante, puis l'annonce
+  aux autres par un message applicatif MLS de type 18 (`feuille u32 ‖ numéro u32 ‖ carte de membre`).
+  Le numéro croît à chaque déplacement ; une annonce de numéro inférieur ou égal au dernier suivi pour ce
+  membre est ignorée (G6). Tant que l'ancienne boîte est relevée, l'annonce est refaite une fois par jour
+  à l'entretien : une annonce perdue est réparée avant la destruction de l'ancienne boîte. L'ancienne boîte
   reste relevée 3 jours (et suit les changements d'époque), puis est détruite. Aucun commit n'est émis :
   seul l'administrateur valide des commits, et le groupe ne peut donc pas bifurquer. À la réception, une
   annonce n'est acceptée que si la feuille annoncée est celle de l'expéditeur MLS (un membre ne déplace
@@ -791,7 +811,7 @@ processus facteur).
 - **Réveil UnifiedPush** (option) : le facteur relève une fois chaque file (`collect_now` puis `tick`),
   avec la forme d'un créneau (deux échanges), sans déplacer les créneaux ni rien déposer ; le jeton est
   vérifié par le facteur.
-- **Files de réserve et retraits** (RT-17) : créneau de création par réserve (moyenne `renew_mean_ms`,
+- **Files de réserve et retraits** (RT-17) : créneau de création par réserve (moyenne `renew_mean_ms`, 10 min si elle est urgente,
   nouvel essai de moyenne 30 min après un échec ; un `KEY` perdu est refait) ; créneau de retrait par file
   retirée (moyenne 3 h) : relèves enchaînées (un échange par appel, 64 au plus, sinon nouvel essai) jusqu'à
   la réponse « vide », puis `DEL` — le nombre d'échanges de ce retrait dépend de ce qui restait dans
@@ -804,9 +824,9 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 4)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 5)
 
-Trame ≤ 512 Kio : `version u8 (= 4) | type u8 | corps`. Un bloc du protocole relais y est écrit
+Trame ≤ 512 Kio : `version u8 (= 5) | type u8 | corps`. Un bloc du protocole relais y est écrit
 `taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
@@ -817,7 +837,8 @@ Demandes                              corps
                n_send u16 (≤ 512) |
                n × (relay_len u8 | relay | send_id 32 | graine 32 | rapide u8 (0 ou 1)) |
                n_réserves u16 (≤ 512) |
-               n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8) |
+               n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8 |
+                    urgente u8 (0 ou 1)) |
                période moyenne u64 ms (1 min à 400 j) | pauses leurres u8 (≤ 3)
                (identifiants et clés publiques de réserve uniques)
 2 Enqueue      send_id 32 | blob (BLOB_LEN)
@@ -836,8 +857,9 @@ Réponses
 ```
 
 Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui
-vérifie en plus l'UID appelant ; deux autres transactions (hors format IPC) portent le jeton UnifiedPush
-(≤ 100 caractères) et le réveil.
+vérifie en plus l'UID appelant ; d'autres transactions (hors format IPC) portent le jeton UnifiedPush
+(≤ 100 caractères), le réveil, l'état, les ponts et l'option de notification des conversations Rapides
+(un entier : −1 lire, 0 ou 1 régler ; toute autre valeur refusée).
 
 ## 12 bis. Fichier de sauvegarde (B4 : `pm_core::backup`)
 

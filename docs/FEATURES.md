@@ -236,11 +236,14 @@ Facultatif : utilisé seulement par les appareils qui ont activé les réveils (
   sans état durable —, file expirée ou supprimée) ; le contact ne peut plus nous écrire, il faut une
   nouvelle invitation. Une fois par contact et par lancement ; l'application affiche une alerte
   (red team RT-13). Les boîtes de groupe ne sont pas encore couvertes.
-- Rétablissement automatique (red team RT-13) : avant de signaler la perte, le client crée une nouvelle
-  file sur le même relais et l'annonce au contact par la file de celui-ci (`Handshake::Move`,
-  PROTOCOL §4.2) ; `Event::QueueRestored { contact }` si l'annonce est déposée (l'application affiche
-  que les messages envoyés pendant la panne sont perdus), sinon la file neuve est détruite et
-  `QueueLost` est émis. Possible seulement si la file du contact a survécu (relais différents par sens).
+- Rétablissement automatique (red team RT-13, M7) : avant de signaler la perte, le client demande au
+  facteur une file de remplacement (réserve « urgente », créée à un instant aléatoire de moyenne 10 min,
+  sur un autre relais si la liste en offre un) et émet une seule fois `Event::QueueRestored { contact }`
+  (l'application affiche qu'une file est en cours de création, que le contact ne peut pas écrire d'ici le
+  déverrouillage suivant et que les messages envoyés pendant la panne sont perdus). À l'entretien qui
+  suit la création, la file est adoptée et annoncée (`Handshake::Move`, PROTOCOL §4.2). Une file de
+  remplacement perdue à son tour dans la même session donne `QueueLost`. Possible seulement si la file du
+  contact a survécu (relais différents par sens). Sans facteur (lien direct des tests) : création immédiate.
 - Messages en attente après un changement de file du contact (`Handshake::Move`) : repris au facteur,
   gardés dans le coffre jusqu'au dépôt effectif dans la nouvelle file, dans l'ordre ; rien n'est perdu
   si le réseau est coupé ou l'application arrêtée (nouvel essai à chaque relève, entretien ou envoi ;
@@ -353,8 +356,8 @@ Tor), dans son propre processus.
   Verrouiller (manuel ou automatique) confie la table à jour au facteur, **ferme le coffre** et efface
   l'état affiché ; déverrouiller le rouvre (phrase de passe), traite ce que le facteur a relevé, puis
   entretient les files (`maintain`).
-- **Verrouillage d'urgence** (`EmergencyLock.kt`, `AppModel.emergencyLock`) : trois appuis sur « volume
-  bas » en moins de 1,5 s sur n'importe quel écran (les appuis ne sont pas consommés), le bouton
+- **Verrouillage d'urgence** (`EmergencyLock.kt`, `AppModel.emergencyLock`) : cinq appuis sur « volume
+  bas » en moins de 2,5 s sur n'importe quel écran (les appuis ne sont pas consommés), le bouton
   « Verrouiller maintenant » de la notification permanente du facteur (récepteur non exporté, intention
   sans donnée), ou le bouton des réglages. Effet : le coffre est fermé **tout de suite** (sans confier la
   table au facteur ni attendre les appels en cours), l'état affiché et la notification de message sont
@@ -397,10 +400,16 @@ Tor), dans son propre processus.
   si la clé du contact a changé.
 - **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact, puis
   confirmation « Comparer » avant `verify_scanned` ; acceptation explicite d'une nouvelle clé.
+- **Invitation, repli proposé** (question 16, option B) : si le relais des invitations ne répond pas ou
+  refuse au moment de créer une invitation, l'application propose d'utiliser un autre relais de la
+  liste, un à la fois, pour cette invitation seulement. Rien n'est essayé sans accord ; le relais des
+  réglages ne change pas ; l'invitation ne porte toujours qu'un relais (format inchangé, usage unique
+  inchangé). Plus de relais à proposer : l'erreur est affichée.
 - **Réglages** (dans le coffre) : relais des invitations, délai de verrouillage, expiration des contacts
   inactifs (désactivée, 30, 90, 180, 365 jours), expiration de l'identité (limite du relais, 7 ou 30
   jours), bruit de trafic (message factice à intervalle aléatoire de 30 s à 5 min), rythme du facteur,
-  « Renouveler toutes mes files », renouvellement automatique des files (chaque jour par défaut, 7, 30,
+  « Renouveler toutes mes files » (files recréées une à une par le facteur, dix minutes de moyenne, si
+  possible sur un autre relais, en service au déverrouillage suivant), renouvellement automatique des files (chaque jour par défaut, 7, 30,
   90, 365 jours en moyenne, ou désactivé), liste « Vos relais » (ajout, retrait, avertissement rouge
   s'il n'y en a qu'un ou si une conversation a ses deux sens sur le même relais), pauses leurres
   (désactivées par défaut, réglage 1 ou 3 : en comptant la durée des pauses elles-mêmes, un peu moins
@@ -437,7 +446,7 @@ Tor), dans son propre processus.
   - réveil UnifiedPush : jeton comparé en temps constant, une relève de chaque file ;
   - notification « Nouveau message possible » (texte fixe) **seulement en Rapide**, application
     verrouillée (décision A1) ; en Discret et Équilibré, aucune notification tant que l'application est
-    verrouillée.
+    verrouillée, sauf option « Notifier les conversations en Rapide ».
 - **Mesures (debug)** (APK de debug seulement, identifiant `app.privatemessenger.debug`, Réglages) :
   créneaux exécutés et attendus du facteur depuis son démarrage, écart maximal entre deux créneaux
   (compteurs en mémoire du facteur, code Binder `STATS` refusé dans la release), temps moyen et maximal
@@ -463,8 +472,15 @@ Tor), dans son propre processus.
   conversation seulement, contact non prévenu, groupes au rythme général) ; marque permanente
   « Rapide · moins discret » dans l'en-tête de la conversation et dans la liste ; retour au rythme
   général sans confirmation. Liaisons : `set_contact_fast`, `ContactView.fast`. Cœur :
-  `Messenger::set_fast` / `is_fast`, enregistré dans le coffre. Aucune notification supplémentaire :
-  « Nouveau message possible » reste liée au rythme général Rapide.
+  `Messenger::set_fast` / `is_fast`, enregistré dans le coffre. Par défaut, aucune notification
+  supplémentaire ; voir l'option suivante.
+- **Notifier les conversations en Rapide** (Réglages, désactivé par défaut) : application verrouillée,
+  le facteur affiche « Nouveau message possible » (même texte fixe, sans nom, ni contenu, ni nombre)
+  quand il vient de relever un blob dans la file d'une conversation en Rapide, même si le rythme général
+  est Discret ou Équilibré. Les autres conversations ne notifient jamais dans ces deux rythmes. Le
+  facteur ne sait pas distinguer un vrai message d'un message factice : la notification peut donc
+  apparaître pour rien. L'option est un fichier vide (présent ou absent) dans le dossier du facteur,
+  réglée par une transaction Binder bornée, réservée à l'application.
 - **Notification « Nouveau message »** (application déverrouillée en arrière-plan) : texte fixe, ni nom
   de contact, ni contenu, ni nombre, même sur l'écran verrouillé ; retirée au retour dans l'application ;
   aucun service de notification tiers.
@@ -784,7 +800,8 @@ par `tests/courier_deps.rs`, mémoire vérifiée par `tests/courier_process.rs`)
 ## Vérification formelle (`formal/`, jamais livré)
 
 Premier modèle Tamarin du 1-à-1 (`formal/one_to_one.spthy`, B7) : invitation, poignée de main, message,
-« file déplacée », « renouvellement », face à un relais entièrement malveillant. 35 lemmes vérifiés par
-l'outil (Tamarin 1.10.0, Maude 3.5), aucun falsifié. Ce que le modèle représente, ce qu'il abstrait
+« file déplacée », « renouvellement », face à un relais entièrement malveillant. 37 lemmes vérifiés par
+l'outil (Tamarin 1.10.0, Maude 3.5), aucun falsifié ; dont la preuve qu'une demande n'aboutit que sur son
+invitation (RT-22). Ce que le modèle représente, ce qu'il abstrait
 (libsignal est un canal authentifié idéal) et ce qu'il ne prouve pas : `formal/README.md`. Aucun code
 de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dans la CI.

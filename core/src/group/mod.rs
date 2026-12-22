@@ -80,6 +80,8 @@ const MAX_OUTBOX: usize = 256;
 /// Relèves au plus pendant lesquelles un dépôt refusé est retenté (la boîte du destinataire n'a peut-être
 /// pas encore adopté la clé de l'époque ; au-delà, le membre est considéré comme parti).
 const MAX_DEPOSIT_TRIES: u8 = 32;
+/// Intervalle entre deux annonces d'une boîte déplacée pendant que l'ancienne est encore relevée (G6).
+const REANNOUNCE_SECS: u64 = 86_400;
 /// Époques passées dont les graines d'envoi sont gardées pour atteindre un membre en retard.
 const PAST_SEED_EPOCHS: usize = 3;
 /// Borne de la liste des graines passées.

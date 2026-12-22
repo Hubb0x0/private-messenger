@@ -200,6 +200,7 @@ fn m1_state_changing_messages_are_saved_before_they_are_acknowledged() {
         send_id: queue_ids(50).1,
         queue_key: QueueKey::random().unwrap(),
         sender_seed: Zeroizing::new([3; 32]),
+        seq: 1,
     };
     let text = AppMessage::new(
         MessageId::random().unwrap(),
@@ -308,6 +309,7 @@ fn m2_duplicate_queue_identifiers_never_reach_the_courier_table() {
         send_id: stolen,
         queue_key: QueueKey::random().unwrap(),
         sender_seed: Zeroizing::new([3; 32]),
+        seq: 1,
     };
     let wire = bob.encrypt(&a, &moved.encode().unwrap()).unwrap();
     let mut events = Vec::new();

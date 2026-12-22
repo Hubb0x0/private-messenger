@@ -32,6 +32,23 @@ struct Net {
     deleted: Vec<pm_proto::RecvId>,
     /// Demandes adressées à un relais coupé.
     unreachable: usize,
+    /// Relais hostile : accepte les dépôts (`SEND`) puis les jette.
+    swallow: Option<String>,
+    /// Nombre de dépôts jetés.
+    swallowed: usize,
+    /// Relais hostile : accepte les dépôts puis les retient, pour les livrer plus tard.
+    hold: Option<String>,
+    held: Vec<(String, SignedCommand, pm_proto::SessionNonce)>,
+}
+
+impl Net {
+    /// Livre maintenant les dépôts retenus.
+    fn release(&mut self) {
+        for (relay, signed, nonce) in std::mem::take(&mut self.held) {
+            let state = self.relays.get_mut(&relay).unwrap();
+            assert_eq!(state.handle(&signed, &nonce, NOW / 3600), Response::Ok);
+        }
+    }
 }
 
 impl RelayLink for Net {
@@ -56,6 +73,16 @@ impl RelayLink for Net {
         };
         if signed.needs_pow() {
             signed = signed.solve_pow(&nonce, state.pow_bits()).unwrap();
+        }
+        if matches!(signed.command(), Command::Send { .. }) {
+            if self.swallow.as_deref() == Some(relay.as_str()) {
+                self.swallowed += 1;
+                return Ok(Response::Ok);
+            }
+            if self.hold.as_deref() == Some(relay.as_str()) {
+                self.held.push((relay.as_str().to_owned(), signed, nonce));
+                return Ok(Response::Ok);
+            }
         }
         let deleting = match signed.command() {
             Command::Del { recv_id } => Some(*recv_id),
@@ -83,6 +110,10 @@ fn net() -> Net {
         sends: HashMap::new(),
         deleted: Vec::new(),
         unreachable: 0,
+        swallow: None,
+        swallowed: 0,
+        hold: None,
+        held: Vec::new(),
     }
 }
 
@@ -678,7 +709,11 @@ fn a_box_notice_is_refused_outside_its_only_use() {
         MessageId::random().unwrap(),
         None,
         0,
-        Body::GroupBox { leaf: 1, card },
+        Body::GroupBox {
+            leaf: 1,
+            seq: 1,
+            card,
+        },
     )
     .unwrap();
     assert!(matches!(
@@ -759,4 +794,103 @@ fn g3_an_unreachable_box_costs_one_attempt_per_poll() {
     poll(&mut net, &mut alice);
     assert_eq!(alice.group_outbox_len(&group).unwrap(), 0);
     assert_eq!(group_texts(&poll(&mut net, &mut bob), &group).len(), 6);
+}
+
+const DAY: u64 = 86_400;
+
+/// Relecture indépendante, G6 (première moitié) : le relais de Bob accepte l'annonce de la nouvelle
+/// boîte de Carol puis la jette. Sans réparation, Bob dépose dans l'ancienne boîte, détruite à la fin
+/// du délai de grâce, et ses messages n'arrivent plus à Carol. Carol ré-annonce sa boîte une fois par
+/// jour tant que l'ancienne est encore relevée, à son entretien (jamais en réponse à un message).
+#[test]
+fn g6_a_lost_box_notice_is_repaired_during_the_grace_period() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    carol.set_rotation(None).unwrap();
+    net.swallow = Some(R2.to_owned());
+    carol.renew_all_queues(&mut net, NOW).unwrap();
+    net.swallow = None;
+    assert_eq!(net.swallowed, 1, "seule l'annonce destinée à Bob est jetée");
+    poll(&mut net, &mut alice);
+    assert!(poll(&mut net, &mut bob).is_empty());
+
+    // Le même jour : pas de nouvelle annonce (une par jour au plus).
+    let sends = total_sends(&net);
+    carol.maintain(&mut net, NOW + 3600);
+    assert_eq!(total_sends(&net), sends);
+    // Le lendemain : une nouvelle annonce, une seule (plus le signe de vie quotidien à Alice).
+    carol.maintain(&mut net, NOW + DAY + 1);
+    let after = total_sends(&net);
+    assert_eq!(
+        after,
+        sends + 3,
+        "une annonce par membre et un signe de vie"
+    );
+    carol.maintain(&mut net, NOW + DAY + 2);
+    assert_eq!(total_sends(&net), after);
+    assert!(bob.poll(&mut net, NOW + DAY + 2).unwrap().is_empty());
+    // Alice, qui la connaissait déjà, n'en fait rien non plus.
+    assert!(alice.poll(&mut net, NOW + DAY + 2).unwrap().is_empty());
+
+    // Fin de la grâce : l'ancienne boîte est détruite ; Bob écrit dans la nouvelle.
+    carol.poll(&mut net, AFTER_GRACE).unwrap();
+    carol.maintain(&mut net, AFTER_GRACE);
+    let sends = total_sends(&net);
+    carol.maintain(&mut net, AFTER_GRACE + DAY + 1);
+    assert!(
+        total_sends(&net) <= sends + 1,
+        "plus d'annonce après la grâce (seulement le signe de vie)"
+    );
+    bob.send_group(&mut net, &group, &text("toujours là"))
+        .unwrap();
+    assert_eq!(
+        group_texts(&carol.poll(&mut net, AFTER_GRACE).unwrap(), &group),
+        [(1, "toujours là".to_owned())]
+    );
+}
+
+/// Relecture indépendante, G6 (seconde moitié) : le relais de Bob retient la première annonce de Carol
+/// et la livre après la seconde. Sans fraîcheur, Bob reviendrait à la première boîte, que Carol détruit
+/// ensuite. Chaque annonce porte un numéro croissant ; une annonce plus ancienne est ignorée.
+#[test]
+fn g6_an_older_box_notice_delivered_late_is_ignored() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    carol.set_rotation(None).unwrap();
+    net.hold = Some(R2.to_owned());
+    carol.renew_all_queues(&mut net, NOW).unwrap();
+    net.hold = None;
+    assert_eq!(net.held.len(), 1);
+    poll(&mut net, &mut alice);
+
+    // Fin de la première grâce, second déplacement : cette annonce-là arrive.
+    carol.poll(&mut net, AFTER_GRACE).unwrap();
+    carol.maintain(&mut net, AFTER_GRACE);
+    carol.renew_all_queues(&mut net, AFTER_GRACE).unwrap();
+    assert!(bob.poll(&mut net, AFTER_GRACE).unwrap().is_empty());
+    alice.poll(&mut net, AFTER_GRACE).unwrap();
+    // Puis le relais livre l'ancienne.
+    net.release();
+    assert!(bob.poll(&mut net, AFTER_GRACE).unwrap().is_empty());
+
+    // Fin de la seconde grâce : la première des nouvelles boîtes est détruite.
+    let later = AFTER_GRACE + pm_core::courier::RETIRE_GRACE_SECS + 1;
+    carol.poll(&mut net, later).unwrap();
+    carol.maintain(&mut net, later);
+    bob.send_group(&mut net, &group, &text("au bon endroit"))
+        .unwrap();
+    assert_eq!(
+        group_texts(&carol.poll(&mut net, later).unwrap(), &group),
+        [(1, "au bon endroit".to_owned())]
+    );
 }

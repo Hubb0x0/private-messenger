@@ -315,6 +315,9 @@ pub enum Body {
     GroupBox {
         /// Indice de feuille MLS du membre dont la boîte change.
         leaf: u32,
+        /// Numéro de l'annonce, croissant pour un même membre (à partir de 1) : une annonce plus
+        /// ancienne livrée en retard est ignorée (relecture indépendante, G6).
+        seq: u32,
         /// Carte de membre encodée.
         card: Vec<u8>,
     },
@@ -526,8 +529,9 @@ impl AppMessage {
                 payload.extend_from_slice(k);
                 KIND_GROUP_KEY
             }
-            Body::GroupBox { leaf, card } => {
+            Body::GroupBox { leaf, seq, card } => {
                 payload.extend_from_slice(&leaf.to_be_bytes());
+                payload.extend_from_slice(&seq.to_be_bytes());
                 payload.extend_from_slice(card);
                 KIND_GROUP_BOX
             }
@@ -662,6 +666,7 @@ impl AppMessage {
                 let mut r = Reader(payload);
                 Body::GroupBox {
                     leaf: u32::from_be_bytes(r.array()?),
+                    seq: u32::from_be_bytes(r.array()?),
                     card: r.0.to_vec(),
                 }
             }

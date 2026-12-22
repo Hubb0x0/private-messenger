@@ -295,6 +295,7 @@ fn a_box_notice_for_someone_else_is_ignored() {
             0,
             Body::GroupBox {
                 leaf,
+                seq: 1,
                 card: own.encode().unwrap().to_vec(),
             },
         )
@@ -349,6 +350,7 @@ fn g1_a_removed_member_cannot_act_as_the_newcomer_who_took_its_leaf() {
         0,
         Body::GroupBox {
             leaf: carol_index,
+            seq: 1,
             card: own.encode().unwrap().to_vec(),
         },
     )
@@ -509,6 +511,7 @@ fn member_cards_roundtrip_and_reject_garbage() {
         queue_key: QueueKey::from_bytes(&[2; 32]),
         sender_seed: Zeroizing::new([3; 32]),
         name: "Zoé".into(),
+        seq: 0,
     };
     let bytes = card.encode().unwrap();
     let back = MemberCard::parse(&bytes).unwrap();

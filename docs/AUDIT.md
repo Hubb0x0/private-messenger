@@ -509,8 +509,8 @@ Robolectric, fmt, clippy, audit, deny, semgrep, fuzzing des nouveaux formats). R
 
 | Sujet | État |
 |---|---|
-| RT-21 (connexions muettes) | **Corrigé** (éviction, 16 384 places) ; limite restante : connexions payées par preuve de travail. |
-| M1, M6 (relecture indépendante) | Corrigés. M7 et G6 : ouverts (pas de correction simple). |
+| RT-21 (connexions muettes) | **Rouvert** (2026-12-22, gravité haute) : l'éviction arrête les connexions muettes, mais une seule preuve de travail suffit pour occuper toutes les places par des `RECV` gratuits. Test d'attaque en place, parades présentées, décision attendue. |
+| M1, M6 (relecture indépendante) | Corrigés. M7 et G6 : corrigés le 2026-12-22 (réserves urgentes ; numéros d'annonce). |
 | « Tor indisponible » après l'ouverture | Corrigé dans l'application (attente de Tor, « connexion à Tor… ») ; relance des tests retirée. |
 | Décodeur Opus (RT-20) | Remplacé par un autre décodeur Rust qui tient le fuzzing ; toujours dans le processus isolé. |
 | Verrouillage d'écran | Exigé sur toutes les versions d'Android. |
@@ -520,13 +520,13 @@ Robolectric, fmt, clippy, audit, deny, semgrep, fuzzing des nouveaux formats). R
 | Sauvegarde chiffrée manuelle (B4) | Codée ; le fichier sort du périmètre du keystore (phrase de six mots, Argon2id 128 Mio). |
 | Ponts Tor simples (B5) | Codés ; **jamais connectés à un vrai pont**. |
 | Retour en arrière du coffre (B6, RT-14) | **Annoncé à l'ouverture** ; destruction de clé exercée sur un keystore simulé seulement. |
-| Vérification formelle (B7) | Premier modèle 1-à-1 : 35 lemmes vérifiés. A révélé **RT-22** (demande d'invitation détournée), confirmé par un test et corrigé. |
+| Vérification formelle (B7) | Premier modèle 1-à-1 : 37 lemmes vérifiés, modèle réécrit après RT-22. A révélé **RT-22** (demande d'invitation détournée), confirmé par un test et corrigé. |
 
 Ordre des risques restants, mis à jour : (1) aucun essai sur un vrai téléphone ni sur émulateur pour
 tout ce tableau, et aucune CI ; (2) aucun audit externe ; (3) partie maison du protocole : un premier
 modèle formel couvre le 1-à-1 dans ses abstractions, **pas** les groupes, l'absence de lien, ni la
-conformité du code ; M7 et G6 ouverts ; (4) métadonnées (RT-15 en Rapide et en groupe, RT-17 atténué) ;
-(5) disponibilité des relais (RT-06, reste de RT-21) ; (6) code C exposé au réseau.
+conformité du code ; RT-22 corrigé et prouvé dans le modèle ; (4) métadonnées (RT-15 en Rapide et en groupe, RT-17 atténué) ;
+(5) disponibilité des relais (**RT-21 rouvert**, RT-06) ; (6) code C exposé au réseau.
 
 Fonctions du plan encore non codées, par décision du propriétaire : plusieurs relais par invitation et
 tout ce qui touche au déploiement des relais (en attente de la décision sur le mode sans relais, étude

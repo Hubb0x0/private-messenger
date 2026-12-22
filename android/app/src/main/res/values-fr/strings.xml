@@ -54,6 +54,9 @@
     <string name="contacts_state_ephemeral">éphémère %1$s</string>
 
     <!-- Invitation publiée -->
+    <string name="invite_fallback_title">Ce relais ne répond pas</string>
+    <string name="invite_fallback_text">L\'invitation n\'a pas pu être créée sur %1$s : il est injoignable ou il refuse. Utiliser %2$s pour cette invitation ? Votre relais habituel ne change pas.</string>
+    <string name="invite_fallback_use">Utiliser ce relais</string>
     <string name="invite_title">Invitation</string>
     <string name="invite_explanation">Faites scanner ce QR code en personne, ou transmettez le lien par un canal de confiance. Il ne sert qu\'une fois et expire dans 7 jours.</string>
     <string name="invite_own_fingerprint">Votre empreinte (votre contact doit voir la même avant d\'accepter) :</string>
@@ -183,7 +186,7 @@
     <string name="settings_rhythm_state">%1$s. Le facteur dépose et relève vos messages par Tor, même verrouillé, sans jamais pouvoir les lire.</string>
     <string name="settings_rhythm_open">Rythme : explication, coût et réglage</string>
     <string name="settings_queues_title">Files de réception</string>
-    <string name="settings_renew_explanation">Après la saisie ou la perte du téléphone : de nouvelles files sont créées et annoncées, chiffrées, à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées (détruites après 3 jours) : ce qu\'un tiers aurait copié du facteur ne sert plus à rien. Vos boîtes de groupe sont remplacées de la même façon.</string>
+    <string name="settings_renew_explanation">Après la saisie ou la perte du téléphone : de nouvelles files sont créées, chacune à un moment différent (en général dans l\'heure) et si possible sur un autre relais. Au déverrouillage suivant, elles sont annoncées, chiffrées, à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées (détruites après 3 jours) : ce qu\'un tiers aurait copié du facteur ne sert plus à rien. Vos boîtes de groupe sont remplacées de la même façon.</string>
     <string name="settings_renew_button">Renouveler toutes mes files</string>
     <string name="settings_rotation_title">Renouvellement automatique des files (période moyenne)</string>
     <string name="settings_rotation_off">Désactivé</string>
@@ -197,6 +200,8 @@
     <string name="settings_wake_pending">Inscription en cours auprès du distributeur.</string>
     <string name="settings_wake_off">Désactivés (par défaut).</string>
     <string name="settings_wake_open">Réveils : explication et réglage</string>
+    <string name="notify_fast_title">Notification pour les conversations Rapides</string>
+    <string name="notify_fast_text">Quand l\'application est verrouillée et qu\'un message arrive peut-être dans une conversation réglée sur « Rapide », le téléphone affiche « Nouveau message possible », sans aucun contenu ni nom. Moins discret : quelqu\'un qui voit votre écran sait qu\'une de ces conversations est active. Désactivé par défaut ; les autres conversations ne notifient jamais.</string>
     <string name="bridges_title">Ponts Tor</string>
     <string name="bridges_text">Un pont est une entrée de Tor absente de la liste publique : utile là où Tor est bloqué, ou pour ne pas se connecter à une entrée connue. Collez une ligne par pont (adresse:port puis empreinte), obtenue par vos propres moyens. Avec des ponts, Tor n\'est jamais joint directement. Limites : un pont connaît votre adresse IP, comme toute entrée de Tor ; ces ponts simples ne déguisent pas le trafic, qui reste reconnaissable par une inspection ; les ponts obfs4 et Snowflake ne sont pas pris en charge.</string>
     <string name="bridges_state_unknown">Ponts : état inconnu (facteur injoignable).</string>
@@ -322,7 +327,7 @@
     <string name="notif_courier_title">Facteur actif</string>
     <string name="notif_emergency_lock">Verrouiller maintenant</string>
     <string name="settings_emergency_title">Verrouillage d\'urgence</string>
-    <string name="settings_emergency_text">Appuyez trois fois rapidement sur « volume bas », sur n\'importe quel écran, ou utilisez le bouton « Verrouiller maintenant » de la notification permanente : le coffre se ferme aussitôt et l\'application s\'arrête, aucune clé ne reste en mémoire. Rien n\'est effacé ; il faudra votre phrase de passe pour revenir.</string>
+    <string name="settings_emergency_text">Appuyez cinq fois rapidement sur « volume bas », sur n\'importe quel écran, ou utilisez le bouton « Verrouiller maintenant » de la notification permanente : le coffre se ferme aussitôt et l\'application s\'arrête, aucune clé ne reste en mémoire. Rien n\'est effacé ; il faudra votre phrase de passe pour revenir.</string>
     <string name="settings_emergency_button">Verrouiller maintenant (urgence)</string>
     <string name="notif_courier_text">Dépôts et relèves chiffrés par Tor</string>
 
@@ -378,7 +383,7 @@
     <string name="notice_contact_verified">Contact vérifié.</string>
     <string name="notice_key_accepted">Nouvelle clé acceptée.</string>
     <string name="notice_group_key_shared">Ce contact peut maintenant vous ajouter à un groupe.</string>
-    <string name="notice_queues_renewed">%1$d file(s) remplacée(s), conversations et groupes. Les anciennes seront abandonnées dans 3 jours.</string>
+    <string name="notice_queues_renewed">%1$d file(s) à remplacer, conversations et groupes. Chacune est créée à un moment différent, en général dans l\'heure ; elles entrent en service au déverrouillage suivant. Les anciennes seront abandonnées 3 jours après.</string>
     <string name="notice_wake_requested">Inscription demandée au distributeur UnifiedPush.</string>
     <string name="notice_wake_enabled">Réveils activés.</string>
     <string name="notice_wake_disabled_by_distributor">Réveils désactivés par le distributeur UnifiedPush.</string>
@@ -390,7 +395,7 @@
     <string name="notice_group_key_received">Un contact accepte d\'être ajouté à vos groupes.</string>
     <string name="notice_group_joined">Vous avez été ajouté à un groupe.</string>
     <string name="notice_group_removed">Vous ne faites plus partie d\'un groupe.</string>
-    <string name="notice_queue_restored">Un relais a perdu une file de réception : elle a été remplacée automatiquement. Les messages envoyés pendant la panne sont perdus.</string>
+    <string name="notice_queue_restored">Un relais a perdu une file de réception. Une autre est en cours de création et servira au déverrouillage suivant ; d\'ici là, ce contact ne peut pas vous écrire. Les messages envoyés pendant la panne sont perdus.</string>
 
     <!-- Ajouts de la relecture (partie 5) : aide et accessibilité -->
     <string name="onboarding_relay_help">Un relais est un serveur qui garde vos messages chiffrés jusqu\'à ce que votre téléphone vienne les chercher. Il ne peut pas les lire et ne sait pas qui vous êtes. Indiquez l\'adresse que vous a donnée la personne qui l\'héberge, ou installez le vôtre.</string>

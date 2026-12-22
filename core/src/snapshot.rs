@@ -24,7 +24,7 @@ const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
 /// 6 : files de réserve, liste de relais, pauses leurres, RT-17 ; 7 : durée éphémère par défaut et
 /// proposition encore ouverte par contact ; 8 : étape de poignée de main en attente de confirmation ;
 /// 9 : boîtes de groupe déplacées ; 10 : rythme Rapide par conversation).
-pub(crate) const VERSION: u8 = 11;
+pub(crate) const VERSION: u8 = 12;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 

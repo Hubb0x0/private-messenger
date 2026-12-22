@@ -63,6 +63,14 @@ class FacteurTest {
 
         override fun bridgeCount(): Int = bridges
 
+        var notifyFast = false
+
+        override fun notifyFast(set: Boolean?): Boolean {
+            calls += "notifyFast $set"
+            if (set != null) notifyFast = set
+            return notifyFast
+        }
+
         var ready = true
 
         override fun networkReady(): Boolean {
@@ -119,6 +127,46 @@ class FacteurTest {
         assertEquals(0, info.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS)
     }
 
+    /** Transaction NOTIFY_FAST : renvoie (acceptée, entier de la réponse). */
+    private fun notifyFast(binder: FacteurBinder, value: Int): Pair<Boolean, Int?> {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInt(value)
+            data.setDataPosition(0)
+            val ok = binder.transact(FacteurBinder.NOTIFY_FAST, data, reply, 0)
+            reply.setDataPosition(0)
+            return ok to if (ok) reply.readInt() else null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    @Test
+    fun the_fast_conversation_notification_option_is_off_by_default_and_set_by_a_bounded_transaction() {
+        val handler = Recorder()
+        val binder = FacteurBinder(android.os.Process.myUid(), handler)
+        ShadowBinder.setCallingUid(android.os.Process.myUid())
+        try {
+            assertEquals(true to 0, notifyFast(binder, -1))
+            assertEquals(true to 1, notifyFast(binder, 1))
+            assertEquals(true to 1, notifyFast(binder, -1))
+            assertEquals(true to 0, notifyFast(binder, 0))
+            // Toute autre valeur est refusée sans effet.
+            handler.calls.clear()
+            assertEquals(false to null, notifyFast(binder, 2))
+            assertTrue(handler.calls.isEmpty())
+            // Un autre UID est refusé avant toute lecture.
+            ShadowBinder.setCallingUid(android.os.Process.myUid() + 1)
+            runCatching { notifyFast(binder, 1) }
+            assertTrue("autre UID : rien n'est lu ni exécuté", handler.calls.isEmpty())
+            assertFalse(handler.notifyFast)
+        } finally {
+            ShadowBinder.reset()
+        }
+    }
+
     /** Transaction BRIDGES : renvoie (acceptée, entier de la réponse). */
     private fun bridges(binder: FacteurBinder, text: String?): Pair<Boolean, Int?> {
         val data = Parcel.obtain()
@@ -167,6 +215,7 @@ class FacteurTest {
             FacteurBinder.WAKE to { p -> p.writeString("jeton") },
             FacteurBinder.TOKEN to { p -> p.writeString("jeton-de-l-attaquant") },
             FacteurBinder.BRIDGES to { p -> p.writeString("192.0.2.9:443 8C00000DFE0046ABCDFAD191144399CB520C29E8") },
+            FacteurBinder.NOTIFY_FAST to { p -> p.writeInt(1) },
         )) {
             ShadowBinder.setCallingUid(stranger)
             try {
@@ -287,6 +336,21 @@ class FacteurTest {
         assertFalse(shouldNotify(fast = true, received = 0, appBound = false))
         assertFalse("application déverrouillée : elle notifie elle-même", shouldNotify(fast = true, received = 1, appBound = true))
         assertTrue(shouldNotify(fast = true, received = 1, appBound = false))
+    }
+
+    @Test
+    fun a_fast_conversation_notifies_only_when_the_option_is_on_and_the_app_is_locked() {
+        // Rythme général Discret ou Équilibré, un blob arrivé sur la file d'une conversation Rapide.
+        assertFalse(
+            "option désactivée (défaut) : rien",
+            shouldNotify(fast = false, received = 3, appBound = false, receivedFast = 1, fastConversations = false),
+        )
+        assertTrue(shouldNotify(fast = false, received = 3, appBound = false, receivedFast = 1, fastConversations = true))
+        assertFalse(
+            "rien sur une file Rapide : les autres files ne notifient jamais",
+            shouldNotify(fast = false, received = 3, appBound = false, receivedFast = 0, fastConversations = true),
+        )
+        assertFalse(shouldNotify(fast = false, received = 3, appBound = true, receivedFast = 1, fastConversations = true))
     }
 
     /**

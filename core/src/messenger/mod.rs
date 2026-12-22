@@ -61,9 +61,9 @@ use crate::secrets::{AuthKey, Identity};
 use crate::session::{Client, ContactId};
 use crate::wake::WakeRegistration;
 
-pub(crate) use relay_ops::{acknowledge, create_queue, delete_queue, expect_ok};
-pub(crate) use state::RecvQueue;
+pub(crate) use relay_ops::{acknowledge, create_queue, delete_queue, expect_ok, random_auth};
 use state::{Contact, Stage};
+pub(crate) use state::{RecvQueue, Spare};
 
 pub use introductions::{
     Introduction, MAX_INTRODUCTIONS, MAX_PROPOSALS_PER_CONTACT, ReceivedState,
@@ -422,7 +422,7 @@ impl Messenger {
     }
 
     /// Un relais de la liste autre que `avoid`, tiré au hasard (`None` : aucun).
-    fn pick_relay(&self, avoid: &RelayAddress) -> Option<RelayAddress> {
+    pub(crate) fn pick_relay(&self, avoid: &RelayAddress) -> Option<RelayAddress> {
         use rand::seq::IndexedRandom;
         let others: Vec<&RelayAddress> = self.relays.iter().filter(|r| *r != avoid).collect();
         others.choose(&mut rand::rng()).map(|r| (*r).clone())

@@ -21,6 +21,10 @@ pub(crate) struct MemberCard {
     pub(super) queue_key: QueueKey,
     pub(super) sender_seed: Zeroizing<[u8; SEED_LEN]>,
     pub(super) name: String,
+    /// Numéro de l'annonce `GroupBox` qui a donné cette carte (0 : carte de la feuille MLS). Gardé
+    /// localement, jamais écrit dans la carte encodée : une annonce dont le numéro n'est pas supérieur
+    /// est ignorée (relecture indépendante, G6).
+    pub(super) seq: u32,
 }
 
 impl MemberCard {
@@ -62,6 +66,7 @@ impl MemberCard {
             queue_key,
             sender_seed,
             name: name.to_owned(),
+            seq: 0,
         })
     }
 

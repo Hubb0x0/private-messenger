@@ -29,8 +29,9 @@ class PanicGesture(private val clock: () -> Long) {
     }
 
     companion object {
-        const val PRESSES = 3
-        const val WINDOW_MS = 1_500L
+        /** Cinq appuis (décision du propriétaire) : trois se produisaient en baissant simplement le son. */
+        const val PRESSES = 5
+        const val WINDOW_MS = 2_500L
     }
 }
 

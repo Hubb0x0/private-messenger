@@ -12,19 +12,23 @@ import org.junit.Test
 
 class PanicGestureTest {
     @org.junit.Test
-    fun only_three_presses_inside_the_window_complete_the_gesture() {
+    fun only_five_presses_inside_the_window_complete_the_gesture() {
+        org.junit.Assert.assertEquals(5, PanicGesture.PRESSES)
         var now = 0L
         val g = PanicGesture { now }
+        // Quatre appuis, même très rapides, ne suffisent pas (trois suffisaient avant : trop facile
+        // à déclencher en baissant simplement le son).
+        repeat(4) {
+            org.junit.Assert.assertFalse(g.press())
+            now += 100
+        }
+        now += 2_150 // 2 550 ms depuis le premier : trop lent
         org.junit.Assert.assertFalse(g.press())
-        now += 700
-        org.junit.Assert.assertFalse(g.press())
-        now += 900 // 1 600 ms depuis le premier : trop lent
-        org.junit.Assert.assertFalse(g.press())
-        now += 500 // les trois derniers tiennent en 1 400 ms
+        // Les cinq derniers appuis (100, 200, 300, 2 550 et 2 590 ms) tiennent en 2 490 ms.
+        now += 40
         org.junit.Assert.assertTrue(g.press())
         // Le compteur repart de zéro.
-        org.junit.Assert.assertFalse(g.press())
-        org.junit.Assert.assertFalse(g.press())
+        repeat(4) { org.junit.Assert.assertFalse(g.press()) }
         org.junit.Assert.assertTrue(g.press())
     }
 }

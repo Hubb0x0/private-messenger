@@ -12,7 +12,7 @@ use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::table::{MAX_QUEUES, Table};
 
 /// Version du format (2 : files de réserve, retrait différé, pauses leurres).
-pub const IPC_VERSION: u8 = 4;
+pub const IPC_VERSION: u8 = 5;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;

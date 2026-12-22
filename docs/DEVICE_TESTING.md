@@ -197,7 +197,7 @@ d'écran est retiré. À faire sur la tablette puis sur le Pixel, avec un coffre
 
 À faire sur la tablette puis sur le Pixel, application déverrouillée avec au moins un contact.
 
-1. **Geste.** Dans une conversation, appuyer trois fois vite sur « volume bas ». Attendu : l'application
+1. **Geste.** Dans une conversation, appuyer cinq fois vite (en moins de 2,5 s) sur « volume bas ». Attendu : l'application
    se ferme et disparaît des applications récentes. `adb shell pidof app.privatemessenger` ne rend plus
    que le processus `:facteur` (vérifier avec `adb shell ps -A | grep privatemessenger`).
 2. **Rien d'effacé.** Rouvrir : la phrase de passe est demandée, les contacts et messages sont là.
@@ -296,3 +296,34 @@ l'application (appareil de test débogable ou rooté) :
    (un avertissement à chaque ouverture signifierait que ce keystore refuse ou perd les clés d'époque).
 7. Coffre créé par une version d'avant B6, puis mise à jour de l'application : aucune fenêtre à la
    première ouverture.
+
+## 16. Files recréées une à une (relecture indépendante, M7)
+
+Deux relais de test dans la liste, au moins trois contacts et un groupe.
+
+1. Réglages, « Renouveler toutes mes files ». Attendu : le message annonce des files **à remplacer** et le
+   déverrouillage suivant ; les conversations continuent normalement.
+2. Verrouiller, attendre une heure, écran éteint. Sur le relais de test (journal de test activé), relever
+   l'heure de chaque création de file de ce téléphone : elles sont **réparties**, jamais groupées dans la
+   même minute, et sur l'autre relais que l'ancienne file.
+3. Déverrouiller, attendre un créneau chez chaque contact, puis écrire dans les deux sens et dans le
+   groupe : tout arrive, une seule fois.
+4. File disparue : arrêter un relais de test, effacer son état, le relancer. À la relève suivante,
+   l'application affiche qu'une file est en cours de création. Après un créneau de création et un
+   déverrouillage, le contact peut de nouveau écrire.
+
+## 17. Notifier les conversations en Rapide (B3, option)
+
+1. Rythme général Discret, une conversation en Rapide, option **désactivée**, application verrouillée :
+   un message de ce contact ne fait apparaître aucune notification.
+2. Activer l'option, verrouiller, renvoyer un message : « Nouveau message possible » apparaît en une minute
+   environ, sans nom ni contenu, y compris sur l'écran verrouillé.
+3. Un message d'un contact au rythme Discret : aucune notification.
+4. Redémarrer le téléphone sans ouvrir l'application : le réglage est toujours respecté.
+
+## 18. Invitation : autre relais proposé (question 16, option B)
+
+1. Deux relais dans la liste ; arrêter celui des invitations. « Inviter » : après l'échec, l'application
+   propose le second relais. « Annuler » : rien n'est créé. Recommencer, accepter : l'invitation s'affiche.
+2. Vérifier dans les réglages que le relais habituel n'a pas changé, et que le contact invité aboutit.
+3. Mode avion : chaque relais de la liste est proposé une fois, puis l'erreur s'affiche.

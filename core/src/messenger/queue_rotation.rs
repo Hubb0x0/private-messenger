@@ -12,21 +12,95 @@ use crate::session::ContactId;
 
 use super::relay_ops::{create_queue, delete_queue, expect_ok, random_auth};
 use super::state::{RecvQueue, SendQueue, Spare, Stage};
-use super::{MAX_UNSENT, Messenger, RelayLink};
+use super::{MAX_UNSENT, Messenger, RelayAddress, RelayLink};
 
 impl Messenger {
-    /// Remplace notre file de réception disparue pour ce contact (RT-13) : voir [`Self::replace_recv`].
-    /// Erreur réseau : la relève suivante réessaiera.
+    /// Remplace notre file de réception disparue pour ce contact (RT-13). `Some(true)` : remplacée,
+    /// ou en cours de remplacement ; `Some(false)` : impossible (perte à signaler) ; `None` :
+    /// remplacement déjà en cours, rien à annoncer de plus. Erreur réseau : la relève suivante
+    /// réessaiera.
+    ///
+    /// Avec le facteur (relecture indépendante, M7), rien n'est créé ici : la file est notée perdue et
+    /// une réserve urgente est demandée ; le facteur la crée à un instant qui lui est propre, sur un
+    /// autre relais si la liste le permet, et l'entretien suivant l'adopte
+    /// ([`Self::renew_with_spare`]). Un relais qui « perd » toutes les files d'un utilisateur ne les
+    /// voit donc pas revenir en rafale. Sans facteur (lien direct) : voir [`Self::replace_recv`].
     pub(super) fn restore_queue(
         &mut self,
         link: &mut dyn RelayLink,
         id: &ContactId,
-    ) -> Result<bool> {
+    ) -> Result<Option<bool>> {
+        if link.creates_spares() {
+            if self.contacts.get(id).is_some_and(|c| c.upkeep.recv_lost) {
+                return Ok(None);
+            }
+            if !self.request_urgent_spare(id) {
+                return Ok(Some(false));
+            }
+            if let Some(c) = self.contacts.get_mut(id) {
+                c.upkeep.recv_lost = true;
+            }
+            link.checkpoint(self)?;
+            return Ok(Some(true));
+        }
         let r = self.replace_recv(link, id, None);
         if matches!(r, Err(Error::Network)) {
             self.restored.remove(id);
         }
-        r
+        r.map(Some)
+    }
+
+    /// Demande au facteur une réserve urgente pour ce contact (relecture indépendante, M7), ou rend
+    /// urgente celle déjà demandée. Faux si la conversation n'est pas établie. Le relais est choisi
+    /// différent de celui de la file actuelle et de celui où nous écrivons au contact si la liste de
+    /// l'utilisateur le permet ; sinon différent de celui où nous écrivons (les deux sens restent sur
+    /// des relais différents, RT-17) ; sinon le relais actuel.
+    pub(super) fn request_urgent_spare(&mut self, id: &ContactId) -> bool {
+        let Some(c) = self.contacts.get(id) else {
+            return false;
+        };
+        if c.stage != Stage::Ready {
+            return false;
+        }
+        let Some(send_relay) = c.send.as_ref().map(|q| q.relay.clone()) else {
+            return false;
+        };
+        let current = c.recv.relay.clone();
+        if c.upkeep.spare.is_none() {
+            let relay = self.spare_relay(&send_relay, &current);
+            let (Ok(auth), Ok(sender)) = (random_auth(), random_auth()) else {
+                return false;
+            };
+            if let Some(c) = self.contacts.get_mut(id) {
+                c.upkeep.spare = Some(Spare {
+                    relay,
+                    auth,
+                    sender,
+                    urgent: true,
+                });
+            }
+        } else if let Some(spare) = self
+            .contacts
+            .get_mut(id)
+            .and_then(|c| c.upkeep.spare.as_mut())
+        {
+            spare.urgent = true;
+        }
+        true
+    }
+
+    /// Relais d'une réserve urgente : voir [`Self::request_urgent_spare`].
+    fn spare_relay(&self, send: &RelayAddress, current: &RelayAddress) -> RelayAddress {
+        use rand::seq::IndexedRandom;
+        let fresh: Vec<&RelayAddress> = self
+            .relays
+            .iter()
+            .filter(|r| *r != send && *r != current)
+            .collect();
+        match fresh.choose(&mut rand::rng()) {
+            Some(r) => (*r).clone(),
+            None => self.pick_relay(send).unwrap_or_else(|| current.clone()),
+        }
     }
 
     /// Reprend au lien les blobs pas encore déposés dans l'ancienne file du contact, les ouvre et garde
@@ -112,6 +186,10 @@ impl Messenger {
             return;
         };
         let Some(spare) = &c.upkeep.spare else {
+            // Sans rotation automatique, seules les réserves urgentes (demandées ailleurs) existent.
+            if self.rotation_days.is_none() {
+                return;
+            }
             // Les deux sens sur des relais différents si possible.
             let relay = self
                 .pick_relay(&send_relay)
@@ -124,11 +202,15 @@ impl Messenger {
                     relay,
                     auth,
                     sender,
+                    urgent: false,
                 });
             }
             return;
         };
-        if c.upkeep.retiring.is_some() {
+        // Une file perdue n'a pas de délai de grâce : elle est remplacée même si une ancienne file est
+        // encore relevée.
+        let lost = c.upkeep.recv_lost;
+        if c.upkeep.retiring.is_some() && !lost {
             return;
         }
         let public = spare.auth.key().public();
@@ -136,6 +218,9 @@ impl Messenger {
             return;
         };
         let Ok(key) = QueueKey::random() else {
+            return;
+        };
+        let Some(seq) = self.next_move_seq(id) else {
             return;
         };
         let Some(c) = self.contacts.get_mut(id) else {
@@ -149,6 +234,7 @@ impl Messenger {
             send_id: ids.send_id,
             queue_key: key.clone(),
             sender_seed: Zeroizing::new(*spare.sender.expose()),
+            seq,
         };
         let new = RecvQueue {
             relay: spare.relay.clone(),
@@ -158,19 +244,63 @@ impl Messenger {
             key,
         };
         // La nouvelle file et l'ancienne (en retrait) sont en place avant l'annonce : l'état
-        // enregistré par `announce_move` les contient déjà.
+        // enregistré par `announce_move` les contient déjà. Une file perdue n'est pas mise en
+        // retrait : il n'y a plus rien à y relever.
         let old = std::mem::replace(&mut c.recv, new);
-        c.upkeep.retiring = Some((old, now.saturating_add(crate::courier::RETIRE_GRACE_SECS)));
-        c.upkeep.retire_asked = false;
+        let mut gone = None;
+        if lost {
+            gone = Some(old);
+            c.upkeep.recv_lost = false;
+        } else {
+            c.upkeep.retiring = Some((old, now.saturating_add(crate::courier::RETIRE_GRACE_SECS)));
+            c.upkeep.retire_asked = false;
+        }
         if self.announce_move(link, id, &announce).is_err() {
             // Annonce jamais partie : retour à l'ancienne file, la réserve sera réessayée.
-            if let Some(c) = self.contacts.get_mut(id)
-                && let Some((old, _)) = c.upkeep.retiring.take()
-            {
-                c.recv = old;
-                c.upkeep.spare = Some(spare);
+            if let Some(c) = self.contacts.get_mut(id) {
+                let old = match gone {
+                    Some(old) => {
+                        c.upkeep.recv_lost = true;
+                        Some(old)
+                    }
+                    None => c.upkeep.retiring.take().map(|(q, _)| q),
+                };
+                if let Some(old) = old {
+                    c.recv = old;
+                    c.upkeep.spare = Some(spare);
+                }
             }
         }
+    }
+
+    /// « Renouveler toutes mes files », suite (M7) : une fois la réserve urgente adoptée, demande au
+    /// contact de changer sa file à son tour. Réessayé à chaque entretien jusqu'à ce que la demande
+    /// soit partie.
+    pub(super) fn ask_renew_after_adoption(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        let due = self.contacts.get(id).is_some_and(|c| {
+            c.upkeep.renew_wanted && !c.upkeep.spare.as_ref().is_some_and(|s| s.urgent)
+        });
+        if !due {
+            return;
+        }
+        let Ok(plain) = Handshake::Renew.encode() else {
+            return;
+        };
+        if self.send_plain(link, id, &plain).is_ok()
+            && let Some(c) = self.contacts.get_mut(id)
+        {
+            c.upkeep.renew_wanted = false;
+        }
+    }
+
+    /// Numéro de la prochaine annonce `Move` à ce contact (G6) : croissant, jamais réutilisé, même si
+    /// l'annonce ne part pas. `None` : contact inconnu, ou numéros épuisés (65 535 annonces, soit plus
+    /// d'un siècle de renouvellements quotidiens) — la file n'est alors plus remplacée.
+    fn next_move_seq(&mut self, id: &ContactId) -> Option<u16> {
+        let c = self.contacts.get_mut(id)?;
+        let seq = c.upkeep.move_sent.checked_add(1)?;
+        c.upkeep.move_sent = seq;
+        Some(seq)
     }
 
     /// Chiffre l'annonce `Move`, l'ajoute aux messages à déposer et enregistre l'état (point de
@@ -243,6 +373,9 @@ impl Messenger {
             return Ok(false);
         }
         let relay = c.recv.relay.clone();
+        let Some(seq) = self.next_move_seq(id) else {
+            return Ok(false);
+        };
         let new = match create_queue(link, &relay, self.queue_lifetime) {
             Ok(q) => q,
             Err(Error::Network) => return Err(Error::Network),
@@ -262,6 +395,7 @@ impl Messenger {
             send_id: new.send_id,
             queue_key: new.key.clone(),
             sender_seed: zeroize::Zeroizing::new(*sender.expose()),
+            seq,
         };
         // La nouvelle file est en place avant l'annonce, et l'ancienne en retrait (renouvellement,
         // rotation) : l'état enregistré par `announce_move` les contient déjà. Aucune file n'est déjà

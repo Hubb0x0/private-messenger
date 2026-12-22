@@ -37,7 +37,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-18 | Métadonnées : une relève qui trouve un blob fait trois échanges, une relève vide un seul ; un observateur réseau des deux appareils relie deux contacts par les dépôts (factices compris) suivis d'une relève longue | haute | **corrigé** (A2, protocole v2 : deux échanges par relève, toujours ; accusé porté par la relève suivante ; réponse de relève toujours de 16 Kio) | `rt18_a_collection_slot_has_the_same_shape_whatever_the_queue_holds`, `a_collection_has_the_same_shape_whatever_the_queue_holds`, `every_answer_to_a_collection_has_the_same_size` |
 | RT-19 | Changement de file du contact pendant une coupure : les messages repris au facteur pour être rescellés sont perdus (signalé par le propriétaire) | moyenne | corrigé | `core/tests/courier.rs::pending_blobs_survive_a_move_handled_while_offline` |
 | RT-20 | Décodeur Opus : panique sur un message vocal piégé | basse | contenu (processus isolé), décodeur remplacé | voir la section RT-20 |
-| RT-21 | Relais : 1 024 connexions muettes le fermaient à tous | haute (disponibilité) | corrigé (éviction, 16 384 places) ; reste : connexions payées | `relay_attacks::rt21_*` |
+| RT-21 | Relais : des connexions qui ne coûtent rien le ferment à tous (muettes ; puis « prouvées » par un `RECV` gratuit sur une seule file) | haute (disponibilité) | **rouvert** : muettes évincées, mais une seule preuve de travail suffit encore à tout occuper | `relay_attacks::rt21_*` |
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -503,8 +503,10 @@ test devient `the_packet_that_crashed_the_first_decoder_is_now_decoded_or_refuse
 échec avec l'ancien décodeur). Le confinement est conservé : aucun décodeur n'est tenu pour sûr.
 **Reste ouvert** : le rapport à l'auteur de `opus-decoder` sera publié par le propriétaire lui-même ;
 le chargement du décodeur dans le processus isolé se vérifie sur appareil (DEVICE_TESTING §4).
+**Une heure de fuzzing** (2026-12-22, `voice_decode`, 3 601 s, 2 824 821 entrées) : aucun arrêt. C'est une
+absence de défaut trouvé, pas une preuve d'absence de défaut ; le bac à sable reste la vraie protection.
 
-### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, corrigé)
+### RT-21 — Connexions muettes : le relais n'acceptait plus personne (haute, disponibilité, **rouvert**)
 **Signalé par** : le propriétaire.
 **Fait** : le relais acceptait 1 024 connexions à la fois et gardait 120 s une connexion qui ne dit
 rien, avant toute preuve de travail. 1 024 connexions muettes, rouvertes toutes les deux minutes,
@@ -520,10 +522,20 @@ une file, et reste connecté pendant que l'attaquant ouvre deux fois plus de con
 - 16 384 places par défaut ; le tampon de 16 Kio n'est alloué qu'au premier grand bloc ;
 - le nombre de places est ramené à ce que le système laisse ouvrir (limite de descripteurs lue dans
   `/proc/self/limits`), sinon les descripteurs manqueraient avant que l'éviction se déclenche.
-**Limite restante** (`rt21_proven_connections_are_never_evicted`) : une connexion qui a fait accepter
-une commande (donc créé une file contre une preuve de travail) n'est jamais évincée. Un attaquant qui
-paie une preuve de travail par connexion tient encore ses places : c'est l'attaque payante de RT-06.
-Quand tout est occupé ainsi, le nouveau venu est refusé tout de suite. Non fait, par décision : délai
+**Rouvert (signalé par le propriétaire).** La correction ci-dessus ne tient pas. Une connexion devient
+non évinçable dès qu'**une commande quelconque** réussit, et `RECV` ne demande aucune preuve de travail.
+Il était donc faux d'écrire qu'il fallait « une preuve de travail par connexion » : **une seule preuve
+suffit pour toutes les places**. L'attaquant crée une file (un `NEW`), puis ouvre autant de connexions
+que de places et envoie sur chacune un `RECV` signé de cette même file. Mesuré : 500 places, 1 preuve,
+**0 client légitime servi sur 20** (`rt21_open_finding_one_proof_of_work_locks_the_relay_through_free_recv`,
+d'abord écrit pour exiger 20 servis sur 20 et vu en échec). Coût pour l'attaquant : une preuve, puis
+une signature et un bloc par connexion, à renouveler avant le délai d'inactivité (120 s). Parades à
+l'étude, non codées : `docs/studies/RT21_CONNEXIONS_MUETTES.md`, « Réouverture ».
+Quand tout est occupé ainsi, le nouveau venu est refusé tout de suite.
+**Course corrigée dans le registre** (signalée par le propriétaire) : si l'éviction arrivait entre la
+fin d'une connexion et sa sortie du registre, sa place était rendue deux fois ; le relais acceptait
+alors plus de connexions que de places. C'est maintenant le registre, sous son verrou, qui sait si la
+place a déjà été rendue (`an_eviction_racing_with_a_normal_end_frees_the_slot_once`, vu en échec). Non fait, par décision : délai
 court avant la première commande (après mesure sur téléphone), limites côté Tor (après vérification
 d'Arti).
 
@@ -544,8 +556,9 @@ détenues autres que celles du bundle du contact qui le reçoit est ignoré avan
 rien consommer ni alerter (`core/src/messenger/inbox.rs`). La demande, livrée ensuite dans sa file,
 aboutit normalement (même test). Vaut aussi pour un contact établi : une demande destinée à une
 invitation en attente ne peut plus y lever une alerte « clé changée ».
-**Reste** : le modèle formel décrit le code d'avant la correction (`e4` y reste « trace trouvée ») ; il
-n'a pas été réécrit pour prouver l'absence de cette trace.
+**Modèle réécrit** (2026-12-22) : il décrit le code corrigé. `e4` prouve qu'une demande n'est acceptée que
+sur l'invitation pour laquelle elle a été faite, `e5` que les deux côtés s'accordent sur l'invitation, `e6`
+que le modèle laisse bien coexister deux invitations. Sans la comparaison, l'outil retrouve l'attaque.
 
 ### Relecture indépendante de `messenger.rs` et `group.rs` (suite du plan, partie B2, 2026-12-20)
 
@@ -567,9 +580,9 @@ correction ; le test reste.
 | M5 | moyenne | Poignée de main inachevée : les messages authentifiés du contact sont déchiffrés puis jetés, la conversation ne s'établit jamais | **corrigé** : un message ordinaire du contact prouve l'étape manquante | `messenger::tests::m5_an_application_message_completes_an_unfinished_handshake` |
 | G4 | moyenne | Tampon des messages « en avance » rempli pour toujours par des époques lointaines | **corrigé** : fenêtre de 4 époques, le plus ancien cède la place | `group::tests::g4_far_future_messages_do_not_poison_the_early_buffer` |
 | M6 | moyenne (lien direct), basse (facteur) | Retour en arrière de `replace_recv` après un échec ambigu : le contact écrit dans une file détruite | **corrigé** : une fois l'annonce `Move` chiffrée et enregistrée, plus de retour en arrière ; elle reste dans les messages à redéposer jusqu'à ce que le relais l'accepte | `handshake_resume::m6_an_ambiguous_failure_on_the_move_announcement_never_cuts_the_contact_off` |
-| M7 | moyenne (métadonnées) | « Renouveler toutes mes files » et le rétablissement RT-13 créent toutes les files d'un coup : un relais peut les regrouper par l'heure | **ouvert** : la correction (faire passer ces deux chemins par les files de réserve du facteur, sur un autre relais) n'est pas simple ; elle dépend de la décision en attente sur les relais | — |
+| M7 | moyenne (métadonnées) | « Renouveler toutes mes files » et le rétablissement RT-13 créent toutes les files d'un coup : un relais peut les regrouper par l'heure | **corrigé** : chaque file (conversations et boîtes de groupe) est une réserve « urgente » créée par le facteur à son propre instant (moyenne 10 min), sur un autre relais si la liste le permet. Reste : à dix minutes de moyenne, un relais **peu fréquenté** peut encore voir une densité de créations inhabituelle ; un seul relais dans la liste ne permet pas d'en changer | `courier.rs` (facteur) `m7_urgent_spares_are_created_soon_but_each_at_its_own_time` ; `core/tests/courier.rs::m7_*` (4 tests, 2 vus en échec avant la correction) |
 | G5 | moyenne | Commit fusionné avant de savoir s'il est livrable | **corrigé en partie** : sérialisation et découpage vérifiés avant la fusion ; l'échec d'enregistrement après fusion reste possible | couvert par les tests de groupe existants |
-| G6 | basse-moyenne | `GroupBox` et `Move` sans fraîcheur ; une annonce de boîte perdue n'est pas réparée avant l'époque suivante | **ouvert** (demande un compteur dans les formats `Move` et `GroupBox` et dans l'état enregistré : changement de format, pas une correction simple) | — |
+| G6 | basse-moyenne | `GroupBox` et `Move` sans fraîcheur ; une annonce de boîte perdue n'est pas réparée avant l'époque suivante | **corrigé** : numéro croissant dans les deux annonces, une plus ancienne est ignorée ; annonce de boîte refaite chaque jour pendant la grâce. Reste : un `Move` accepté puis jeté par un relais malveillant n'est pas réparé (le contact écrit dans l'ancienne file, perdue après 3 jours) | `groups::g6_*` (2 tests), `hostile_relay::g6_an_older_move_delivered_late_does_not_revert_the_queue`, vus en échec |
 | G7 | basse-moyenne | Invitation de groupe acceptée même si elle ne vient pas de l'administrateur ; noms de membres non authentifiés | **corrigé** pour l'invitation ; les noms de groupe restent libres (limite documentée) | `group::tests::g7_a_welcome_from_a_non_administrator_is_refused` |
 
 **M1, ce qui est fait et ce qui reste.** Les messages qui changent l'état d'une conversation (`Move`,

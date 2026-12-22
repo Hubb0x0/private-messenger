@@ -2164,3 +2164,90 @@ délais exponentiels de moyenne 1 h et exige une moyenne dans [30 min, 2 h] : pa
 trois relances sont passées. Correction du **test** : 60 tirages au lieu de 20 (moins d'un faux échec
 sur un million), bornes et intention inchangées. Le test dure plus longtemps (environ une minute en
 mode debug).
+
+## 2026-12-22 — Réponses du propriétaire après le rapport « tout coder en local »
+
+- **Relais** : on garde les relais. Pas de mode direct dans la première version ; l'étude C5 reste une
+  option. **Règle qui en découle** : le transport reste séparé du cœur, pour pouvoir ajouter un mode
+  direct sans réécrire l'application. État vérifié : `pm-core` ne voit le réseau qu'à travers le trait
+  `RelayLink` et la table du facteur, `pm-courier` qu'à travers `Network` ; ni l'un ni l'autre ne dépend
+  de `pm-transport`, d'Arti ou d'une pile réseau. Un test le fige
+  (`tests/tests/courier_deps.rs::the_core_and_the_courier_never_link_a_transport`).
+- **B6** (ancienne copie du coffre) : avertir seulement, sans réenvelopper le secret d'appareil et **sans
+  bouton « effacer »**. Déjà le cas : aucun code.
+- **B4** (sauvegarde) : écarts acceptés. **B1** (présentations) : étapes explicites gardées.
+- **B2** : le geste d'urgence passe de trois à **cinq appuis** sur « volume bas », en 2,5 s (la fenêtre
+  de 1,5 s prévue pour trois appuis aurait été trop courte).
+- **B3** : notification pour les conversations en Rapide, sans contenu, **en option**, désactivée par défaut.
+- **RT-20** : `ruopus` accepté ; une heure de fuzzing demandée (résultat dans REDTEAM.md).
+- **Après ces tâches, plus aucun nouveau module** : seulement les émulateurs, sur l'ordinateur du
+  propriétaire.
+
+## 2026-12-22 — RT-21 rouvert ; course du registre
+
+- Mon correctif de RT-21 était faux et la phrase « une preuve de travail par connexion » aussi : `RECV`
+  est gratuit. Test d'attaque ajouté **sous forme de constat ouvert** (il affirme que l'attaque réussit) :
+  il sera inversé avec la correction. **Rien n'est codé** : parades présentées, choix du propriétaire.
+- `Registry` : une connexion évincée au moment où elle se terminait d'elle-même rendait sa place deux
+  fois ; le relais croyait avoir plus de places qu'il n'en a. Le registre retient maintenant les évincées
+  (`evicted`) et une place n'est rendue qu'une fois. Test
+  `an_eviction_racing_with_a_normal_end_frees_the_slot_once`, vu en échec.
+
+## 2026-12-22 — G6 : numéros d'annonce (changement de format)
+
+- `Handshake::Move` porte un numéro u16 dans les deux octets jusque-là réservés ; `Body::GroupBox` porte
+  un numéro u32 après la feuille. Instantané du coffre : version 12. Pas de migration : aucune version
+  n'a été publiée.
+- Numéro jamais réutilisé, même si l'annonce échoue. Épuisé, la file n'est plus remplacée, plutôt que
+  de revenir à zéro. u16 suffit (environ 179 ans à un renouvellement par jour) et garde l'en-tête à sa taille.
+- Annonce de boîte refaite chaque jour pendant la grâce : un dépôt de plus par membre et par jour,
+  seulement après un déplacement.
+- **Test modifié (règle 6)** : `handshake::tests::strict_decoding` exigeait que les octets réservés soient
+  nuls pour tous les types. Ils portent maintenant le numéro pour `Move` : le test les exige toujours nuls
+  pour les autres types, et un nouveau test exige un numéro non nul pour `Move`, et pour lui seul.
+
+## 2026-12-22 — M7 : files recréées par le facteur, une à une
+
+- Nouvelle marque **« urgente »** sur les réserves : créées à un instant exponentiel propre de **10 min**
+  de moyenne. Compromis : plus court, les créations se voient de nouveau groupées ; plus long, qui a copié
+  le facteur garde l'accès plus longtemps. Valeur à confirmer par le propriétaire.
+- Trois chemins y passent : « renouveler toutes mes files » (conversations et boîtes de groupe), la
+  demande d'un contact, et la file disparue (RT-13). Relais différent de l'actuel si la liste le permet.
+- **Changement visible** : « renouveler » n'est plus immédiat. Les files entrent en service au
+  déverrouillage qui suit leur création ; les textes le disent. Une file disparue laisse le contact sans
+  moyen d'écrire jusque-là (avant : remplacée dans la relève).
+- L'adoption n'a lieu qu'à l'entretien (déverrouillage), jamais dans une relève (règle A4).
+- Formats : table du facteur (un octet par réserve), IPC et état enregistré en version 5 ; graines de
+  fuzzing réécrites.
+- **Tests modifiés (règle 6)** : `pending_blobs_follow_a_moved_queue`,
+  `pending_blobs_survive_a_move_handled_while_offline`, `after_renewal_a_seized_courier_table_is_useless` et
+  `renew_requests_are_rate_limited` (`core/tests/courier.rs`) supposaient la création immédiate, qui est le
+  défaut corrigé. Ils passent maintenant par la création par le facteur puis l'adoption ; ce qu'ils
+  affirment n'a pas changé. Les liens directs (tests sans facteur) gardent la création immédiate.
+
+## 2026-12-22 — Invitation, repli proposé (question 16, option B)
+
+- Aucun changement de cœur ni de format : l'application rappelle `create_invitation` avec un autre relais
+  de la liste, après accord. Essai **proposé**, pas automatique : le relais des invitations est un choix
+  explicite, et essayer un relais lui apprend qu'un utilisateur existe.
+- Un relais déjà essayé pour cette invitation n'est pas reproposé (pas de boucle). La proposition
+  disparaît au verrouillage.
+
+## 2026-12-22 — Modèle Tamarin réécrit après RT-22
+
+- La règle de réception prend n'importe quelle pré-clé du magasin, comme le code, et n'aboutit que si
+  c'est celle de l'invitation relevée. `e4` était une trace d'attaque ; il devient une preuve que cette
+  trace n'existe pas, avec `e5` (vue des deux côtés) et `e6` (non-vacuité). Contrôle fait dans les deux
+  sens : sans la comparaison, l'outil retrouve l'attaque. Le second modèle viendra plus tard (décision).
+
+## 2026-12-22 — Mutants : modules écrits sans test vu en échec
+
+- `backup::random_word` découpé : la correspondance tirage → mot est une fonction pure (`word_of`), pour
+  tester la borne de rejet exactement. Comportement inchangé.
+
+## 2026-12-22 — Découpage des commits
+
+Commits séparés pour RT-21 et le registre, le modèle Tamarin, les tests issus des mutants et la séparation
+du transport. G6, M7, la notification (B3), les cinq appuis (B2) et l'invitation (question 16) partagent les
+mêmes fichiers (formats, liaisons, modèle et écrans Android, textes) : un seul commit, dont le message
+détaille chaque tâche, plutôt que des états intermédiaires jamais compilés ni testés.

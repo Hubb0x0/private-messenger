@@ -40,6 +40,13 @@ class FakeState {
 
     /** Appelé pendant qu'une invitation est créée (l'action réseau est en cours). */
     var duringInvite: (() -> Unit)? = null
+
+    /** Relais qui ne répondent pas, ou qui refusent de créer une file. */
+    val silentRelays = mutableSetOf<String>()
+    val refusingRelays = mutableSetOf<String>()
+
+    /** Relais essayés pour créer une invitation, dans l'ordre. */
+    val inviteRelays = mutableListOf<String>()
     var noise = 0
     var counter = 0
     /** QR de vérification (forme libsignal : commence par 0x08). */
@@ -117,7 +124,10 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun invite(relayAddress: String): String {
         if (!relayAddress.endsWith(":5223")) throw MessengerException.InvalidInput()
-        open().invitations++
+        open().inviteRelays += relayAddress
+        if (relayAddress in s.silentRelays) throw MessengerException.Network()
+        if (relayAddress in s.refusingRelays) throw MessengerException.Relay()
+        s.invitations++
         s.duringInvite?.invoke()
         return "pm://invite/fake${s.nextId()}"
     }
@@ -523,6 +533,14 @@ class FakeCourier : CourierControl {
     }
 
     override fun bridgeCount(): Int? = bridgeCount
+
+    /** Option « notification pour les conversations Rapides » du faux facteur. */
+    var notifyFast = false
+
+    override fun notifyFast(set: Boolean?): Boolean? {
+        if (set != null) notifyFast = set
+        return notifyFast
+    }
 
     override fun stats() = stats
 

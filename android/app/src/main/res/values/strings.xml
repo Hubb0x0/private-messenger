@@ -54,6 +54,9 @@
     <string name="contacts_state_ephemeral">disappearing %1$s</string>
 
     <!-- Invitation publiée -->
+    <string name="invite_fallback_title">This relay is not responding</string>
+    <string name="invite_fallback_text">The invitation could not be created on %1$s: it is unreachable or it refuses. Use %2$s for this invitation? Your usual relay does not change.</string>
+    <string name="invite_fallback_use">Use this relay</string>
     <string name="invite_title">Invitation</string>
     <string name="invite_explanation">Have this QR code scanned in person, or pass on the link over a channel you trust. It can be used only once and expires in 7 days.</string>
     <string name="invite_own_fingerprint">Your fingerprint (your contact must see the same one before accepting):</string>
@@ -183,7 +186,7 @@
     <string name="settings_rhythm_state">%1$s. The courier drops off and collects your messages over Tor, even when locked, without ever being able to read them.</string>
     <string name="settings_rhythm_open">Rhythm: explanation, cost and setting</string>
     <string name="settings_queues_title">Receiving queues</string>
-    <string name="settings_renew_explanation">After the phone has been seized or lost: new queues are created and announced, encrypted, to each contact, who also replaces the queue where you write to them. The old ones are abandoned (destroyed after 3 days): whatever a third party may have copied from the courier is no longer of any use. Your group boxes are replaced in the same way.</string>
+    <string name="settings_renew_explanation">After the phone has been seized or lost: new queues are created, each at a different time (usually within the hour) and on another relay if possible. At the next unlock they are announced, encrypted, to each contact, who also replaces the queue where you write to them. The old ones are abandoned (destroyed after 3 days): whatever a third party may have copied from the courier is no longer of any use. Your group boxes are replaced in the same way.</string>
     <string name="settings_renew_button">Renew all my queues</string>
     <string name="settings_rotation_title">Automatic queue renewal (average period)</string>
     <string name="settings_rotation_off">Off</string>
@@ -197,6 +200,8 @@
     <string name="settings_wake_pending">Registration with the distributor in progress.</string>
     <string name="settings_wake_off">Off (default).</string>
     <string name="settings_wake_open">Wake-ups: explanation and setting</string>
+    <string name="notify_fast_title">Notification for Fast conversations</string>
+    <string name="notify_fast_text">When the app is locked and a message may have arrived in a conversation set to “Fast”, the phone shows “Possible new message”, with no content and no name. Less discreet: someone who sees your screen knows one of these conversations is active. Off by default; other conversations never notify.</string>
     <string name="bridges_title">Tor bridges</string>
     <string name="bridges_text">A bridge is a Tor entry that is not in the public list: useful where Tor is blocked, or to avoid connecting to a known entry. Paste one line per bridge (address:port then fingerprint), obtained by your own means. With bridges, Tor is never reached directly. Limits: a bridge knows your IP address, like any Tor entry; these plain bridges do not disguise the traffic, which inspection can still recognise; obfs4 and Snowflake bridges are not supported.</string>
     <string name="bridges_state_unknown">Bridges: unknown state (courier unreachable).</string>
@@ -322,7 +327,7 @@
     <string name="notif_courier_title">Courier active</string>
     <string name="notif_emergency_lock">Lock now</string>
     <string name="settings_emergency_title">Emergency lock</string>
-    <string name="settings_emergency_text">Press “volume down” three times quickly, on any screen, or use the “Lock now” button of the permanent notification: the vault closes at once and the app stops, so no key stays in memory. Nothing is erased; you will need your passphrase to come back.</string>
+    <string name="settings_emergency_text">Press “volume down” five times quickly, on any screen, or use the “Lock now” button of the permanent notification: the vault closes at once and the app stops, so no key stays in memory. Nothing is erased; you will need your passphrase to come back.</string>
     <string name="settings_emergency_button">Lock now (emergency)</string>
     <string name="notif_courier_text">Encrypted drop-offs and collections over Tor</string>
 
@@ -378,7 +383,7 @@
     <string name="notice_contact_verified">Contact verified.</string>
     <string name="notice_key_accepted">New key accepted.</string>
     <string name="notice_group_key_shared">This contact can now add you to a group.</string>
-    <string name="notice_queues_renewed">%1$d queue(s) replaced, conversations and groups. The old ones will be abandoned in 3 days.</string>
+    <string name="notice_queues_renewed">%1$d queue(s) to replace, conversations and groups. Each one is created at a different time, usually within the hour; they come into use at the next unlock. The old ones will be abandoned 3 days later.</string>
     <string name="notice_wake_requested">Registration requested from the UnifiedPush distributor.</string>
     <string name="notice_wake_enabled">Wake-ups on.</string>
     <string name="notice_wake_disabled_by_distributor">Wake-ups turned off by the UnifiedPush distributor.</string>
@@ -390,7 +395,7 @@
     <string name="notice_group_key_received">A contact agrees to be added to your groups.</string>
     <string name="notice_group_joined">You have been added to a group.</string>
     <string name="notice_group_removed">You are no longer part of a group.</string>
-    <string name="notice_queue_restored">A relay has lost a receiving queue: it has been replaced automatically. The messages sent during the outage are lost.</string>
+    <string name="notice_queue_restored">A relay has lost a receiving queue. Another one is being created and will be used at the next unlock; until then, this contact cannot write to you. The messages sent during the outage are lost.</string>
 
     <!-- Ajouts de la relecture (partie 5) : aide et accessibilité -->
     <string name="onboarding_relay_help">A relay is a server that keeps your encrypted messages until your phone comes to collect them. It cannot read them and does not know who you are. Enter the address given to you by the person who hosts it, or set up your own.</string>

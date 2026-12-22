@@ -35,9 +35,9 @@ enum In {
     IntroReply([u8; 16], Vec<u8>),
     IntroForward([u8; 16], Vec<u8>),
     /// Annonce de boîte déplacée, carte quelconque (presque toujours refusée à la construction).
-    GroupBox(u32, Vec<u8>),
+    GroupBox(u32, u32, Vec<u8>),
     /// Annonce de boîte déplacée, carte bien formée (identifiants et nom tirés par le fuzzer).
-    GroupBoxCard(u32, [u8; 32], [u8; 32], [u8; 32], String),
+    GroupBoxCard(u32, u32, [u8; 32], [u8; 32], [u8; 32], String),
 }
 
 #[derive(Arbitrary, Debug)]
@@ -103,8 +103,8 @@ fuzz_target!(|input: Input| {
             intro: IntroId::from_bytes(intro),
             invitation,
         },
-        In::GroupBox(leaf, card) => Body::GroupBox { leaf, card },
-        In::GroupBoxCard(leaf, send_id, key, seed, name) => {
+        In::GroupBox(leaf, seq, card) => Body::GroupBox { leaf, seq, card },
+        In::GroupBoxCard(leaf, seq, send_id, key, seed, name) => {
             let relay = b"un.test:5223";
             let mut card = vec![1u8, 12];
             card.extend_from_slice(relay);
@@ -115,7 +115,7 @@ fuzz_target!(|input: Input| {
             let len = name.len().min(255);
             card.push(u8::try_from(len).unwrap_or(0));
             card.extend_from_slice(name.get(..len).unwrap_or_default());
-            Body::GroupBox { leaf, card }
+            Body::GroupBox { leaf, seq, card }
         }
     };
     let Ok(m) = AppMessage::new(
