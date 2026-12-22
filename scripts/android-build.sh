@@ -10,7 +10,15 @@ cd "$(dirname "$0")/.."
 NDK_VERSION="${NDK_VERSION:-29.0.14206865}"
 API=28
 NDK="${NDK:-$ANDROID_HOME/ndk/$NDK_VERSION}"
-TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+# Outils du NDK pour l'ordinateur qui construit (macOS : le même dossier sert aux deux processeurs), et
+# suffixe de la bibliothèque compilée pour cet ordinateur. La CI et les versions publiées : Linux.
+HOST_TAG=linux-x86_64
+HOST_LIB=so
+if [ "$(uname -s)" = Darwin ]; then
+  HOST_TAG=darwin-x86_64
+  HOST_LIB=dylib
+fi
+TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
 TARGET=aarch64-linux-android
 
 export CC_aarch64_linux_android="$TC/${TARGET}${API}-clang"
@@ -45,7 +53,7 @@ fi
 # La bibliothèque de release est dépouillée de ses symboles (profil release) : les métadonnées UniFFI
 # sont lues dans la même bibliothèque compilée pour l'hôte, sans fonctionnalité de test (même interface).
 cargo build -p pm-ffi --locked
-cargo run -q -p pm-ffi-bindgen -- generate --library "${CARGO_TARGET_DIR:-target}/debug/libpm_ffi.so" \
+cargo run -q -p pm-ffi-bindgen -- generate --library "${CARGO_TARGET_DIR:-target}/debug/libpm_ffi.$HOST_LIB" \
     --language kotlin --no-format --config android/uniffi-android.toml --out-dir "$out/bindings"
 
 cd android

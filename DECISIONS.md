@@ -2269,3 +2269,17 @@ détaille chaque tâche, plutôt que des états intermédiaires jamais compilés
   relais plein de connexions prouvées refuse le nouveau venu, ce qui est le défaut corrigé ; remplacé par
   `rt21_a_relay_full_of_paid_connections_still_serves_newcomers`. Les tests unitaires du registre ont
   suivi le code dans `admission/`.
+
+## 2026-12-22 — Essais sur l'ordinateur du propriétaire : Linux, Windows (WSL 2), macOS
+
+- Une seule commande, `scripts/emulator-run.sh`. Nouveau `scripts/emulator-setup.sh` : contrôle de
+  l'ordinateur, puis outils Android et Gradle dans un dossier à part. Archives refusées si leur empreinte
+  diffère ; celles des outils Android ont été calculées après comparaison avec le SHA-1 publié dans le
+  catalogue de Google (`repository2-3.xml`). Rien n'est installé dans le système.
+- Windows : WSL 2 plutôt que des scripts PowerShell séparés, pour garder un seul chemin d'essai.
+- macOS : `scripts/android-build.sh` choisit les outils du NDK de l'ordinateur ; l'empreinte de `aapt2` pour
+  macOS est ajoutée à `verification-metadata.xml` (SHA-1 publié par le dépôt Google vérifié). Sous Linux, rien
+  ne change (builds reproductibles compris).
+- Les relais d'essai prennent leur propre nom de projet Docker : `emulator-relays.sh down` efface les
+  volumes et aurait détruit la clé d'un vrai relais lancé depuis le même dépôt sous le nom `pm-relay`.
+- `emulator-start.sh` n'arrête plus que ses propres émulateurs.

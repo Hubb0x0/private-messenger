@@ -669,6 +669,22 @@ mod tests {
         assert!(alice.encrypt(&other, b"x").is_ok());
     }
 
+    /// Une demande ne vise une autre invitation que si ses **deux** pré-clés sont encore détenues ; une
+    /// demande tardive, dont une pré-clé a disparu, suit le chemin ordinaire (échec du déchiffrement).
+    #[test]
+    fn a_request_missing_one_prekey_does_not_target_another_invitation() {
+        let new = || Client::new(&Identity::generate().unwrap()).unwrap();
+        let (mut alice, mut bob) = (new(), new());
+        let id = ContactId::random().unwrap();
+        let bundle = bob.prekey_bundle().unwrap();
+        alice.start_session(&id, &bundle).unwrap();
+        let wire = alice.encrypt(&id, b"x").unwrap();
+        assert!(bob.targets_foreign_prekeys(&wire, None));
+        assert!(!bob.targets_foreign_prekeys(&wire, Some(&bundle)));
+        bob.kyber.remove(bundle.ids().unwrap().kyber);
+        assert!(!bob.targets_foreign_prekeys(&wire, None));
+    }
+
     #[test]
     fn wire_header_parsing() {
         assert_eq!(parse_wire(&[1, 0]).unwrap(), WireKind::PreKey);

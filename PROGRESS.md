@@ -1897,3 +1897,12 @@ registre est vérifié à chaque pas d'une longue suite d'événements quelconqu
 Tests vus en échec avant le code : cinq sur le relais (dont 0 servi sur 20), deux sur `pm-wake` (0 sur 5).
 Notes : la moitié des places reste réservée aux connexions sans preuve, précision ajoutée au codage
 (DECISIONS). Débits calculés avec un aller-retour Tor et un temps de preuve **supposés**, à mesurer.
+
+## Passage sur l'ordinateur du propriétaire (étape 3)
+Statut : prête côté scripts et guide ; **aucun essai sur Windows ni macOS**
+Fichiers touchés : `scripts/emulator-{setup,run,start,relays}.sh`, `scripts/android-build.sh`,
+`relay/tests/compose.second.yml`, `.dockerignore`, `android/gradle/verification-metadata.xml`,
+`docs/LOCAL_EMULATOR.md`.
+Défauts trouvés en préparant : `emulator-relays.sh down` pouvait effacer la clé d'un vrai relais hébergé
+sur la même machine ; `emulator-start.sh stop` arrêtait n'importe quel émulateur sur ces ports ; un échec du
+démarrage des relais passait inaperçu.

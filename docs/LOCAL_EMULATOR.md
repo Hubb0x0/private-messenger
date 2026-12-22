@@ -2,62 +2,114 @@
 
 Ce document explique comment faire tourner l'application sur deux téléphones Android simulés
 (« émulateurs »), avec deux relais lancés sur votre ordinateur, et comment lancer tous les scénarios
-d'essai d'une seule commande. Les mêmes scénarios tournent chaque nuit et avant chaque fusion dans
-`main` sur GitHub (flux « Émulateurs », `.github/workflows/emulators.yml`).
+d'essai d'une seule commande. Les mêmes scénarios sont prévus sur GitHub (flux « Émulateurs »,
+`.github/workflows/emulators.yml`), arrêté depuis que GitHub Actions est désactivé sur le compte.
 
 Rien ici ne touche à un vrai téléphone ni à un vrai relais : tout reste sur votre machine, sauf le
 trafic Tor (les relais locaux sont des services onion ; les émulateurs les joignent par le vrai réseau Tor).
 
 ## 1. Ce qu'il faut
 
-| Besoin | Détail |
-|---|---|
-| Ordinateur | Linux x86_64 (recommandé) avec la virtualisation activée (KVM) ; 16 Go de mémoire, 30 Go de disque libres. macOS Intel et Windows (WSL 2 avec virtualisation imbriquée) fonctionnent en principe, sans avoir été essayés. Les Mac à puce Apple ne lancent pas d'image `x86_64` : voir § 7. |
-| Docker | Docker Engine et `docker compose` (pour les deux relais). |
-| Java | JDK 21. |
-| Rust | Installé par `rustup` ; la version est figée par `rust-toolchain.toml`. |
-| Outils | `git`, `python3`, `tor`, `protoc` (paquets `tor` et `protobuf-compiler` sous Debian/Ubuntu). |
+| Besoin | Linux | Windows | macOS |
+|---|---|---|---|
+| Système | Ubuntu 24.04 ou Debian 13, processeur Intel ou AMD | **Windows 11** avec WSL 2 et Ubuntu 24.04 (Windows 10 n'offre pas la virtualisation imbriquée) | macOS récent, puce Apple ou Intel |
+| Mémoire | 16 Go | 16 Go au moins, 32 Go conseillés ; 12 Go donnés à WSL | 16 Go |
+| Processeur | 4 cœurs | 4 cœurs | 4 cœurs |
+| Disque libre | 40 Go | 40 Go | 40 Go |
+| Virtualisation | KVM (`/dev/kvm`) | activée dans le BIOS, `nestedVirtualization` dans WSL | intégrée |
+| Docker | Docker Engine et `docker compose` | Docker Desktop, relié à Ubuntu | Docker Desktop |
+| Réseau | Tor non bloqué ; plusieurs Go à télécharger la première fois | idem | idem |
 
-Vérifier la virtualisation sous Linux : `ls -l /dev/kvm` doit afficher un fichier, et votre utilisateur
-doit pouvoir l'ouvrir (`sudo usermod -aG kvm $USER`, puis fermer et rouvrir la session).
+D'où viennent ces chiffres : chaque émulateur prend 3 Go de mémoire ; les outils Android occupent 8 Go
+(mesuré), le reste du disque sert à la compilation, aux images Docker et aux émulateurs (estimé).
 
-## 2. Installer les outils Android (une fois)
+**Ce qui a été essayé** : sur GitHub Actions (Linux), l'application se construit, les relais et les
+émulateurs démarrent et `coffres` passe ; `contact` n'y a jamais abouti de façon fiable, et **aucun des
+scénarios suivants n'a encore tourné**. Windows et macOS sont préparés mais n'ont jamais été essayés. Le
+premier lancement révélera donc sans doute des défauts, du script ou de l'application.
+
+## 2. Préparer l'ordinateur (une fois)
+
+Les outils Android et Gradle ne sont **pas** à installer : la commande du § 3 s'en charge, avec
+empreintes vérifiées, dans `~/.private-messenger-dev` (à effacer d'un bloc quand vous n'en voulez plus).
+Il reste à installer ceci.
+
+### Linux (Ubuntu, Debian)
 
 ```bash
-# 1. Outils en ligne de commande de Google (page « Command line tools only » d'Android Studio).
-export ANDROID_HOME="$HOME/android-sdk"
-mkdir -p "$ANDROID_HOME/cmdline-tools"
-#    Décompresser l'archive téléchargée de sorte que ce fichier existe :
-#    $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-
-# 2. Composants (mêmes versions que la CI).
-yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-    "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools" "emulator" \
-    "system-images;android-34;default;x86_64" "system-images;android-36;default;x86_64"
-
-# 3. Cibles Rust pour Android (téléphone arm64 et émulateur x86_64).
-rustup target add aarch64-linux-android x86_64-linux-android
+sudo apt-get install -y git curl unzip python3 tor protobuf-compiler build-essential perl \
+    openjdk-21-jdk-headless libx11-6 libxcb1 libbsd0
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+sudo usermod -aG kvm $USER
 ```
 
-Ajoutez `export ANDROID_HOME="$HOME/android-sdk"` à votre fichier `~/.bashrc` pour ne pas le retaper.
-Gradle 9.6.0 doit être dans le `PATH` (voir `docs/BUILD.md`).
+Puis Docker Engine (<https://docs.docker.com/engine/install/>), `sudo usermod -aG docker $USER`, et fermer
+puis rouvrir la session. Appartenir au groupe `docker` revient à être
+administrateur de la machine : à ne faire que sur votre propre ordinateur.
 
-Les images « default » sont celles d'AOSP : **aucun service Google**, comme sur GrapheneOS.
+### Windows 11
+
+1. Dans PowerShell : `wsl --install -d Ubuntu-24.04`, puis redémarrer.
+2. Créer le fichier `%UserProfile%\.wslconfig` :
+
+   ```ini
+   [wsl2]
+   memory=12GB
+   nestedVirtualization=true
+   ```
+
+   puis, dans PowerShell : `wsl --shutdown`.
+3. Installer Docker Desktop ; dans ses réglages, « Resources », « WSL integration », activer Ubuntu-24.04.
+4. Ouvrir Ubuntu et suivre la partie « Linux » ci-dessus, sans Docker Engine (Docker Desktop le remplace).
+5. Cloner le dépôt **dans Ubuntu** (`~`), jamais sous `/mnt/c` : ce serait bien plus lent.
+
+### macOS
+
+```bash
+xcode-select --install
+brew install bash git tor protobuf python openjdk@21 rustup
+echo 'export PATH="$(brew --prefix rustup)/bin:$(brew --prefix openjdk@21)/bin:$PATH"' >> ~/.zprofile
+```
+
+Puis installer et démarrer Docker Desktop, et rouvrir le terminal. Sur une puce Apple, les émulateurs
+sont `arm64`, comme un vrai téléphone ; le script choisit seul.
 
 ## 3. La commande unique
+
+Dans le dossier du dépôt, la même partout (sous Windows : dans Ubuntu) :
 
 ```bash
 scripts/emulator-run.sh
 ```
 
-Elle fait tout, dans l'ordre : construit l'application et les étapes d'essai ; démarre deux relais
-`pm-relay` en service onion dans Docker ; crée (la première fois) et démarre les deux émulateurs
-(A : Android 14, B : Android 17) ; attend que les deux relais soient joignables par Tor ; lance tous
-les scénarios ; arrête émulateurs et relais.
+Depuis PowerShell, sans ouvrir Ubuntu (dépôt cloné dans le dossier personnel) :
 
-Comptez **une à deux heures** pour l'ensemble : chaque message passe réellement par Tor, et le mode
-Discret est lent par conception. Le premier lancement est plus long (compilation, images Docker).
+```powershell
+wsl -d Ubuntu-24.04 -- bash -lc "cd ~/private-messenger && scripts/emulator-run.sh"
+```
+
+Elle fait tout, dans l'ordre : vérifie l'ordinateur et liste **tout** ce qui manque avant de rien
+installer ; télécharge les outils Android (la première fois ; les licences de Google s'affichent et sont
+à accepter) ; construit l'application et les étapes d'essai ; démarre deux relais `pm-relay` en service
+onion dans Docker ; crée (la première fois) et démarre les deux émulateurs (A : Android 14, B :
+Android 16) ; attend que les deux relais soient joignables par Tor ; lance tous les scénarios ; arrête
+émulateurs et relais.
+
+Pour vérifier l'ordinateur sans rien installer : `scripts/emulator-setup.sh --check`.
+
+Comptez **une à deux heures** pour les scénarios : chaque message passe réellement par Tor, et le mode
+Discret est lent par conception. Le premier lancement est plus long (téléchargements, compilation, images
+Docker). Empêchez la mise en veille pendant ce temps (sur Mac : `caffeinate -i scripts/emulator-run.sh`).
+
+Les scripts ne touchent ni à vos autres émulateurs (un port déjà occupé arrête le script avec un message)
+ni à un relais que vous hébergeriez sur le même ordinateur : les relais d'essai ont leur propre nom
+(`pm-e2e-1`, `pm-e2e-2`).
+
+**Le premier essai à faire** : un message qui passe par Tor d'un émulateur à l'autre.
+
+```bash
+PM_E2E_KEEP=1 scripts/emulator-run.sh coffres contact rapide
+```
 
 Pour ne lancer que certains scénarios, donnez leurs noms :
 
@@ -76,7 +128,7 @@ scripts/emulator-run.sh coffres contact rapide
 | `ephemere` | Messages éphémères : le message disparaît des deux côtés à l'échéance. |
 | `photos` | Photo passant par le processus isolé ; photo en vue unique, illisible une seconde fois. |
 | `vocal` | Message vocal enregistré, envoyé, décodé dans le processus isolé. |
-| `files` | Renouvellement des files, puis messages toujours reçus. |
+| `files` | Demande de renouvellement de toutes les files, puis messages toujours reçus. L'entrée en service des nouvelles files (au déverrouillage suivant) n'est pas observée ici : DEVICE_TESTING § 16. |
 | `groupe` | Création d'un groupe, messages de groupe dans les deux sens. |
 | `redemarrage` | Redémarrage de l'émulateur B : le facteur repart, le message envoyé pendant l'arrêt arrive. |
 | `reinstallation` | B est désinstallé puis réinstallé : voir la limite n° 3 ci-dessous. |
@@ -90,11 +142,17 @@ Variables utiles :
 |---|---|
 | `PM_E2E_KEEP=1` | Laisse relais et émulateurs en marche à la fin, pour relancer un scénario. |
 | `PM_E2E_SKIP_BUILD=1` | Ne reconstruit pas l'application (elle l'a déjà été). |
+| `PM_ACCEPT_ANDROID_LICENSES=1` | Accepte les licences du SDK Android sans les afficher. |
+| `PM_DEV_HOME=dossier` | Où installer les outils Android et Gradle (par défaut `~/.private-messenger-dev`). |
+| `PM_EMU_WINDOW=1` | Affiche les deux émulateurs à l'écran. |
 | `PM_E2E_OUT=dossier` | Où écrire les journaux (par défaut `e2e-out/`, ignoré par git). |
 
 ## 4. Faire les étapes à la main
 
+Sur un Mac à puce Apple, retirer `PM_EMULATOR_ABI=x86_64` de la deuxième ligne.
+
 ```bash
+eval "$(scripts/emulator-setup.sh)"         # ANDROID_HOME et Gradle
 PM_EMULATOR_ABI=x86_64 ANDROID_CHECKS="" scripts/android-build.sh assembleDebug assembleDebugAndroidTest
 eval "$(scripts/emulator-relays.sh up)"     # affiche et exporte PM_RELAY_1 et PM_RELAY_2
 scripts/emulator-start.sh                   # démarre emulator-5554 (A) et emulator-5556 (B)
@@ -135,7 +193,8 @@ Pannes courantes :
 
 | Symptôme | Cause probable |
 |---|---|
-| `/dev/kvm` absent ou refusé | Virtualisation désactivée dans le BIOS, ou utilisateur hors du groupe `kvm`. |
+| `/dev/kvm` absent ou refusé | Virtualisation désactivée dans le BIOS, utilisateur hors du groupe `kvm`, ou, sous Windows, `.wslconfig` non pris en compte (`wsl --shutdown`). |
+| « No space left on device » | Moins de 40 Go libres au départ ; sous Windows et macOS, voir aussi la limite de disque de Docker Desktop. |
 | L'attente des relais dépasse 15 minutes | Tor est bloqué ou filtré sur votre réseau ; essayez un autre réseau. |
 | Une étape réseau expire | Circuit Tor lent : relancez le scénario (`PM_E2E_KEEP=1`). Un échec répété au même endroit est un vrai défaut. |
 | L'émulateur ne démarre pas | Mémoire insuffisante (chaque émulateur prend 3 Go). |
@@ -172,9 +231,3 @@ Pannes courantes :
    l'application, et sans réglage qui l'évite. Pour réessayer quand Google aura corrigé l'image :
    `PM_EMU_IMAGE_B="system-images;android-37.0;default;x86_64" scripts/emulator-run.sh`. L'application
    reste compilée pour l'API 37 ; l'image `android-37.2` n'a pas encore été essayée. L'essai sur Android 17 réel se fera sur le Pixel.
-
-## 7. Mac à puce Apple
-
-Les images `x86_64` n'y démarrent pas. Remplacez les images par leurs versions `arm64-v8a`
-(`PM_EMU_IMAGE_A="system-images;android-34;default;arm64-v8a"`, de même pour B) et construisez sans
-`PM_EMULATOR_ABI` (la bibliothèque arm64 du téléphone convient). Cette configuration n'a pas été essayée.

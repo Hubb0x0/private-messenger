@@ -1,12 +1,12 @@
 # Second relais pour les scénarios sur émulateur (scripts/emulator-relays.sh) : mêmes images et même
 # durcissement que relay/compose.yml, sur un autre réseau interne. Essais seulement : en production,
 # chaque relais est sur son propre serveur (docs/RELAY_DEPLOY.md).
-# Les images sont celles que `docker compose -f relay/compose.yml build` vient de produire.
-name: pm-relay-2
+# Les images sont celles que scripts/emulator-relays.sh vient de construire (projet pm-e2e-1).
+name: pm-e2e-2
 
 services:
   pm-relay:
-    image: pm-relay-pm-relay
+    image: pm-e2e-1-pm-relay
     networks:
       onion:
         ipv4_address: 172.30.54.10
@@ -15,7 +15,7 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   tor:
-    image: pm-relay-tor
+    image: pm-e2e-1-tor
     depends_on: [pm-relay]
     # Même torrc, où seule l'adresse interne du relais change (scripts/emulator-relays.sh vérifie que
     # torrc.second ne diffère de relay/tor/torrc que par cette adresse).

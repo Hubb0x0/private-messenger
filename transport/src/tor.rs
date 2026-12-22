@@ -277,4 +277,24 @@ mod tests {
         let dirs = TorDirs::under(Path::new("/x")).with_bridges(b);
         assert!(!format!("{dirs:?}").contains("192.0.2.66"));
     }
+
+    /// Les bornes exactes passent, un octet de plus est refusé.
+    #[test]
+    fn bridge_text_and_lines_are_bounded_exactly() {
+        // Une ligne peut être allongée par des espaces entre le mot « Bridge » et l'adresse.
+        let line = |len: usize| {
+            let pad = " ".repeat(len.saturating_sub("Bridge ".len() + A.len()));
+            format!("Bridge {pad}{A}")
+        };
+        let longest = line(MAX_BRIDGE_LINE);
+        assert_eq!(longest.len(), MAX_BRIDGE_LINE);
+        let one = Bridges::parse(&longest).unwrap();
+        assert!(one.len() == 1 && !one.is_empty());
+        assert!(Bridges::parse(&line(MAX_BRIDGE_LINE + 1)).is_err());
+
+        let text = |len: usize| format!("{A}{}", "\n".repeat(len.saturating_sub(A.len())));
+        assert_eq!(Bridges::parse(&text(MAX_BRIDGES_TEXT)).unwrap().len(), 1);
+        assert!(Bridges::parse(&text(MAX_BRIDGES_TEXT + 1)).is_err());
+        assert!(Bridges::parse("").unwrap().is_empty());
+    }
 }

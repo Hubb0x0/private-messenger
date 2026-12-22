@@ -288,40 +288,51 @@ fn a_box_notice_for_someone_else_is_ignored() {
         .own_leaf_node()
         .and_then(MemberCard::of_leaf)
         .unwrap();
-    let forge = |st: &mut GroupState, provider: &MlsProvider, leaf: u32| {
-        let notice = AppMessage::new(
-            crate::message::MessageId::random().unwrap(),
-            None,
-            0,
-            Body::GroupBox {
-                leaf,
-                seq: 1,
-                card: own.encode().unwrap().to_vec(),
-            },
-        )
-        .unwrap();
-        st.mls
-            .create_message(provider, &st.signer, &notice.encode().unwrap())
-            .unwrap()
-            .tls_serialize_detached()
-            .unwrap()
-    };
+    let forge =
+        |st: &mut GroupState, provider: &MlsProvider, leaf: u32, seq: u32, card: &MemberCard| {
+            let notice = AppMessage::new(
+                crate::message::MessageId::random().unwrap(),
+                None,
+                0,
+                Body::GroupBox {
+                    leaf,
+                    seq,
+                    card: card.encode().unwrap().to_vec(),
+                },
+            )
+            .unwrap();
+            st.mls
+                .create_message(provider, &st.signer, &notice.encode().unwrap())
+                .unwrap()
+                .tls_serialize_detached()
+                .unwrap()
+        };
     // Pour la feuille d'Alice (0), puis pour celle de Carol elle-même (2) : refusées.
     for leaf in [0u32, 2] {
-        let forged = forge(st, &groups.provider, leaf);
+        let forged = forge(st, &groups.provider, leaf, 1, &own);
         let mut events = Vec::new();
         carol.on_group_message(&mut net, &g, forged, &mut events);
         assert!(events.is_empty());
         assert!(carol.groups.groups[&g].moved.is_empty(), "feuille {leaf}");
     }
     // Pour la sienne (1) : acceptée, sans événement.
-    let honest = forge(st, &groups.provider, 1);
+    let honest = forge(st, &groups.provider, 1, 1, &own);
     let mut events = Vec::new();
     carol.on_group_message(&mut net, &g, honest, &mut events);
     assert!(events.is_empty());
     let moved = &carol.groups.groups[&g].moved;
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].0, 1);
+    // Un numéro déjà vu ne change plus rien, même avec une autre carte ; le suivant, si (G6).
+    let mut other = own.clone();
+    other.send_id = SendId::from_bytes([0x5a; 32]);
+    for (seq, expected) in [(1, &own.send_id), (2, &other.send_id)] {
+        let again = forge(st, &groups.provider, 1, seq, &other);
+        carol.on_group_message(&mut net, &g, again, &mut events);
+        let moved = &carol.groups.groups[&g].moved;
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].1.send_id == *expected, "numéro {seq}");
+    }
 }
 
 /// Relecture indépendante, G1 : OpenMLS garde les secrets de trois époques passées, et un membre
@@ -531,4 +542,20 @@ fn member_cards_roundtrip_and_reject_garbage() {
     ctl.name = "a\nb".into();
     assert!(MemberCard::parse(&ctl.encode().unwrap()).is_err());
     assert!(format!("{card:?}").contains("masqué"));
+}
+
+/// M7 : une seule réserve urgente par groupe, et aucune tant qu'un déplacement de boîte est en cours.
+#[test]
+fn a_group_whose_box_is_already_moving_asks_for_no_spare() {
+    let (mut net, _alice, mut bob, _carol, g) = world();
+    assert_eq!(bob.renew_group_boxes(&mut net, NOW).unwrap(), 1);
+    assert!(bob.groups.groups[&g].retiring.is_some());
+    assert_eq!(bob.request_group_spares().unwrap(), 0);
+    assert!(bob.groups.groups[&g].spare.is_none());
+    // Déplacement terminé : la demande est prise, une fois.
+    bob.groups.groups.get_mut(&g).unwrap().retiring = None;
+    for _ in 0..2 {
+        assert_eq!(bob.request_group_spares().unwrap(), 1);
+        assert!(bob.groups.groups[&g].spare.as_ref().unwrap().urgent);
+    }
 }

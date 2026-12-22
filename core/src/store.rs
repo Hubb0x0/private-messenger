@@ -863,6 +863,13 @@ mod tests {
             store.archives().unwrap(),
             vec![(archive, "Alice".to_owned())]
         );
+        // La longueur maximale exacte est acceptée.
+        store
+            .save_archive(
+                &ContactId::from_bytes([4; 16]),
+                long.get(1..).unwrap_or_default(),
+            )
+            .unwrap();
     }
 
     fn group_text(id: u8, text: &str) -> AppMessage {

@@ -307,3 +307,31 @@ fn forgetting_and_declining_touch_nothing_else() {
     );
     assert_eq!(state(&m), state(&expected));
 }
+
+/// Le nom donné d'avance à un invité est borné : la longueur maximale exacte passe, un octet de plus non.
+#[test]
+fn the_name_given_to_a_future_contact_is_bounded_exactly() {
+    let mut m = with(&[], &[]);
+    let relay = RelayAddress::new("relais.test:5223").unwrap();
+    let mut net = Queues(0);
+    let max = "x".repeat(MAX_NAME_LEN);
+    let (id, _) = m.invite_as(&mut net, &relay, 1, &max, None).unwrap();
+    assert_eq!(m.contacts[&id].name, max);
+    let long = format!("{max}x");
+    assert!(matches!(
+        m.invite_as(&mut net, &relay, 1, &long, None),
+        Err(Error::Malformed)
+    ));
+    assert_eq!(m.contacts.len(), 1, "rien n'est créé");
+}
+
+/// Relais qui ne sait que créer des files.
+struct Queues(u8);
+
+impl RelayLink for Queues {
+    fn request(&mut self, _: &RelayAddress, _: Command, _: Option<&AuthKey>) -> Result<Response> {
+        self.0 = self.0.saturating_add(1);
+        let (recv_id, send_id) = super::queue_ids(self.0);
+        Ok(Response::Ids { recv_id, send_id })
+    }
+}

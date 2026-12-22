@@ -90,7 +90,7 @@ impl Messenger {
     }
 
     /// Relais d'une réserve urgente : voir [`Self::request_urgent_spare`].
-    fn spare_relay(&self, send: &RelayAddress, current: &RelayAddress) -> RelayAddress {
+    pub(super) fn spare_relay(&self, send: &RelayAddress, current: &RelayAddress) -> RelayAddress {
         use rand::seq::IndexedRandom;
         let fresh: Vec<&RelayAddress> = self
             .relays
@@ -296,7 +296,7 @@ impl Messenger {
     /// Numéro de la prochaine annonce `Move` à ce contact (G6) : croissant, jamais réutilisé, même si
     /// l'annonce ne part pas. `None` : contact inconnu, ou numéros épuisés (65 535 annonces, soit plus
     /// d'un siècle de renouvellements quotidiens) — la file n'est alors plus remplacée.
-    fn next_move_seq(&mut self, id: &ContactId) -> Option<u16> {
+    pub(super) fn next_move_seq(&mut self, id: &ContactId) -> Option<u16> {
         let c = self.contacts.get_mut(id)?;
         let seq = c.upkeep.move_sent.checked_add(1)?;
         c.upkeep.move_sent = seq;

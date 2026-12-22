@@ -1909,4 +1909,42 @@ mod tests {
         let e: MessengerError = pm_core::Error::Io(std::io::ErrorKind::PermissionDenied).into();
         assert_eq!(e.to_string(), "erreur interne");
     }
+
+    /// Un contact supprimé pour inactivité : ses messages sont effacés, ceux des autres restent, l'époque
+    /// du coffre avance et l'application est prévenue.
+    #[test]
+    fn an_expired_contact_loses_its_history_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = Passphrase::new(b"p").unwrap();
+        let device = DeviceSecret::from_bytes(&mut [1; 32]);
+        let kdf = KdfParams::new(256, 1, 1).unwrap();
+        let store = Store::create(dir.path(), &pass, &device, kdf).unwrap();
+        let messenger = Messenger::new(&store.identity().unwrap()).unwrap();
+        let (gone, kept) = (ContactId::random().unwrap(), ContactId::random().unwrap());
+        for contact in [&gone, &kept] {
+            let body = Body::Text("x".into());
+            store
+                .save_message(&StoredMessage {
+                    contact: contact.clone(),
+                    outgoing: false,
+                    at: 1,
+                    expires_at: None,
+                    message: AppMessage::new(MessageId::random().unwrap(), None, 0, body).unwrap(),
+                    attachment: None,
+                })
+                .unwrap();
+        }
+        let epoch = read_counter(&store, EPOCH_PREF).unwrap();
+        let event = Event::ContactExpired {
+            contact: gone.clone(),
+        };
+        let shown = record_event(&store, &messenger, event, 2).unwrap();
+        assert!(matches!(
+            shown,
+            Some(MessengerEvent::ContactExpired { contact }) if contact == hex(gone.as_bytes())
+        ));
+        assert!(store.messages(&gone, 2).unwrap().is_empty());
+        assert_eq!(store.messages(&kept, 2).unwrap().len(), 1);
+        assert!(read_counter(&store, EPOCH_PREF).unwrap() > epoch);
+    }
 }

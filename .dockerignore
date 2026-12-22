@@ -1,4 +1,7 @@
 target/
+android/.gradle/
+android/**/build/
+e2e-out/
 **/fuzz/target/
 **/fuzz/corpus/
 **/fuzz/artifacts/

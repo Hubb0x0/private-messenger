@@ -3,7 +3,7 @@
 mod introductions;
 
 use super::relay_ops::random_auth;
-use super::state::{SendQueue, Upkeep};
+use super::state::{SendQueue, Spare, Upkeep};
 use super::*;
 use crate::handshake::Handshake;
 use crate::message::{Body, MessageId, VERSION};
@@ -483,4 +483,116 @@ fn unknown_or_malformed_messages_are_dropped_without_response() {
             .get(&b)
             .is_some_and(|c| c.stage == Stage::Ready)
     );
+}
+
+/// Relecture indépendante, G6 : une annonce qui porte un numéro déjà suivi ne change plus rien, même si
+/// elle désigne une autre file ; la suivante est prise.
+#[test]
+fn g6_a_move_with_a_number_already_seen_is_ignored() {
+    let (mut alice, b, mut bob, a) = established();
+    for (n, seq, expected) in [(50, 1, 50), (51, 1, 50), (52, 2, 52)] {
+        let moved = Handshake::Move {
+            relay: RelayAddress::new("ailleurs.test:1").unwrap(),
+            send_id: queue_ids(n).1,
+            queue_key: QueueKey::random().unwrap(),
+            sender_seed: Zeroizing::new([3; 32]),
+            seq,
+        };
+        let wire = bob.encrypt(&a, &moved.encode().unwrap()).unwrap();
+        alice
+            .process(&mut Saving::default(), &b, &wire, 0, &mut Vec::new())
+            .unwrap();
+        let current = alice.contacts[&b].send.as_ref().unwrap().send_id;
+        assert!(current == queue_ids(expected).1, "file {n}, numéro {seq}");
+    }
+}
+
+/// Numéro des annonces `Move` (G6) : croissant depuis 1, jamais repris à zéro une fois épuisé.
+#[test]
+fn g6_move_numbers_grow_and_never_wrap() {
+    let (mut alice, b, _bob, _a) = established();
+    for expected in 1..=3 {
+        assert_eq!(alice.next_move_seq(&b), Some(expected));
+    }
+    alice.contacts.get_mut(&b).unwrap().upkeep.move_sent = u16::MAX - 1;
+    assert_eq!(alice.next_move_seq(&b), Some(u16::MAX));
+    assert_eq!(alice.next_move_seq(&b), None);
+    assert_eq!(alice.next_move_seq(&ContactId::random().unwrap()), None);
+}
+
+/// Une réserve prête n'est adoptée pendant le délai de grâce de l'ancienne file que si la file courante
+/// a disparu : sinon l'ancienne, où le contact écrit peut-être encore, ne serait plus relevée.
+#[test]
+fn a_ready_spare_waits_for_the_grace_period_unless_the_queue_is_lost() {
+    for lost in [false, true] {
+        let (mut alice, b, _bob, _a) = established();
+        let mut link = RefusingSends {
+            accept_sends: true,
+            ..Default::default()
+        };
+        let first = alice.contacts[&b].recv.recv_id;
+        assert!(matches!(
+            alice.replace_recv(&mut link, &b, Some(10)),
+            Ok(true)
+        ));
+        let second = alice.contacts[&b].recv.recv_id;
+        let auth = random_auth().unwrap();
+        let (recv_id, send_id) = queue_ids(60);
+        let ready = [pm_courier::SpareIds {
+            recipient_pub: auth.key().public(),
+            recv_id,
+            send_id,
+        }];
+        let c = alice.contacts.get_mut(&b).unwrap();
+        c.upkeep.recv_lost = lost;
+        c.upkeep.spare = Some(Spare {
+            relay: RelayAddress::new("ailleurs.test:1").unwrap(),
+            auth,
+            sender: random_auth().unwrap(),
+            urgent: true,
+        });
+        alice.renew_with_spare(&mut link, &b, &ready, 20);
+        let c = &alice.contacts[&b];
+        let expected = if lost { recv_id } else { second };
+        assert!(c.recv.recv_id == expected, "file perdue : {lost}");
+        assert_eq!(c.upkeep.spare.is_none(), lost);
+        assert!(!c.upkeep.recv_lost);
+        let retiring = &c.upkeep.retiring.as_ref().unwrap().0;
+        assert!(retiring.recv_id == first, "l'ancienne reste relevée");
+    }
+}
+
+/// M7 : la réserve urgente évite le relais du contact **et** celui de la file à remplacer, dès qu'un
+/// troisième existe.
+#[test]
+fn m7_an_urgent_spare_avoids_both_relays_in_use() {
+    let (mut alice, ..) = established();
+    let named = |n: &str| RelayAddress::new(n).unwrap();
+    let (send, current, third) = (
+        named("un.test:1"),
+        named("deux.test:1"),
+        named("trois.test:1"),
+    );
+    alice.relays = vec![send.clone(), current.clone(), third.clone()];
+    for _ in 0..20 {
+        assert!(alice.spare_relay(&send, &current) == third);
+    }
+}
+
+/// Nom de la personne qui a présenté un contact : la longueur maximale exacte est relue, un octet de
+/// plus est refusé.
+#[test]
+fn the_saved_introducer_name_is_bounded_exactly() {
+    for (extra, accepted) in [(0, true), (1, false)] {
+        let mut contact = ready_contact(1);
+        let name = "x".repeat(MAX_NAME_LEN.saturating_add(extra));
+        contact.introduced_by = Some(name.clone());
+        let mut w = Writer::new();
+        contact.write(&mut w).unwrap();
+        let bytes = w.finish().unwrap();
+        match Contact::read(&mut Reader::new(&bytes).unwrap()) {
+            Ok(back) => assert!(accepted && back.introduced_by == Some(name)),
+            Err(e) => assert!(!accepted && matches!(e, Error::Corrupted)),
+        }
+    }
 }

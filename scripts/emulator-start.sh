@@ -3,7 +3,8 @@
 #   A : Android 14 (API 34), port 5554  → emulator-5554
 #   B : Android 16 (API 36), port 5556 (API 37 : défaut de l'émulateur, voir docs/LOCAL_EMULATOR.md §6)  → emulator-5556
 # Images AOSP « default », sans services Google. Prérequis : ANDROID_HOME avec cmdline-tools, emulator,
-# platform-tools et les deux images système ; accélération matérielle (KVM sous Linux).
+# platform-tools et les deux images système ; accélération matérielle (KVM sous Linux, Hypervisor sur Mac).
+# Un émulateur pm-a ou pm-b déjà en marche est réutilisé ; un autre émulateur n'est jamais touché.
 #   scripts/emulator-start.sh         démarre et attend la fin du démarrage
 #   scripts/emulator-start.sh stop    arrête les deux émulateurs
 set -euo pipefail
@@ -12,12 +13,23 @@ set -euo pipefail
 ADB="$ANDROID_HOME/platform-tools/adb"
 AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 EMU="$ANDROID_HOME/emulator/emulator"
-IMAGE_A="${PM_EMU_IMAGE_A:-system-images;android-34;default;x86_64}"
-IMAGE_B="${PM_EMU_IMAGE_B:-system-images;android-36;default;x86_64}"
+ABI=x86_64
+[ "$(uname -m)" = arm64 ] && ABI=arm64-v8a # Mac à puce Apple
+IMAGE_A="${PM_EMU_IMAGE_A:-system-images;android-34;default;$ABI}"
+IMAGE_B="${PM_EMU_IMAGE_B:-system-images;android-36;default;$ABI}"
 LOGS="${PM_E2E_OUT:-e2e-out}/emulators"
 
+# Nom de l'appareil virtuel qui occupe ce port ; vide si aucun.
+running() { # port
+  "$ADB" -s "emulator-$1" emu avd name 2> /dev/null | head -n 1 | tr -d '\r' || true
+}
+name_for() { if [ "$1" = 5554 ]; then echo pm-a; else echo pm-b; fi; }
+
 if [ "${1:-}" = "stop" ]; then
-  for port in 5554 5556; do "$ADB" -s "emulator-$port" emu kill 2> /dev/null || true; done
+  for port in 5554 5556; do
+    [ "$(running "$port")" = "$(name_for "$port")" ] || continue
+    "$ADB" -s "emulator-$port" emu kill 2> /dev/null || true
+  done
   exit 0
 fi
 
@@ -34,6 +46,13 @@ create pm-a "$IMAGE_A"
 create pm-b "$IMAGE_B"
 
 start() { # nom port
+  local current
+  current=$(running "$2")
+  if [ "$current" = "$1" ]; then return 0; fi
+  if [ -n "$current" ]; then
+    echo "emulator-$2 est déjà occupé par « $current » : fermez cet émulateur, puis relancez" >&2
+    exit 1
+  fi
   # -no-snapshot : démarrage à froid, état connu. -no-window : sans écran (CI) sauf PM_EMU_WINDOW=1.
   local window=(-no-window)
   [ "${PM_EMU_WINDOW:-}" = "1" ] && window=()
@@ -48,9 +67,7 @@ start pm-b 5556
 # Échec net, avec le journal de l'émulateur, plutôt qu'une attente sans fin.
 give_up() { # port message
   echo "emulator-$1 : $2" >&2
-  local name=pm-a
-  [ "$1" = 5556 ] && name=pm-b
-  tail -n 40 "$LOGS/$name.log" >&2 || true
+  tail -n 40 "$LOGS/$(name_for "$1").log" >&2 || true
   exit 1
 }
 
@@ -58,7 +75,7 @@ for port in 5554 5556; do
   serial="emulator-$port"
   booted=""
   for _ in $(seq 1 600); do
-    kill -0 "${PIDS[$port]}" 2> /dev/null || give_up "$port" "l'émulateur s'est arrêté"
+    [ -z "${PIDS[$port]:-}" ] || kill -0 "${PIDS[$port]}" 2> /dev/null || give_up "$port" "l'émulateur s'est arrêté"
     if [ "$("$ADB" -s "$serial" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = "1" ]; then
       booted=1
       break

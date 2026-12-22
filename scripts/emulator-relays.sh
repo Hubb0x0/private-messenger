@@ -8,7 +8,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-first=(docker compose -f relay/compose.yml)
+# Projet Docker propre aux essais : `down` efface les volumes, donc la clé du service onion. Sous le nom
+# ordinaire (pm-relay), il détruirait un vrai relais hébergé sur cet ordinateur.
+E2E=pm-e2e-1
+first=(docker compose -p "$E2E" -f relay/compose.yml)
 second=(docker compose -f relay/tests/compose.second.yml)
 
 address() { # commande compose… → adresse onion du service, attendue 3 minutes
@@ -35,7 +38,7 @@ case "${1:-}" in
     "${first[@]}" up -d --build >&2
     "${second[@]}" up -d >&2
     # Le premier relais est vérifié comme un déploiement réel (aucun port publié, réseau interne…).
-    scripts/check-onion-relay.sh relay/compose.yml > /dev/null
+    COMPOSE_PROJECT_NAME=$E2E scripts/check-onion-relay.sh relay/compose.yml > /dev/null
     # Affectations séparées : avec `echo "…$(…)"`, un échec de `address` passerait inaperçu.
     one=$(address "${first[@]}")
     two=$(address "${second[@]}")
