@@ -1535,13 +1535,15 @@ fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
             e
         })
         .collect();
-    let slow = spare(200).0;
+    // Dix réserves ordinaires : le hasard (délai exponentiel) peut en faire tomber une pendant les quelque
+    // 45 minutes simulées, pas trois (DECISIONS, « Test instable des réserves »).
+    let slows: Vec<SpareEntry> = (200..210).map(|i| spare(i).0).collect();
+    let is_slow = |p: &[u8; 32]| slows.iter().any(|e| &e.recipient_pub() == p);
     let mut t = table(Mode::Discreet, &[&a], &[]);
     t.spares = entries.clone();
-    t.spares.push(slow.clone());
-    // Renouvellement ordinaire : cent ans en moyenne, pour que le hasard (délai exponentiel) ne le fasse
-    // pas tomber pendant les quelque 45 minutes simulées ici (DECISIONS, « Test instable des réserves »).
-    t.renew_mean_ms = 100 * 365 * 24 * H;
+    t.spares.extend(slows.clone());
+    // Renouvellement ordinaire : 30 jours en moyenne.
+    t.renew_mean_ms = 30 * 24 * H;
     let mut c = Courier::new();
     let mut now = 1_000;
     set(&mut c, &mut net, t.clone(), now);
@@ -1555,7 +1557,7 @@ fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
         step(&mut c, &mut net, &mut now);
         let k = spares(&mut c, &mut net, now)
             .iter()
-            .filter(|s| s.recipient_pub != slow.recipient_pub())
+            .filter(|s| !is_slow(&s.recipient_pub))
             .count();
         while created_at.len() < k {
             created_at.push(now - 1_000);
@@ -1575,15 +1577,19 @@ fn m7_urgent_spares_are_created_soon_but_each_at_its_own_time() {
         (expected / 2..2 * expected).contains(&mean),
         "moyenne {mean} ms"
     );
-    assert!(
-        !spares(&mut c, &mut net, now)
-            .iter()
-            .any(|s| s.recipient_pub == slow.recipient_pub()),
-        "la réserve ordinaire attend son propre instant"
-    );
+    let created: Vec<_> = spares(&mut c, &mut net, now)
+        .iter()
+        .map(|s| s.recipient_pub)
+        .filter(is_slow)
+        .collect();
+    assert!(created.len() < 3, "les ordinaires attendent leur instant");
 
     // Une réserve ordinaire qui devient urgente est replanifiée.
-    let mut slow_now = slow.clone();
+    let mut slow_now = slows
+        .iter()
+        .find(|e| !created.contains(&e.recipient_pub()))
+        .unwrap()
+        .clone();
     slow_now.urgent = true;
     t.spares = vec![slow_now];
     set(&mut c, &mut net, t, now);
