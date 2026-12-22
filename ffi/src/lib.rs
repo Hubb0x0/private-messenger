@@ -547,6 +547,12 @@ fn bump_epoch(store: &Store, floor: u64, at: u64) -> Result<u64> {
     Ok(next)
 }
 
+/// Vrai si la dernière avance (`last`) date d'une période ou plus, ou si l'horloge a reculé depuis
+/// (sinon l'attente pourrait être indéfinie).
+fn epoch_due(last: u64, at: u64) -> bool {
+    last > at || at.saturating_sub(last) >= EPOCH_PERIOD_SECS
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1838,8 +1844,7 @@ impl PrivateMessenger {
         let inner = self.lock()?;
         let at = now();
         let last = read_counter(&inner.store, EPOCH_AT_PREF)?;
-        // Horloge reculée : on avance aussi (jamais d'attente indéfinie).
-        if at.saturating_sub(last) >= EPOCH_PERIOD_SECS || last > at {
+        if epoch_due(last, at) {
             return bump_epoch(&inner.store, 0, at);
         }
         read_counter(&inner.store, EPOCH_PREF)
@@ -1902,6 +1907,15 @@ mod tests {
         assert!(secrets(b"p", &[0; 31]).is_err());
         assert!(secrets(b"p", &[0; 33]).is_err());
         assert!(secrets(b"p", &[0; 32]).is_ok());
+    }
+
+    #[test]
+    fn the_vault_epoch_is_due_after_a_full_period_or_a_clock_set_back() {
+        let last = 1_000_000;
+        assert!(!epoch_due(last, last), "à l'instant de la dernière avance");
+        assert!(!epoch_due(last, last + EPOCH_PERIOD_SECS - 1));
+        assert!(epoch_due(last, last + EPOCH_PERIOD_SECS));
+        assert!(epoch_due(last, last - 1), "horloge reculée");
     }
 
     #[test]
