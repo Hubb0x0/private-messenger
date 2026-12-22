@@ -1959,3 +1959,11 @@ Statut : vérifié en local, CI et émulateur à faire
 Fichiers touchés : `ffi/src/lib.rs`, `redteam/tests/vault_attacks.rs`, `docs/REDTEAM.md`, `DECISIONS.md`. Aucune dépendance.
 Test vu en échec avant la correction (deux messages perdus sur deux, conversation et groupe).
 Vérifications locales (2026-12-22) : boucle complète verte.
+
+## RT-33 — Mode Rapide : plus de boucle sans pause
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `courier/src/courier.rs`, `courier/tests/courier.rs`, documentation. Aucune dépendance.
+Test vu en échec avant la correction (150 essais à la même milliseconde).
+Risques sécurité : aucun nouveau ; le mode Rapide montre déjà l'heure de chaque envoi.
+Note : les branches `claude/mod-coffre-leurre`, `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ;
+elles la recevront à la fusion.

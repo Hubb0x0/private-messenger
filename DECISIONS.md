@@ -2340,3 +2340,9 @@ Deux solutions : garder en mémoire les messages non enregistrés pour réessaye
 seconde est retenue : elle ramène à l'arrêt brutal, déjà conçu et testé (M1), et ne dépend pas de la survie du
 processus. Coût : une relecture de l'état. Le test remplace le journal de la base par un dossier pour faire échouer
 les écritures ; aucun point d'entrée de test n'est ajouté au code.
+
+## Mode Rapide : essais espacés après un échec (RT-33, 2026-12-22)
+
+Après un dépôt Rapide échoué, le facteur attend un délai aléatoire, 5 s en moyenne puis doublé jusqu'à 2 min, au lieu de
+recommencer aussitôt. Alternative écartée : un délai fixe, plus simple, mais qui donnerait au relais un rythme régulier
+reconnaissable et ne soulagerait pas une longue panne. Le compteur reste en mémoire : l'état enregistré ne change pas.

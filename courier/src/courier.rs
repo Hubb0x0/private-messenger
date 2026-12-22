@@ -55,6 +55,11 @@ const STATE_VERSION: u8 = 6;
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
 const RETRY_MEAN_MS: u64 = 1_800_000;
+/// Délai moyen avant de réessayer un dépôt Rapide qui a échoué (RT-33) : doublé à chaque échec de suite,
+/// jusqu'à [`FAST_RETRY_MAX_MS`].
+pub const FAST_RETRY_MEAN_MS: u64 = 5_000;
+/// Délai moyen maximal entre deux essais d'un dépôt Rapide.
+pub const FAST_RETRY_MAX_MS: u64 = 120_000;
 /// Délai moyen de création d'une réserve urgente (relecture indépendante, M7) : dix minutes, tiré
 /// séparément pour chaque réserve. Assez court pour « renouveler toutes mes files » après une saisie,
 /// assez étalé pour qu'un relais ne regroupe pas les files d'un utilisateur par leur heure de création.
@@ -135,6 +140,8 @@ enum Deposit {
     Usual,
     /// Boîte étalée qui refuse, ou pleine : nouvel essai bien plus tard.
     Later,
+    /// Vrai blob qui n'est pas parti : au rythme habituel, sauf en Rapide où les essais s'espacent.
+    Failed,
 }
 
 /// Résultat d'un échange de relève.
@@ -219,6 +226,8 @@ pub struct Courier {
     retire_rounds: HashMap<RecvId, usize>,
     /// Refus de suite de chaque file étalée (en mémoire).
     refusals: HashMap<SendId, u8>,
+    /// Échecs de suite d'un dépôt Rapide, par file (en mémoire) : espace les essais (RT-33).
+    failures: HashMap<SendId, u8>,
     /// Dépôts étalés pas encore enregistrés.
     spread_unsaved: u8,
     dirty: bool,
@@ -279,6 +288,7 @@ impl Courier {
             catch_up: HashSet::new(),
             retire_rounds: HashMap::new(),
             refusals: HashMap::new(),
+            failures: HashMap::new(),
             spread_unsaved: 0,
             dirty: false,
         }
@@ -439,6 +449,18 @@ impl Courier {
             .insert(slot, now.saturating_add(exp_delay_ms(RETRY_MEAN_MS)));
     }
 
+    /// Dépôt Rapide échoué : prochain essai après un délai tiré au hasard, de plus en plus long. Sans cela
+    /// un relais qui refuse ou ne répond pas ferait tourner le facteur sans pause (RT-33).
+    fn back_off(&mut self, id: SendId, now: u64) {
+        let count = self.failures.entry(id).or_insert(0);
+        let mean = FAST_RETRY_MEAN_MS
+            .saturating_mul(1u64.checked_shl(u32::from(*count)).unwrap_or(u64::MAX))
+            .min(FAST_RETRY_MAX_MS);
+        *count = count.saturating_add(1);
+        self.due
+            .insert(Slot::Send(id), now.saturating_add(exp_delay_ms(mean)));
+    }
+
     fn reschedule_all(&mut self, now: u64) {
         self.due.clear();
         self.pause_at.clear();
@@ -487,6 +509,7 @@ impl Courier {
         // Les files retirées de la table perdent leurs blobs (suppression d'un contact : destruction).
         self.outbox.retain(|id, _| table.send_entry(id).is_some());
         self.refusals.retain(|id, _| table.send_entry(id).is_some());
+        self.failures.retain(|id, _| table.send_entry(id).is_some());
         let inbox_ids: Vec<RecvId> = self.inbox.keys().copied().collect();
         for id in inbox_ids {
             if self.recv_target(&id).is_none() {
@@ -734,6 +757,10 @@ impl Courier {
                 Slot::Send(id) => match self.deposit(net, &id) {
                     Deposit::Usual => self.schedule(slot, now),
                     Deposit::Later => self.retry(slot, now),
+                    Deposit::Failed if self.table.send_mode(&id) == Mode::Fast => {
+                        self.back_off(id, now);
+                    }
+                    Deposit::Failed => self.schedule(slot, now),
                 },
                 Slot::Spare(p) => {
                     self.due.remove(&slot);
@@ -1057,7 +1084,11 @@ impl Courier {
         let sent = net.request(&relay, Command::Send { send_id: *id, blob }, Some(&key));
         // Échec (relais injoignable, file refusée) : le vrai blob reste en tête et repart au prochain
         // créneau ; après un changement de file (`Move`), le principal le reprend (`TakePending`).
-        if sent == Ok(Response::Ok) && real.is_some() {
+        if sent != Ok(Response::Ok) && real.is_some() {
+            return Deposit::Failed;
+        }
+        if real.is_some() {
+            self.failures.remove(id);
             if let Some(q) = self.outbox.get_mut(id) {
                 q.pop_front();
             }

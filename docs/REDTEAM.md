@@ -43,6 +43,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
+| RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -713,6 +714,18 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-33 — Un relais hostile fait tourner le facteur sans pause (moyenne, corrigé)
+
+- **Attaque** : la file où l'on dépose est sur un relais choisi par le contact. Si ce relais refuse les dépôts ou coupe
+  la connexion dès qu'un message Rapide attend, le facteur se reprogrammait à 0 ms. Il recommençait aussitôt, avec
+  une preuve de connexion et une écriture de l'état à chaque tour, tant que le message attendait. Une panne ordinaire
+  du relais suffisait aussi. Discret et Équilibré ne sont pas touchés.
+- **Trouvé par** le prototype de mixnet (RT-32) : la simulation du mode Rapide avec coupures ne se terminait pas.
+- **Test vu en échec** : 150 essais sans que l'horloge avance. Il couvre les deux cas, relais muet et refus.
+- **Correction** : essais espacés au hasard, 5 s en moyenne puis le double à chaque échec, jusqu'à 2 min. Le message
+  est gardé. Un nouvel envoi de l'utilisateur réessaie tout de suite ; un succès remet le délai à zéro.
+- **Reste** : après une panne, un message Rapide peut attendre environ deux minutes de plus.
 
 ### RT-27 — Un message reçu pendant que le stockage est plein est perdu (haute, corrigé)
 
