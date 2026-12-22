@@ -1946,3 +1946,10 @@ d'une photo, dépôts redirigés, longueur d'un nom), puis survivants repassés.
 `noise_frame` (même octet), `RelayLink::spread_room` par défaut (même valeur), la double vérification du nombre
 de blocs dans `send_group_attachment`. Les autres survivants de la seconde passe (`Groups::read`, pauses leurres)
 portent sur du code d'avant cette partie.
+
+## RT-26 — Ponts illisibles : jamais de connexion directe
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `SavedBridges.kt` (nouveau), `FacteurService.kt`, `Facteur.kt`, `Courier.kt`, `AppModel.kt`,
+`Screens.kt`, `ffi/src/courier.rs`, tests, documentation. Aucune dépendance ajoutée.
+Vérifications locales (2026-12-22) : boucle complète verte ; 133 tests Robolectric.
+Risques sécurité : l'effacement du fichier des ponts par quelqu'un qui a les droits de l'application reste invisible.

@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger.ui
 
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.foundation.horizontalScroll
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -19,6 +11,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,19 +59,27 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
 import app.privatemessenger.MicrophonePermission
-import app.privatemessenger.QrPolicy
 import app.privatemessenger.POW_RUNS
+import app.privatemessenger.QrPolicy
 import app.privatemessenger.R
-import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.Screen
 import app.privatemessenger.SecurityPatch
 import app.privatemessenger.Texts
+import app.privatemessenger.facteur.FacteurStats
+import app.privatemessenger.facteur.SavedBridges
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -86,12 +87,12 @@ import java.time.format.DateTimeFormatter
 import uniffi.pm_ffi.ArchiveView
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.ContactView
-import uniffi.pm_ffi.IntroductionView
-import uniffi.pm_ffi.IntroductionState
 import uniffi.pm_ffi.Content
-import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
+import uniffi.pm_ffi.IntroductionState
+import uniffi.pm_ffi.IntroductionView
+import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.QuoteView
 import uniffi.pm_ffi.QuotedContent
@@ -1770,6 +1771,7 @@ private fun SettingsScreen(model: AppModel) {
                 when (val n = model.bridgeCount) {
                     null -> stringResource(R.string.bridges_state_unknown)
                     0 -> stringResource(R.string.bridges_state_off)
+                    SavedBridges.BLOCKED -> stringResource(R.string.bridges_state_blocked)
                     else -> stringResource(R.string.bridges_state_on, n)
                 },
                 style = MaterialTheme.typography.bodySmall,

@@ -35,3 +35,23 @@ fn bridges_are_set_all_or_nothing_and_pluggable_transports_are_refused() {
     assert_eq!(service.set_bridges(String::new()).unwrap(), 0);
     assert_eq!(service.bridge_count(), 0);
 }
+
+/// RT-26 : ponts exigés mais illisibles. Le client Tor n'est même pas créé (il laisserait ses dossiers).
+#[test]
+fn rt26_a_blocked_courier_never_starts_tor() {
+    let dir = tempfile::tempdir().unwrap();
+    let tor = dir.path().join("tor");
+    let service = CourierService::new(tor.to_str().unwrap().to_owned(), None, 0);
+    service.block_network();
+    assert!(service.network_blocked());
+    service.warm_up().unwrap();
+    assert!(!tor.exists() && !service.network_ready());
+
+    // Un texte refusé ne débloque rien ; des ponts acceptés, si.
+    assert!(service.set_bridges("pas un pont".to_owned()).is_err());
+    assert!(service.network_blocked());
+    assert_eq!(service.set_bridges(A.to_owned()).unwrap(), 1);
+    assert!(!service.network_blocked());
+    service.warm_up().unwrap();
+    assert!(tor.exists());
+}

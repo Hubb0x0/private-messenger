@@ -106,6 +106,8 @@ struct TorNet {
     bridges: pm_transport::tor::Bridges,
     /// Nouveaux ponts déposés par [`CourierService::set_bridges`], à appliquer avant le prochain usage.
     pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
+    /// Vrai : ponts exigés mais illisibles, aucun client Tor n'est créé.
+    blocked: Arc<AtomicBool>,
 }
 
 impl TorNet {
@@ -113,6 +115,10 @@ impl TorNet {
         &mut self,
     ) -> std::result::Result<&mut pm_transport::Link<pm_transport::tor::TorConnector>, Unreachable>
     {
+        if self.blocked.load(Ordering::SeqCst) {
+            self.link = None;
+            return Err(Unreachable);
+        }
         // Changement de ponts : l'ancien client Tor est abandonné (ses circuits avec lui) ; le suivant
         // est créé avec la nouvelle liste. Jamais deux clients à la fois.
         let pending = self.pending_bridges.lock().map_err(|_| Unreachable)?.take();
@@ -196,6 +202,8 @@ pub struct CourierService {
     pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
     /// Nombre de ponts demandés en dernier.
     bridge_count: std::sync::atomic::AtomicU32,
+    /// Vrai : aucun usage du réseau (voir [`CourierService::block_network`]).
+    blocked: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -218,6 +226,7 @@ impl CourierService {
             net,
             Arc::new(AtomicBool::new(true)),
             Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
@@ -227,6 +236,7 @@ impl CourierService {
         net: Box<dyn Network + Send>,
         ready: Arc<AtomicBool>,
         pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
+        blocked: Arc<AtomicBool>,
     ) -> Arc<Self> {
         let saved = saved.map(zeroize::Zeroizing::new);
         // État illisible : facteur vide ; le processus principal renverra la table au déverrouillage.
@@ -239,6 +249,7 @@ impl CourierService {
             ready,
             pending_bridges,
             bridge_count: std::sync::atomic::AtomicU32::new(0),
+            blocked,
         })
     }
 
@@ -257,6 +268,7 @@ impl CourierService {
     pub fn new(tor_dir: String, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<Self> {
         let ready = Arc::new(AtomicBool::new(false));
         let pending_bridges = Arc::new(Mutex::new(None));
+        let blocked = Arc::new(AtomicBool::new(false));
         Self::with_readiness(
             saved,
             now_ms,
@@ -267,9 +279,11 @@ impl CourierService {
                 starting: Arc::new(AtomicBool::new(false)),
                 bridges: pm_transport::tor::Bridges::default(),
                 pending_bridges: Arc::clone(&pending_bridges),
+                blocked: Arc::clone(&blocked),
             }),
             ready,
             pending_bridges,
+            blocked,
         )
     }
 
@@ -289,7 +303,21 @@ impl CourierService {
             .map_err(|_| MessengerError::Internal)? = Some(bridges);
         self.ready.store(false, Ordering::SeqCst);
         self.bridge_count.store(count, Ordering::SeqCst);
+        self.blocked.store(false, Ordering::SeqCst);
         Ok(count)
+    }
+
+    /// Interdit tout usage du réseau jusqu'au prochain [`CourierService::set_bridges`] accepté : des
+    /// ponts sont exigés mais leur enregistrement est illisible (red team RT-26). Sans cela, le facteur
+    /// joindrait Tor directement, ce que l'utilisateur voulait éviter.
+    pub fn block_network(&self) {
+        self.blocked.store(true, Ordering::SeqCst);
+        self.ready.store(false, Ordering::SeqCst);
+    }
+
+    /// Vrai après [`CourierService::block_network`], jusqu'aux prochains ponts acceptés.
+    pub fn network_blocked(&self) -> bool {
+        self.blocked.load(Ordering::SeqCst)
     }
 
     /// Nombre de ponts demandés en dernier (0 : connexion ordinaire à Tor).

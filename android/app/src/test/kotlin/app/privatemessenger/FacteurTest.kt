@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import app.privatemessenger.facteur.SlotStats
-import app.privatemessenger.facteur.FacteurStats
-import app.privatemessenger.facteur.nextStartupWait
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Parcel
 import android.os.Process
 import androidx.test.core.app.ApplicationProvider
 import app.privatemessenger.facteur.BootReceiver
+import app.privatemessenger.facteur.CourierEngine
 import app.privatemessenger.facteur.FacteurBinder
 import app.privatemessenger.facteur.FacteurService
+import app.privatemessenger.facteur.FacteurStats
+import app.privatemessenger.facteur.SavedBridges
+import app.privatemessenger.facteur.SlotStats
+import app.privatemessenger.facteur.Tick
+import app.privatemessenger.facteur.nextStartupWait
 import app.privatemessenger.facteur.shouldNotify
+import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,8 +24,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
 
 /**
@@ -203,6 +207,93 @@ class FacteurTest {
         } finally {
             ShadowBinder.reset()
         }
+    }
+
+    /** Moteur et stockage de ponts des tests ; [network] : par où le facteur joint Tor. */
+    private class BridgeWorld(dir: File) {
+        val file = File(dir, "facteur/bridges")
+        var sealed: ByteArray? = null
+        var broken = false
+        var network = "direct"
+        val engine = object : CourierEngine {
+            override fun handle(request: ByteArray, nowMs: Long) = ByteArray(0)
+            override fun tick(nowMs: Long) = Tick(null, 0)
+            override fun nextInMs(nowMs: Long): Long? = null
+            override fun collectNow() = Tick(null, 0)
+            override fun takeState(): ByteArray? = null
+            override fun fast() = false
+            override fun expectedPerHour() = 0L
+            override fun setBridges(text: String): Int? {
+                if ("refus" in text) return null
+                network = text.ifEmpty { "direct" }
+                return text.lines().count { it.isNotBlank() }
+            }
+            override fun blockNetwork() {
+                network = "aucun"
+            }
+        }
+        val saved = SavedBridges(
+            file,
+            { if (broken) error("keystore") else sealed },
+            { if (broken) error("keystore") else sealed = it },
+            engine,
+        )
+
+        /** Le service redémarre : moteur neuf, seul le fichier reste. */
+        fun restart(): String {
+            network = "direct"
+            saved.restore()
+            return network
+        }
+    }
+
+    @Test
+    fun rt26_unreadable_bridges_block_the_network_instead_of_opening_it() {
+        val dir = java.nio.file.Files.createTempDirectory("ponts").toFile()
+        val w = BridgeWorld(dir)
+        assertEquals("sans pont, rien ne change", "direct", w.restart())
+        assertEquals(1, w.saved.set("pont"))
+        assertEquals("pont", w.restart())
+
+        // Clé du keystore perdue, fichier abîmé, ou texte que l'application ne comprend plus.
+        w.broken = true
+        assertEquals("aucun", w.restart())
+        w.broken = false
+        w.sealed = null
+        assertEquals("aucun", w.restart())
+        w.sealed = "refus".toByteArray()
+        assertEquals("aucun", w.restart())
+        w.sealed = ByteArray(0)
+        assertEquals("aucun", w.restart())
+
+        // L'utilisateur les saisit de nouveau, puis les retire : c'est lui qui choisit.
+        assertEquals(1, w.saved.set("autre"))
+        assertEquals("autre", w.restart())
+        assertEquals(0, w.saved.set(""))
+        assertEquals("direct", w.restart())
+    }
+
+    @Test
+    fun rt26_bridges_that_cannot_be_saved_are_reported_and_never_forgotten() {
+        val dir = java.nio.file.Files.createTempDirectory("ponts").toFile()
+        val w = BridgeWorld(dir)
+        // Texte refusé sans pont auparavant : aucune trace, rien ne change.
+        assertEquals(-1, w.saved.set("refus"))
+        assertEquals("direct", w.restart())
+        // Écriture impossible : dit à l'utilisateur, et pas de connexion directe au redémarrage.
+        w.broken = true
+        assertEquals(-1, w.saved.set("pont"))
+        assertEquals("pont", w.network)
+        assertEquals("aucun", w.restart())
+        w.broken = false
+        assertEquals(1, w.saved.set("pont"))
+        // Texte refusé avec des ponts en service : les anciens restent.
+        assertEquals(-1, w.saved.set("refus"))
+        assertEquals("pont", w.restart())
+        // Dossier impossible à écrire : refusé avant d'être appliqué.
+        val other = BridgeWorld(File(dir, "facteur/bridges"))
+        assertEquals(-1, other.saved.set("pont"))
+        assertEquals("direct", other.network)
     }
 
     @Test

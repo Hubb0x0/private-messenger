@@ -524,6 +524,7 @@ Ce que la sauvegarde protège et ne protège pas :
   utilise Tor, et quand.
 - **Pas de repli** : si aucun pont ne répond, Tor ne démarre pas (l'application affiche « connexion à
   Tor… ») ; elle ne retombe jamais sur une connexion directe sans que l'utilisateur retire les ponts.
+  Des ponts enregistrés devenus illisibles bloquent aussi le réseau (RT-26).
 - **Provenance des ponts** : à la charge de l'utilisateur. Une ligne de pont donnée par l'adversaire
   le fait passer par un pont de l'adversaire (qui voit son IP et l'heure, rien d'autre) ; l'écran le dit
   (« un pont connaît votre adresse IP »).

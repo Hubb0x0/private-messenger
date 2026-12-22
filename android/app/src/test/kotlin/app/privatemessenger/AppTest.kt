@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import app.privatemessenger.facteur.FacteurStats
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.SystemClock
-import android.content.Intent
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.text.InputType
-import android.view.inputmethod.EditorInfo
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertTextEquals
+import app.privatemessenger.facteur.FacteurStats
+import app.privatemessenger.facteur.SavedBridges
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,9 +37,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.Content
-import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 // API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
@@ -1462,6 +1463,12 @@ class AppTest {
         assertEquals(listOf("192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8"), app.courier.bridges)
         rule.onNodeWithTag("bridges-state").assertTextContains("Ponts en service : 1", substring = true)
         assertEquals("Ponts enregistrés : 1. Tor redémarre avec eux.", model.notice)
+
+        // Ponts enregistrés devenus illisibles (RT-26) : l'écran dit que rien n'est joint, et quoi faire.
+        app.courier.bridgeCount = SavedBridges.BLOCKED
+        model.refreshBridges()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bridges-state").assertTextContains("aucune connexion n'est faite", substring = true)
 
         click("bridges-clear")
         assertEquals("", app.courier.bridges.last())

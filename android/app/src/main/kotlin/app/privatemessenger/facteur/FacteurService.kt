@@ -45,7 +45,10 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
         null
     }
 
-    override fun bridgeCount(): Int = inner.bridgeCount().toInt()
+    override fun bridgeCount(): Int =
+        if (inner.networkBlocked()) SavedBridges.BLOCKED else inner.bridgeCount().toInt()
+
+    override fun blockNetwork() = inner.blockNetwork()
 
     override fun tick(nowMs: Long): Tick {
         val t = inner.tick(nowMs.toULong())
@@ -147,7 +150,7 @@ class FacteurService : Service() {
     private lateinit var engine: CourierEngine
     private lateinit var state: SealedFile
     private lateinit var tokenFile: SealedFile
-    private lateinit var bridgesFile: SealedFile
+    private lateinit var savedBridges: SavedBridges
 
     /** Option « notification pour les conversations Rapides » : présence du fichier (aucun secret). */
     private lateinit var notifyFastFile: File
@@ -199,8 +202,8 @@ class FacteurService : Service() {
                 override fun networkReady(): Boolean = engine.networkReady()
 
                 override fun setBridges(text: String): Int {
-                    val count = engine.setBridges(text) ?: return -1
-                    if (count == 0) bridgesFile.delete() else bridgesFile.write(text.toByteArray())
+                    val count = savedBridges.set(text)
+                    if (count < 0) return count
                     // Le client Tor est recréé avec les nouveaux ponts ; la boucle reprend ses essais.
                     engine.warmUp()
                     signalLock.withLock { signal.signalAll() }
@@ -230,10 +233,12 @@ class FacteurService : Service() {
         val saved = state.read()
         engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong()))
         saved?.fill(0)
-        // Ponts enregistrés : appliqués avant tout démarrage de Tor (jamais de connexion directe
-        // quand des ponts sont demandés). Fichier illisible ou refusé : pas de pont, comme à l'origine.
-        bridgesFile = SealedFile(File(dir, "bridges"), STATE_ALIAS)
-        bridgesFile.read()?.let { engine.setBridges(String(it)) }
+        // Ponts enregistrés : appliqués avant tout démarrage de Tor. Fichier illisible ou refusé : aucun
+        // réseau (red team RT-26), jamais une connexion directe quand des ponts sont demandés.
+        val file = File(dir, "bridges")
+        val sealed = SealedFile(file, STATE_ALIAS)
+        savedBridges = SavedBridges(file, sealed::read, sealed::write, engine)
+        savedBridges.restore()
         notifyFastFile = File(dir, "notify_fast")
         notifyFast = notifyFastFile.exists()
         createChannels()

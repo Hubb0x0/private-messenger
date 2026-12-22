@@ -46,8 +46,11 @@ interface CourierEngine {
      */
     fun setBridges(text: String): Int? = null
 
-    /** Nombre de ponts en vigueur (0 : connexion ordinaire à Tor). */
+    /** Nombre de ponts en vigueur (0 : connexion ordinaire à Tor ; [SavedBridges.BLOCKED] : bloqué). */
     fun bridgeCount(): Int = 0
+
+    /** Interdit tout usage du réseau jusqu'au prochain [setBridges] accepté. */
+    fun blockNetwork() = Unit
 }
 
 /**
@@ -237,7 +240,10 @@ class FacteurBinder(
         /** Mesures du facteur (APK de debug seulement ; refusé sinon). */
         const val STATS = FIRST_CALL_TRANSACTION + 3
 
-        /** Ponts Tor : fixe (texte) ou lit (texte absent) ; réponse : nombre de ponts, -1 si refusé. */
+        /**
+         * Ponts Tor : fixe (texte) ou lit (texte absent) ; réponse : nombre de ponts, -1 si refusé,
+         * -2 si le réseau est bloqué ([SavedBridges.BLOCKED]).
+         */
         const val BRIDGES = FIRST_CALL_TRANSACTION + 5
 
         /** Notification des conversations Rapides : -1 lit, 0 ou 1 fixe ; réponse : valeur en vigueur. */

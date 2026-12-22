@@ -1338,6 +1338,7 @@ class AppModel(
             val count = withContext(io) { runCatching { c.setBridges(text) }.getOrNull() }
             if (count == null) {
                 error = t(R.string.error_bridges)
+                refreshBridges()
             } else {
                 bridgeCount = count
                 notice = if (count == 0) t(R.string.notice_bridges_off) else t(R.string.notice_bridges_on, count)

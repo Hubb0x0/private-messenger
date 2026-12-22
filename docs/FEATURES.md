@@ -554,7 +554,8 @@ Tor), dans son propre processus.
   hors de Tor vers un tiers). Le texte va au facteur par une transaction Binder bornée (4 096
   caractères, UID vérifié) ; le facteur le valide (analyse d'Arti), le garde dans un fichier scellé par
   le keystore et recrée son client Tor. Avec des ponts, Tor n'est **jamais** joint directement
-  (`bridges.enabled = true` : pas de repli). Un texte refusé ne change rien. L'écran affiche seulement
+  (`bridges.enabled = true` : pas de repli) ; s'ils deviennent illisibles, le réseau est bloqué et l'écran
+  le dit (RT-26). Un texte refusé ne change rien. L'écran affiche seulement
   le **nombre** de ponts en service, jamais leurs adresses. **Refusés par construction** : tout
   transport enfichable (obfs4, Snowflake, webtunnel) — aucun exécutable auxiliaire, aucune
   bibliothèque WebRTC (règles 11 et D12 intactes ; l'option `pt-client` d'Arti n'est pas compilée).

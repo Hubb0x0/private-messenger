@@ -41,6 +41,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
+| RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -711,6 +712,18 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-26 — Ponts illisibles : retour silencieux à une connexion directe (haute, corrigé)
+
+Trouvé en relisant le code avant d'ajouter les ponts obfs4 (2026-12-22). RT-25 : branche du second coffre.
+- **Scénario** : l'utilisateur a mis des ponts, pour cacher Tor ou contourner un blocage. La clé du keystore est
+  perdue (mise à jour du système, par exemple) ou le fichier est abîmé. Au démarrage suivant, le facteur lisait
+  « pas de pont » et joignait Tor directement. L'écran affichait « Aucun pont », mais rien ne prévenait.
+- **Même effet** si l'enregistrement échouait : les ponts servaient jusqu'au redémarrage, puis étaient oubliés.
+- **Correction** : l'existence du fichier veut dire « ponts exigés ». Illisible, le réseau est bloqué
+  (`block_network` : le client Tor n'est même pas créé) et l'écran dit quoi faire. La trace est créée avant
+  d'appliquer les ponts ; un enregistrement qui échoue est signalé.
+- **Reste** : l'effacement du fichier par quelqu'un qui a les droits de l'application n'est pas détecté.
 
 ## Scénarios essayés sans faille trouvée
 

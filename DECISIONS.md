@@ -2326,3 +2326,10 @@ en cause, pas le facteur : la réserve ordinaire suit un délai exponentiel de 3
 dure environ 45 minutes, le temps que soixante réserves urgentes soient créées. Elle a donc environ une chance sur
 mille d'être créée pendant ce temps, ce que le test interdisait. Il y a maintenant dix réserves ordinaires, et le test
 échoue si trois sont créées (moins d'une chance sur un million) ; ce qui est vérifié ne change pas.
+
+## Ponts illisibles : réseau bloqué (RT-26, 2026-12-22)
+
+Option la plus prudente : quand des ponts sont exigés mais illisibles, l'application ne se connecte plus du tout,
+jusqu'à ce que l'utilisateur les saisisse de nouveau ou les retire. Coût : plus de messages tant qu'il n'a pas ouvert
+les réglages. Alternative écartée : se connecter directement en affichant un avertissement ; l'adresse serait déjà
+vue au moment où il le lit.

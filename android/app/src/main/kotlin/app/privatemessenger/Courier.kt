@@ -8,8 +8,9 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
 import app.privatemessenger.facteur.FacteurBinder
-import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.facteur.FacteurService
+import app.privatemessenger.facteur.FacteurStats
+import app.privatemessenger.facteur.SavedBridges
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import uniffi.pm_ffi.CourierChannel
@@ -102,7 +103,7 @@ class BinderChannel(private val binder: IBinder) : CourierChannel {
         return try {
             data.writeString(text)
             if (!binder.transact(FacteurBinder.BRIDGES, data, reply, 0)) return null
-            reply.readInt().takeIf { it >= 0 }
+            reply.readInt().takeIf { it >= 0 || it == SavedBridges.BLOCKED }
         } catch (e: android.os.RemoteException) {
             null
         } finally {

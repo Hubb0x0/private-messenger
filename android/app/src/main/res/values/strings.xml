@@ -217,12 +217,13 @@
     <string name="bridges_title">Tor bridges</string>
     <string name="bridges_text">A bridge is a Tor entry that is not in the public list: useful where Tor is blocked, or to avoid connecting to a known entry. Paste one line per bridge (address:port then fingerprint), obtained by your own means. With bridges, Tor is never reached directly. Limits: a bridge knows your IP address, like any Tor entry; these plain bridges do not disguise the traffic, which inspection can still recognise; obfs4 and Snowflake bridges are not supported.</string>
     <string name="bridges_state_unknown">Bridges: unknown state (courier unreachable).</string>
+    <string name="bridges_state_blocked">Your saved bridges cannot be read: no connection is made. Enter them again, or remove them for an ordinary connection.</string>
     <string name="bridges_state_off">No bridge: ordinary connection to Tor.</string>
     <string name="bridges_state_on">Bridges in use: %1$d.</string>
     <string name="bridges_hint">192.0.2.1:443 FINGERPRINT</string>
     <string name="bridges_save">Use these bridges</string>
     <string name="bridges_clear">Remove bridges</string>
-    <string name="error_bridges">Bridges refused: a line is not a plain bridge (address:port fingerprint), or there are more than 8. Nothing changed.</string>
+    <string name="error_bridges">Bridges refused: a line is not a plain bridge (address:port fingerprint), there are more than 8, or they could not be saved.</string>
     <string name="notice_bridges_on">Bridges saved: %1$d. Tor restarts with them.</string>
     <string name="notice_bridges_off">Bridges removed. Tor restarts with an ordinary connection.</string>
     <string name="backup_title">Encrypted backup (manual)</string>
