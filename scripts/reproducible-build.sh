@@ -50,8 +50,9 @@ for part in "${parts[@]}"; do
             rm -rf android/app/build android/build android/.gradle
             NDK="$fixed/ndk" ANDROID_CHECKS="" scripts/android-build.sh assembleRelease
             cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libpm_ffi.so" "$out/libpm_ffi-arm64-v8a.so"
+            cp android/app/build/rust/jniLibs/arm64-v8a/libpm_obfs4.so "$out/libpm_obfs4-arm64-v8a.so"
             cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$out/private-messenger-unsigned.apk"
-            (cd "$out" && sha256sum libpm_ffi-arm64-v8a.so private-messenger-unsigned.apk >> SHA256SUMS)
+            (cd "$out" && sha256sum libpm_ffi-arm64-v8a.so libpm_obfs4-arm64-v8a.so private-messenger-unsigned.apk >> SHA256SUMS)
             ;;
         *) echo "artefact inconnu : $part" >&2; exit 1 ;;
     esac

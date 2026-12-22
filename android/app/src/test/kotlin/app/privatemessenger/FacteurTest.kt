@@ -60,7 +60,7 @@ class FacteurTest {
 
         override fun setBridges(text: String): Int {
             calls += "bridges ${text.length}"
-            if ("obfs4" in text) return -1
+            if ("snowflake" in text) return -1
             bridges = text.lines().count { it.isNotBlank() }
             return bridges
         }
@@ -197,7 +197,7 @@ class FacteurTest {
             assertEquals(true to 2, bridges(binder, "192.0.2.1:443 A\n192.0.2.2:443 B"))
             assertEquals(true to 2, bridges(binder, null))
             // Refus du facteur (transport enfichable) : -1, rien ne change.
-            assertEquals(true to -1, bridges(binder, "obfs4 192.0.2.1:443 A"))
+            assertEquals(true to -1, bridges(binder, "snowflake 192.0.2.1:443 A"))
             assertEquals(true to 2, bridges(binder, null))
             // Texte trop long : la transaction est refusée avant d'atteindre le facteur.
             val before = handler.calls.size

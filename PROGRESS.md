@@ -1921,7 +1921,7 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [ ] coffre leurre ; [x] ponts obfs4 (branche `claude/mod-obfs4`) ; [ ] voix anonymisée (application compagnon sans Internet) ;
   [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
@@ -1959,3 +1959,14 @@ Statut : vérifié en local, CI et émulateur à faire
 Fichiers touchés : `ffi/src/lib.rs`, `redteam/tests/vault_attacks.rs`, `docs/REDTEAM.md`, `DECISIONS.md`. Aucune dépendance.
 Test vu en échec avant la correction (deux messages perdus sur deux, conversation et groupe).
 Vérifications locales (2026-12-22) : boucle complète verte.
+
+## Partie 2, module 2 — Ponts obfs4
+Statut : codé sur `claude/mod-obfs4`, **vérifié en local, CI et émulateur à faire** (aucun pont réel joint d'ici)
+Plan : programme séparé minimal, seccomp, Arti `pt-client`, réglage existant, empreinte versionnée, audit de l'APK.
+Vérifications locales (2026-12-22) : boucle complète verte ; 133 tests Robolectric ; APK de publication conforme,
+43 268 832 octets. Il est plus petit que l'application de base seulement parce que ses bibliothèques y sont maintenant
+compressées (nécessaire pour lancer le programme) ; le contenu réel grossit d'environ 3,7 Mo (`libpm_obfs4.so`
+3 277 060 octets, `libpm_ffi.so` + 410 Kio). Mutants : `pm-transport` 45, `pm-ffi` 10, **aucun survivant**. Fuzzing des
+lignes de pont : 10 463 298 exécutions en 421 s, aucun plantage, après correction d'une vérification fausse (DECISIONS).
+Après la boucle, seuls ce test, la cible de fuzzing et la documentation ont changé : tests, format et clippy de
+`pm-transport` repassés, pas toute la boucle.

@@ -1,0 +1,23 @@
+[package]
+name = "pm-transport-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+pm-transport = { path = ".." }
+
+# Crate hors workspace : compilée uniquement par `cargo fuzz` (nightly).
+[workspace]
+
+[[bin]]
+name = "bridges"
+path = "fuzz_targets/bridges.rs"
+test = false
+doc = false
+bench = false

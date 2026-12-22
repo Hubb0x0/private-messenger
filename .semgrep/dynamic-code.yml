@@ -20,6 +20,8 @@ rules:
         # processus séparé (preuve d'isolation mémoire) et `cargo tree` (dépendances). DECISIONS, Facteur.
         - "/tests/tests/courier_process.rs"
         - "/tests/tests/courier_deps.rs"
+        # Compile `pm-obfs4` et un pont local pour l'essai de bout en bout. DECISIONS, « Ponts obfs4 ».
+        - "/transport/tests/obfs4.rs"
 
   - id: no-dynamic-code-android
     languages: [regex]

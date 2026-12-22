@@ -50,6 +50,25 @@ elif [ -n "${PM_EMULATOR_ABI:-}" ]; then
   echo "PM_EMULATOR_ABI : seule la valeur x86_64 est prise en charge" >&2
   exit 1
 fi
+# Programme des ponts obfs4 (bridge-helper/), en Go : seul exécutable de l'APK, lancé par Arti dans son propre
+# processus. Il porte un nom de bibliothèque, faute de quoi Android ne l'installe pas. Son empreinte est
+# versionnée : même code, même compilateur, mêmes options donnent le même fichier sur tout ordinateur.
+export GOTOOLCHAIN="$(sed -n 's/^go /go/p' bridge-helper/go.mod)"
+build_helper() { # <GOOS> <GOARCH> <sortie>
+  (cd bridge-helper && CGO_ENABLED=0 GOOS="$1" GOARCH="$2" GOFLAGS="-trimpath -mod=readonly" GOWORK=off \
+    go build -buildmode=pie -buildvcs=false -ldflags="-s -w -buildid= -bindnow" -o "$3" .)
+}
+build_helper android arm64 "$PWD/$out/jniLibs/arm64-v8a/libpm_obfs4.so"
+got="$(sha256sum "$out/jniLibs/arm64-v8a/libpm_obfs4.so" | cut -d' ' -f1)"
+if [ "$got" != "$(cat bridge-helper/arm64.sha256)" ]; then
+  echo "pm-obfs4 : empreinte $got, différente de bridge-helper/arm64.sha256" >&2
+  exit 1
+fi
+if [ -d "$out/jniLibs-emulator/x86_64" ]; then
+  # Go exige un compilateur C pour android/amd64 ; un binaire Linux statique convient à l'émulateur.
+  build_helper linux amd64 "$PWD/$out/jniLibs-emulator/x86_64/libpm_obfs4.so"
+fi
+
 # La bibliothèque de release est dépouillée de ses symboles (profil release) : les métadonnées UniFFI
 # sont lues dans la même bibliothèque compilée pour l'hôte, sans fonctionnalité de test (même interface).
 cargo build -p pm-ffi --locked

@@ -1452,7 +1452,7 @@ class AppTest {
         rule.onNodeWithTag("bridges-state").assertTextContains("Aucun pont", substring = true)
 
         // Transport enfichable : refusé, rien ne change.
-        type("bridges-input", "obfs4 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 cert=x")
+        type("bridges-input", "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 cert=x")
         click("bridges-save")
         assertTrue(model.error.orEmpty().startsWith("Ponts refusés"))
         assertTrue(app.courier.bridges.isEmpty())

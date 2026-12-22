@@ -2,6 +2,8 @@
 
 ## Prérequis
 - Rust via `rustup` ; la version exacte est fixée par `rust-toolchain.toml` (installée automatiquement).
+- Go 1.21 ou plus récent (programme des ponts obfs4, `bridge-helper/`) ; la version exacte, inscrite dans
+  `bridge-helper/go.mod`, est téléchargée automatiquement et vérifiée par la base de sommes de Go.
 - Outils de vérification : `cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3` et
   `pip install semgrep==1.189.0`.
 
@@ -12,6 +14,8 @@ cargo build --all-targets --locked
 cargo test --all --locked
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
+(cd bridge-helper && export CGO_ENABLED=0 && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go mod verify
+  go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...)   # vulnérabilités connues du code Go appelé
 cargo audit --deny warnings
 cargo deny check
 semgrep --test --metrics=off --config .semgrep/rules.yml .semgrep/rules.rs
@@ -52,7 +56,7 @@ git checkout <tag> && scripts/verify-build.sh SHA256SUMS   # reconstruit et comp
 ```
 
 Artefacts couverts : binaire du relais `pm-relay` (Linux x86_64), bibliothèque native Android
-(`libpm_ffi.so`, arm64-v8a) et APK **non signé**. Prérequis : ceux de l'application Android pour
+(`libpm_ffi.so`, arm64-v8a), programme des ponts obfs4 (`libpm_obfs4.so`, arm64-v8a) et APK **non signé**. Prérequis : ceux de l'application Android pour
 `android`, et rien d'autre que la chaîne Rust pour `relay`. Le script refuse un arbre de travail
 modifié, compile toujours sous `/tmp/pm-repro` (vidé à chaque fois : l'OpenSSL embarqué par SQLCipher
 grave son dossier de compilation et le chemin du compilateur dans la bibliothèque), réécrit le chemin

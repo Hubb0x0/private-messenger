@@ -231,7 +231,12 @@ class FacteurService : Service() {
         tokenFile = SealedFile(File(dir, "wake"), STATE_ALIAS)
         wakeToken = tokenFile.read()?.let { String(it) }
         val saved = state.read()
-        engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong()))
+        // Programme des ponts obfs4, installé par Android dans un dossier que l'application ne peut pas
+        // modifier. Tor ne le lance que si de tels ponts sont demandés.
+        val obfs4 = File(applicationInfo.nativeLibraryDir, "libpm_obfs4.so").takeIf { it.canExecute() }
+        engine = RustCourierEngine(
+            CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong(), obfs4?.path),
+        )
         saved?.fill(0)
         // Ponts enregistrés : appliqués avant tout démarrage de Tor. Fichier illisible ou refusé : aucun
         // réseau (red team RT-26), jamais une connexion directe quand des ponts sont demandés.

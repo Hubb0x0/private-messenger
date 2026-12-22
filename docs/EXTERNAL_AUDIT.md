@@ -38,7 +38,7 @@ et après des essais verts sur émulateurs Android. D'ici là, ce document décr
 - **Construire et tester** : `docs/BUILD.md`. Rust : `cargo test --all` (environ 430 tests, aucun ignoré) ;
   Tor réel : job CI `tor` ; Android : `scripts/android-build.sh` (Robolectric, 87 tests, lint) ; liaisons Kotlin :
   `scripts/kotlin-bindings-test.sh`. Fuzzing : `core/fuzz`, `courier/fuzz`, `relay/fuzz`,
-  `wake/fuzz`, `release/fuzz` (`cargo +nightly fuzz run <cible>`), corpus et graines fournis.
+  `transport/fuzz`, `wake/fuzz`, `release/fuzz` (`cargo +nightly fuzz run <cible>`), corpus et graines fournis.
 - **Garde-fous automatiques** : lints `unsafe_code = forbid`, interdiction de `unwrap`/`expect`/`panic`/
   indexation/arithmétique non vérifiée ; `cargo audit`, `cargo deny` ; semgrep (règles du projet dans
   `.semgrep/`, dont l'absence de code dynamique et de réseau hors du cœur dans les applications) ;
