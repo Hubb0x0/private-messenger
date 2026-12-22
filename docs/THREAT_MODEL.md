@@ -548,10 +548,10 @@ téléphone déverrouillé ou accès système), sans pouvoir réécrire le keyst
   sait pas dire **ce qui** a changé ; une copie faite depuis la dernière avance d'époque (au plus un
   jour, et aucun effacement depuis) est acceptée sans rien dire ; un adversaire capable de remettre
   aussi l'ancien contenu du keystore n'est pas détecté.
-- **Nouvelle métadonnée locale** : un fichier `vault_epoch` (un compteur, pas d'horodatage) hors du
-  coffre, et une clé du keystore par époque. Le compteur dit combien de fois l'époque a avancé — donc,
-  à qui lit le stockage privé de l'application, une borne sur le nombre de jours d'usage et
-  d'effacements. Rien ne sort de l'appareil.
+- **Nouvelle métadonnée locale** : un fichier `vault_epochs` hors du coffre et une clé du keystore, changée
+  à chaque avance. Depuis le module « coffre leurre », l'époque part d'un nombre tiré au sort et chaque
+  entrée est scellée par son coffre : sans le coffre ouvert, le fichier ne dit plus rien. Rien ne sort de
+  l'appareil.
 - **Non vérifié sur appareil** : destruction réelle d'une clé du keystore (StrongBox, TEE), comportement
   après une mise à jour du système, durée de création d'une clé à chaque avance.
 
@@ -565,3 +565,54 @@ sécurité le révèle. Le modèle formel (`formal/`) établit, pour le 1-à-1 e
 secret des clés de file, des graines d'envoi et des messages, et l'accord des deux côtés en fin de
 poignée de main, face à un relais malveillant. Il ne dit rien du temps, des volumes, de la
 disponibilité, des groupes, ni de la conformité du code au modèle.
+
+## Second coffre, dit « coffre leurre » (module 1)
+
+Adversaire : quelqu'un qui fouille le téléphone, exige une phrase de passe et l'obtient. Il ouvre un coffre,
+et veut savoir s'il en existe un autre. On suppose qu'il a **tous les fichiers** de l'application, la phrase
+du coffre montré, et l'usage des clés du keystore.
+
+**Ce qui est fait.** Toutes les installations ont la même forme, avec ou sans second coffre :
+- `vault.slots` (deux sels), `a.db` et `b.db` (64 Mio chacun, taille fixe), `a.box` et `b.box` (76 Mio
+  chacun, état du facteur mis de côté), `vault_epochs` (toujours deux entrées), une seule clé du keystore
+  pour cette mémoire, sous un nom tiré au sort. Environ 280 Mio **pour tout le monde** ;
+- sans second coffre, l'emplacement libre est un vrai coffre, créé de la même façon, dont la phrase, tirée au
+  hasard, est aussitôt oubliée ;
+- l'ouverture dérive toujours les deux clés et essaie toujours les deux emplacements ;
+- aucun coffre ne contient d'indication sur l'autre, et l'application elle-même ne peut pas savoir. Le texte
+  des réglages est identique partout ;
+- le facteur sert un seul coffre. Au changement, il met l'état du précédent de côté, chiffré par une marque
+  que seul ce coffre connaît, et oublie ses compteurs, sa notification, son jeton de réveil et ses options ;
+- aucune phrase n'efface quoi que ce soit.
+
+**Mesure** : un programme qui apprend sur des téléphones dont il connaît la réponse, puis juge des téléphones
+neufs, ne fait pas mieux que le hasard (`redteam/tests/decoy_vault.rs`, `docs/REDTEAM.md` RT-25).
+
+**Ce que cela ne protège pas.** Ne jamais dire « indétectable » :
+- **Traces du système de fichiers.** Android (F2FS) écrit chaque modification à un nouvel endroit. Avec un accès
+  système (root) ou une copie brute du stockage, la répartition des blocs de `a.db` et `b.db` peut montrer
+  que les deux ont été réécrits au fil du temps. **Non mesuré**, et sans parade dans l'application : contre un laboratoire
+  équipé, considérez que le second coffre peut être découvert.
+- **Deux copies à deux dates.** Comparer les fichiers montre quel emplacement a changé.
+- **Les minutes qui suivent un changement de coffre.** Jusqu'au créneau suivant du facteur (2 min 30 en
+  moyenne en Discret), les dates des boîtes portent encore la trace du changement.
+- **Téléphone saisi pendant que l'autre coffre est ouvert, ou le dernier ouvert** : le facteur sert le dernier
+  coffre ouvert. Son état, lisible avec le keystore, montre des files que le coffre exigé n'explique pas. Il
+  faut ouvrir en dernier celui qu'on accepte de montrer.
+- **Le relais** voit toutes les files d'un coffre se taire ensemble au changement, et peut voir celles de l'autre
+  reprendre. Le second coffre commence sans relais : en choisir un autre.
+- **Le reste du téléphone** : consommation de données et de batterie, notifications passées, clavier, historique d'installation,
+  inscription auprès du distributeur UnifiedPush (tenue par une autre application).
+- **Les sauvegardes exportées** : chaque coffre a la sienne. Deux fichiers « PMBK » de phrases différentes font
+  poser la question. Ne garder avec le téléphone que celle du coffre à montrer.
+- **Les correspondants** peuvent savoir qu'un compte existe et qu'il ne répond plus.
+- **Un coffre vide n'est pas crédible.**
+
+**Ce que cela coûte aux autres utilisateurs.** On peut exiger « l'autre phrase » de quelqu'un qui n'en a pas ;
+cette personne **ne peut pas prouver** qu'il n'y en a pas. C'est vrai dès que l'application publique propose
+la fonction, même à qui ne l'utilise pas. S'y ajoutent une ouverture deux fois plus longue, 280 Mio de
+stockage et une capacité limitée à 64 Mio par coffre.
+
+**Nouvelle surface** : un coffre de taille fixe peut se remplir. Un contact pourrait l'essayer exprès : les
+pièces jointes reçues ne sont plus gardées quand il reste moins de 8 Mio, et les envois inachevés
+sont limités à 2 Mio en tout ; les messages texte continuent d'arriver (RT-25).

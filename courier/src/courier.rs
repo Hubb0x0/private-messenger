@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::ipc::{MAX_TAKEN, Reply, Request, SpareIds};
-use crate::table::{MAX_QUEUES, Mode, SPREAD_MEAN_MS, Table};
+use crate::table::{MAX_QUEUES, Mode, SPREAD_MEAN_MS, Seed, Table};
 
 /// Blobs relevés gardés au plus par file (au-delà, la file n'est plus relevée jusqu'au déverrouillage).
 pub const MAX_INBOX_PER_QUEUE: usize = 512;
@@ -49,8 +49,8 @@ pub const CATCH_UP_EXCHANGES: u8 = 8;
 pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
-/// Version du format d'état enregistré (6 : files étalées des groupes).
-const STATE_VERSION: u8 = 6;
+/// Version du format d'état enregistré (7 : marque du coffre servi).
+const STATE_VERSION: u8 = 7;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
@@ -200,8 +200,27 @@ pub struct Tick {
     pub fired: bool,
 }
 
+/// Mise de côté de l'état d'un coffre pendant que le facteur en sert un autre. Fournie par l'appelant : la
+/// marque d'un coffre est la clé qui chiffre son état. Le facteur l'oublie ensuite ; seul ce coffre, une
+/// fois rouvert, la redonne.
+pub trait Parking {
+    /// Enregistre durablement `state`, chiffré par `owner`, sans toucher à ce que garde `next`. Faux si
+    /// c'est impossible : rien ne change alors.
+    fn park(&mut self, owner: &Seed, next: &Seed, state: &[u8]) -> bool;
+    /// État gardé pour `owner`, s'il y en a un.
+    fn unpark(&mut self, owner: &Seed) -> Option<Zeroizing<Vec<u8>>>;
+    /// Efface ce qui est gardé pour `owner` (repris et enregistré depuis).
+    fn forget(&mut self, owner: &Seed);
+    /// Rafraîchit les dates de ce qui est gardé. Appelé à **chaque** enregistrement, qu'un autre coffre ait
+    /// servi ou non : la date de changement, tenue par le système, dirait sinon quand on a changé de coffre.
+    fn settle(&mut self);
+}
+
 /// État du facteur.
 pub struct Courier {
+    parking: Option<Box<dyn Parking + Send>>,
+    /// L'état repris par le coffre servi n'est effacé de côté qu'après avoir été enregistré.
+    reclaimed: Reclaimed,
     table: Table,
     outbox: HashMap<SendId, VecDeque<Blob>>,
     inbox: HashMap<RecvId, VecDeque<(BlobId, Blob)>>,
@@ -264,6 +283,14 @@ fn flag(b: u8) -> Decoded<bool> {
     }
 }
 
+/// Où en est la reprise d'un état mis de côté.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reclaimed {
+    No,
+    Unsaved,
+    Saved,
+}
+
 fn random_blob() -> Option<Blob> {
     let mut bytes = vec![0u8; BLOB_LEN];
     rand::rng().fill_bytes(&mut bytes);
@@ -274,6 +301,8 @@ impl Courier {
     /// Facteur sans table.
     pub fn new() -> Self {
         Self {
+            parking: None,
+            reclaimed: Reclaimed::No,
             table: Table::default(),
             outbox: HashMap::new(),
             inbox: HashMap::new(),
@@ -294,6 +323,51 @@ impl Courier {
         }
     }
 
+    /// Facteur capable de servir plusieurs coffres, un à la fois.
+    #[must_use]
+    pub fn with_parking(mut self, parking: Box<dyn Parking + Send>) -> Self {
+        self.parking = Some(parking);
+        self
+    }
+
+    /// Sert le coffre `owner`. Faux si l'état de l'autre n'a pas pu être mis de côté : rien ne change.
+    fn claim(&mut self, owner: Seed, now: u64) -> bool {
+        if self.table.owner == owner {
+            return true;
+        }
+        let Some(mut parking) = self.parking.take() else {
+            // Sans mise de côté, le facteur sert le premier coffre venu, et lui seul.
+            if !self.table.owner.is_none() {
+                return false;
+            }
+            self.table.owner = owner;
+            self.dirty = true;
+            return true;
+        };
+        let parked = self.table.owner.is_none()
+            || self
+                .snapshot()
+                .is_ok_and(|s| parking.park(&self.table.owner, &owner, &s));
+        if parked {
+            let mut next = parking
+                .unpark(&owner)
+                .and_then(|s| Self::load(&s, now).ok())
+                .filter(|c| c.table.owner == owner)
+                .unwrap_or_default();
+            next.table.owner = owner;
+            next.reclaimed = Reclaimed::Unsaved;
+            next.dirty = true;
+            *self = next;
+        }
+        self.parking = Some(parking);
+        parked
+    }
+
+    /// Marque du coffre servi (nulle : aucun).
+    pub fn served(&self) -> Seed {
+        self.table.owner.clone()
+    }
+
     /// Rythme en vigueur.
     pub fn mode(&self) -> Mode {
         self.table.mode
@@ -302,6 +376,16 @@ impl Courier {
     /// Vrai (puis remis à faux) si l'état a changé ou si un créneau a eu lieu depuis le dernier appel :
     /// il faut l'enregistrer (à chaque créneau, réel ou factice, pour ne pas trahir les vrais dépôts).
     pub fn take_dirty(&mut self) -> bool {
+        // Second appel depuis la reprise : l'état repris au premier est écrit.
+        if self.reclaimed == Reclaimed::Saved {
+            if let Some(p) = self.parking.as_mut() {
+                p.forget(&self.table.owner);
+            }
+            self.reclaimed = Reclaimed::No;
+        }
+        if self.reclaimed == Reclaimed::Unsaved {
+            self.reclaimed = Reclaimed::Saved;
+        }
         std::mem::take(&mut self.dirty)
     }
 
@@ -580,6 +664,15 @@ impl Courier {
     /// Traite une demande décodée.
     pub fn apply(&mut self, net: &mut dyn Network, request: Request, now: u64) -> Reply {
         match request {
+            Request::Claim { owner } => {
+                if self.claim(owner, now) {
+                    Reply::Ok
+                } else {
+                    Reply::Refused
+                }
+            }
+            // Table d'un coffre que le facteur ne sert pas : elle effacerait l'état de l'autre.
+            Request::SetTable(table) if table.owner != self.table.owner => Reply::Refused,
             Request::SetTable(table) => {
                 self.set_table(table, now);
                 Reply::Ok
@@ -1103,15 +1196,23 @@ impl Courier {
     /// L'appelant écrit cet état avant le prochain [`Courier::tick`] : les blobs qu'il contient seront
     /// acquittés auprès du relais à la relève suivante, pas avant.
     pub fn save(&mut self) -> Decoded<Zeroizing<Vec<u8>>> {
+        let out = self.snapshot()?;
+        for a in self.acks.values_mut() {
+            a.saved = true;
+        }
+        if let Some(p) = self.parking.as_mut() {
+            p.settle();
+        }
+        Ok(out)
+    }
+
+    /// État encodé, sans considérer qu'il est enregistré (les acquittements attendent toujours).
+    fn snapshot(&self) -> Decoded<Zeroizing<Vec<u8>>> {
         let mut w = Writer::default();
         w.u8(STATE_VERSION);
         let written = self.write_state(&mut w);
         let out = Zeroizing::new(std::mem::take(&mut w.buf));
-        written?;
-        for a in self.acks.values_mut() {
-            a.saved = true;
-        }
-        Ok(out)
+        written.map(|()| out)
     }
 
     fn write_state(&self, w: &mut Writer) -> Decoded<()> {

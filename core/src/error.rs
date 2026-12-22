@@ -13,6 +13,9 @@ pub enum Error {
     /// Phrase de passe ou secret d'appareil incorrect (indistinguables à dessein).
     #[error("identifiants invalides")]
     WrongCredentials,
+    /// Coffre plein : sa taille est fixe (module « coffre leurre »).
+    #[error("coffre plein")]
+    StorageFull,
     /// Un coffre existe déjà à cet emplacement.
     #[error("le coffre existe déjà")]
     AlreadyExists,
@@ -83,8 +86,13 @@ impl From<std::io::Error> for Error {
 }
 
 impl From<rusqlite::Error> for Error {
-    fn from(_: rusqlite::Error) -> Self {
-        Error::Storage
+    fn from(e: rusqlite::Error) -> Self {
+        match e {
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull => {
+                Error::StorageFull
+            }
+            _ => Error::Storage,
+        }
     }
 }
 
@@ -94,5 +102,20 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl From<pm_proto::ProtoError> for Error {
     fn from(_: pm_proto::ProtoError) -> Self {
         Self::Malformed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+    use rusqlite::ffi;
+
+    #[test]
+    fn only_a_full_database_is_reported_as_full() {
+        let of = |code| Error::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        assert!(matches!(of(ffi::SQLITE_FULL), Error::StorageFull));
+        for code in [ffi::SQLITE_BUSY, ffi::SQLITE_CORRUPT, ffi::SQLITE_IOERR] {
+            assert!(matches!(of(code), Error::Storage));
+        }
     }
 }

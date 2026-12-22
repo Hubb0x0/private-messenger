@@ -57,6 +57,9 @@ pub struct ChannelLink<C: Channel> {
     /// Boîtes de groupe étalées : seuls les médias y passent par le facteur ([`RelayLink::spread`]) ; un
     /// texte de groupe y est toujours déposé tout de suite.
     spread: HashSet<SendId>,
+    /// Marque du coffre, et vrai une fois que le facteur le sert.
+    owner: Option<Seed>,
+    claimed: bool,
 }
 
 impl<C: Channel> std::fmt::Debug for ChannelLink<C> {
@@ -73,10 +76,39 @@ impl<C: Channel> ChannelLink<C> {
             recv: HashSet::new(),
             send: HashSet::new(),
             spread: HashSet::new(),
+            owner: None,
+            claimed: false,
+        }
+    }
+
+    /// Lien d'un coffre : le facteur est prévenu de son ouverture avant toute autre demande.
+    pub fn with_owner(channel: C, owner: Seed) -> Self {
+        Self {
+            owner: Some(owner),
+            ..Self::new(channel)
+        }
+    }
+
+    /// Fait servir ce coffre par le facteur, s'il ne le sert pas déjà.
+    fn claim(&mut self) -> Result<()> {
+        let Some(owner) = self.owner.clone().filter(|_| !self.claimed) else {
+            return Ok(());
+        };
+        match self.exchange(&Request::Claim { owner })? {
+            Reply::Ok => {
+                self.claimed = true;
+                Ok(())
+            }
+            _ => Err(Error::Network),
         }
     }
 
     fn call(&mut self, request: &Request) -> Result<Reply> {
+        self.claim()?;
+        self.exchange(request)
+    }
+
+    fn exchange(&mut self, request: &Request) -> Result<Reply> {
         // Le tampon peut contenir des graines (table) : effacé après l'envoi.
         let bytes = zeroize::Zeroizing::new(request.encode().map_err(|_| Error::Malformed)?);
         let reply = self.channel.call(&bytes).map_err(|_| Error::Network)?;
@@ -85,13 +117,23 @@ impl<C: Channel> ChannelLink<C> {
 
     /// Confie au facteur la table des files (à chaque déverrouillage et après chaque changement de
     /// file ou de contact). Les files retirées perdent leurs blobs en attente dans le facteur.
-    pub fn set_table(&mut self, table: Table) -> Result<()> {
+    pub fn set_table(&mut self, mut table: Table) -> Result<()> {
         let recv = table.recv.iter().map(|e| e.recv_id).collect();
         let (spread, send): (Vec<_>, Vec<_>) =
             table.send.iter().partition(|e| e.pace == Pace::Spread);
         let ids = |l: Vec<&SendEntry>| l.into_iter().map(|e| e.send_id).collect();
         let (spread, send) = (ids(spread), ids(send));
-        match self.call(&Request::SetTable(table))? {
+        if let Some(owner) = &self.owner {
+            table.owner = owner.clone();
+        }
+        let request = Request::SetTable(table);
+        let mut reply = self.call(&request)?;
+        if reply == Reply::Refused && self.owner.is_some() {
+            // Facteur redémarré sur un état plus ancien, celui de l'autre coffre : à reprendre.
+            self.claimed = false;
+            reply = self.call(&request)?;
+        }
+        match reply {
             Reply::Ok => {
                 self.recv = recv;
                 self.send = send;

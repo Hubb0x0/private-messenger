@@ -26,6 +26,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vault_slots"
+path = "fuzz_targets/vault_slots.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "app_message_structured"
 path = "fuzz_targets/app_message_structured.rs"
 test = false

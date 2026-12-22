@@ -270,6 +270,11 @@ pub enum Event {
 /// Pièces jointes inachevées gardées par contact ; au-delà, la plus ancienne est abandonnée.
 pub const MAX_INCOMING_ATTACHMENTS: usize = 2;
 
+/// Octets de pièces jointes inachevées gardés en tout. Au-delà, le contact qui en occupe le plus perd sa
+/// plus ancienne : des envois jamais terminés ne remplissent pas un coffre de taille fixe, et ne font pas
+/// perdre ceux des autres.
+pub const MAX_INCOMING_BYTES: usize = 2 * 1024 * 1024;
+
 /// Messages repris après un changement de file et gardés par contact jusqu'au dépôt (autant que la
 /// sortie d'une file du facteur, `pm_courier::courier::MAX_PENDING_PER_QUEUE`).
 pub const MAX_UNSENT: usize = 512;

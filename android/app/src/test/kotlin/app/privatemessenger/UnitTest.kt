@@ -427,60 +427,122 @@ class UnitTest {
         assertEquals(0, unused.opened)
     }
 
-    private fun guard(keys: FakeEpochKeys = FakeEpochKeys()) =
-        EpochGuard(java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }, keys)
+    /** Coffre réduit à ce que la mémoire d'époque en voit. */
+    private class TestVault(override val slot: Int, override var epoch: Long, override var noted: Boolean = true) : EpochVault {
+        private val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+
+        override fun entry(): ByteArray =
+            java.nio.ByteBuffer.allocate(EpochGuard.ENTRY_LEN).put(key).putLong(epoch).array()
+
+        override fun read(entry: ByteArray): Long? {
+            assertEquals(EpochGuard.ENTRY_LEN, entry.size)
+            return if (entry.copyOf(32).contentEquals(key)) java.nio.ByteBuffer.wrap(entry, 32, 8).long else null
+        }
+    }
+
+    private fun epochFile() = java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }
 
     /** B6 (RT-14) : ancien coffre remis seul — son époque est plus ancienne que celle de l'appareil. */
     @Test
     fun an_old_vault_alone_is_detected_by_its_epoch() {
-        val g = guard()
-        assertEquals("première ouverture : rien à comparer", EpochVerdict.OK, g.check(0))
-        g.record(3)
-        assertEquals(EpochVerdict.OK, g.check(3))
-        assertEquals("arrêt brutal après l'avance du coffre : accepté", EpochVerdict.OK, g.check(4))
-        assertEquals(EpochVerdict.OLD_COPY, g.check(2))
-        assertEquals(3L, g.deviceEpoch())
-        // L'époque de l'appareil ne recule jamais.
-        g.record(1)
-        assertEquals(3L, g.deviceEpoch())
+        val g = EpochGuard(epochFile(), FakeEpochKeys())
+        val v = TestVault(0, 3, noted = false)
+        assertEquals("première ouverture : rien à comparer", EpochVerdict.OK, g.check(v))
+        assertTrue(g.record(v))
+        v.noted = true
+        assertEquals(EpochVerdict.OK, g.check(v))
+        v.epoch = 4
+        assertEquals("arrêt brutal après l'avance du coffre : accepté", EpochVerdict.OK, g.check(v))
+        v.epoch = 2
+        assertEquals(EpochVerdict.OLD_COPY, g.check(v))
+        // L'époque de l'appareil ne recule jamais, même pour une copie d'avant la première ouverture.
+        g.record(v)
+        assertEquals(3L, g.deviceEpoch(v))
+        v.noted = false
+        assertEquals(EpochVerdict.OLD_COPY, g.check(v))
     }
 
     /**
-     * B6 : ancien coffre **et** ancien fichier d'époque remis ensemble — la clé du keystore de cette
-     * époque a été détruite à l'avance suivante, le fichier ne se lit plus : avertissement.
+     * B6 : ancien coffre **et** ancien fichier d'époque remis ensemble — la clé du keystore de ce fichier a
+     * été détruite à l'écriture suivante, il ne se lit plus : avertissement.
      */
     @Test
     fun an_old_vault_with_its_old_epoch_file_is_detected_because_the_key_is_gone() {
         val keys = FakeEpochKeys()
-        val file = java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }
+        val file = epochFile()
         val g = EpochGuard(file, keys)
-        g.record(1)
+        val v = TestVault(1, 1)
+        g.record(v)
         val old = file.readBytes()
-        g.record(2)
-        assertEquals("une seule clé à la fois", setOf(2L), keys.keys.keys)
+        v.epoch = 2
+        g.record(v)
+        assertEquals("une seule clé à la fois", 1, keys.keys.size)
         file.writeBytes(old)
-        assertNull(g.deviceEpoch())
-        assertEquals(EpochVerdict.MEMORY_LOST, g.check(1))
-        // Fichier supprimé, altéré ou tronqué : même avertissement dès que le coffre a déjà une époque.
+        assertNull(g.deviceEpoch(v))
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(v))
+        // Fichier supprimé, altéré ou tronqué : même avertissement dès que l'appareil avait retenu une époque.
         file.delete()
-        assertEquals(EpochVerdict.MEMORY_LOST, g.check(1))
-        g.record(2)
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(v))
+        g.record(v)
         val good = file.readBytes()
         file.writeBytes(good.copyOf(good.size - 1))
-        assertEquals(EpochVerdict.MEMORY_LOST, g.check(2))
-        file.writeBytes(good.also { it[5] = (it[5] + 1).toByte() })
-        assertEquals(EpochVerdict.MEMORY_LOST, g.check(2))
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(v))
+        for (at in listOf(0, 5, 20, 40, good.size - 1)) {
+            file.writeBytes(good.copyOf().also { it[at] = (it[at] + 1).toByte() })
+            assertEquals("octet $at", EpochVerdict.MEMORY_LOST, g.check(v))
+        }
     }
 
     /** B6 : un keystore qui refuse de créer la clé ne bloque rien et ne laisse aucun fichier à moitié écrit. */
     @Test
     fun a_keystore_refusal_leaves_the_epoch_memory_unchanged() {
         val keys = FakeEpochKeys()
-        val g = guard(keys)
-        g.record(1)
+        val g = EpochGuard(epochFile(), keys)
+        val v = TestVault(0, 1)
+        g.record(v)
         keys.refuse = true
-        assertFalse(g.record(2))
-        assertEquals(1L, g.deviceEpoch())
-        assertEquals(setOf(1L), keys.keys.keys)
+        v.epoch = 2
+        assertFalse(g.record(v))
+        assertEquals(1L, g.deviceEpoch(v))
+        assertEquals(1, keys.keys.size)
+    }
+
+    /**
+     * Module « coffre leurre » : le fichier a la même taille avec un ou deux coffres ; ouvrir l'un n'efface
+     * pas ce que l'appareil sait de l'autre ; et le perdre est annoncé par les deux.
+     */
+    @Test
+    fun two_vaults_share_one_epoch_file_without_disturbing_each_other() {
+        val file = epochFile()
+        val g = EpochGuard(file, FakeEpochKeys())
+        val a = TestVault(0, 10)
+        val b = TestVault(1, 5, noted = false)
+        g.record(a)
+        val size = file.length()
+        assertNull("rien de lisible pour l'autre", g.deviceEpoch(b))
+        assertEquals(EpochVerdict.OK, g.check(b))
+        g.record(b)
+        b.noted = true
+        assertEquals(size, file.length())
+        assertEquals(10L, g.deviceEpoch(a))
+        assertEquals(5L, g.deviceEpoch(b))
+        file.delete()
+        g.record(b)
+        assertEquals(EpochVerdict.MEMORY_LOST, g.check(a))
+        assertEquals(EpochVerdict.OK, g.check(b))
+    }
+
+    /** Le service du facteur n'oublie qu'au changement de coffre, et ses compteurs repartent de zéro. */
+    @Test
+    fun the_courier_service_forgets_only_when_the_vault_changes() {
+        var forgotten = 0
+        val watch = app.privatemessenger.facteur.VaultWatch { forgotten++ }
+        for (n in listOf(0, 0, 1, 1, 2, 2)) watch.after(n)
+        assertEquals(2, forgotten)
+        val stats = app.privatemessenger.facteur.SlotStats(startMs = 0)
+        stats.fired(50_000)
+        stats.reset(60_000)
+        val s = stats.snapshot(61_000, 0)
+        assertEquals(listOf(1_000L, 0L, 1_000L), listOf(s.elapsedMs, s.slots, s.maxGapMs))
     }
 }

@@ -1091,3 +1091,79 @@ fn a_spread_deposit_needs_a_known_box_and_reports_what_the_courier_says() {
         Err(Error::Network)
     ));
 }
+
+/// Facteur qui sert un coffre à la fois : note les demandes, refuse la table tant qu'il n'est pas réclamé.
+struct OneVault {
+    log: Rc<RefCell<Vec<String>>>,
+    served: Rc<RefCell<Option<pm_courier::Seed>>>,
+    refuse: bool,
+}
+
+impl Channel for OneVault {
+    fn call(&mut self, request: &[u8]) -> Result<Vec<u8>, ChannelClosed> {
+        use pm_courier::{Reply, Request};
+        let mut log = self.log.borrow_mut();
+        let reply = match Request::decode(request).unwrap() {
+            Request::Claim { owner } => {
+                log.push("coffre".into());
+                if !self.refuse {
+                    *self.served.borrow_mut() = Some(owner);
+                }
+                if self.refuse {
+                    Reply::Refused
+                } else {
+                    Reply::Ok
+                }
+            }
+            Request::SetTable(t) => {
+                log.push("table".into());
+                if self.served.borrow().as_ref() == Some(&t.owner) {
+                    Reply::Ok
+                } else {
+                    Reply::Refused
+                }
+            }
+            _ => Reply::Refused,
+        };
+        reply
+            .encode()
+            .map(|b| b.to_vec())
+            .map_err(|_| ChannelClosed)
+    }
+}
+
+/// Le coffre se fait servir une seule fois, avant toute demande, et de nouveau si le facteur l'a oublié.
+#[test]
+fn a_vault_claims_the_courier_once_and_again_after_a_restart() {
+    use pm_courier::Seed;
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let served = Rc::new(RefCell::new(None));
+    let channel = |refuse| OneVault {
+        log: Rc::clone(&log),
+        served: Rc::clone(&served),
+        refuse,
+    };
+    let mut link = ChannelLink::with_owner(channel(false), Seed::from_bytes(&[5; 32]));
+    link.set_table(Table::default()).unwrap();
+    link.set_table(Table::default()).unwrap();
+    assert_eq!(*log.borrow(), ["coffre", "table", "table"]);
+    // Le facteur redémarre sur l'autre coffre.
+    log.borrow_mut().clear();
+    *served.borrow_mut() = Some(Seed::from_bytes(&[6; 32]));
+    link.set_table(Table::default()).unwrap();
+    assert_eq!(*log.borrow(), ["table", "coffre", "table"]);
+
+    // Facteur qui refuse de servir ce coffre : rien d'autre ne lui est demandé.
+    log.borrow_mut().clear();
+    let mut link = ChannelLink::with_owner(channel(true), Seed::from_bytes(&[5; 32]));
+    assert!(link.set_table(Table::default()).is_err());
+    assert_eq!(*log.borrow(), ["coffre"]);
+    // Sans marque de coffre, une table refusée n'est pas renvoyée.
+    log.borrow_mut().clear();
+    assert!(
+        ChannelLink::new(channel(false))
+            .set_table(Table::default())
+            .is_err()
+    );
+    assert_eq!(*log.borrow(), ["table"]);
+}

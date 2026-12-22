@@ -12,7 +12,9 @@ use crate::session::ContactId;
 
 use super::relay_ops::acknowledge;
 use super::state::{Incoming, SendQueue, Stage, Step};
-use super::{Event, MAX_BLOBS_PER_POLL, MAX_INCOMING_ATTACHMENTS, Messenger, RelayLink};
+use super::{
+    Event, MAX_BLOBS_PER_POLL, MAX_INCOMING_ATTACHMENTS, MAX_INCOMING_BYTES, Messenger, RelayLink,
+};
 
 impl Messenger {
     /// Nombre de pièces jointes en cours de réception (tous contacts confondus).
@@ -22,7 +24,11 @@ impl Messenger {
 
     /// Réassemblage strict : en-tête d'abord, puis blocs dans l'ordre, chacun à la longueur exacte
     /// attendue. Toute incohérence abandonne la pièce jointe, sans réponse (règles A3, A4).
-    fn on_attachment_part(&mut self, id: &ContactId, message: AppMessage) -> Option<Event> {
+    pub(super) fn on_attachment_part(
+        &mut self,
+        id: &ContactId,
+        message: AppMessage,
+    ) -> Option<Event> {
         let c = self.contacts.get_mut(id)?;
         match message.body() {
             Body::Attachment(_) => {
@@ -47,7 +53,10 @@ impl Messenger {
                 let inc = c.incoming.get_mut(pos)?;
                 match inc.push(*index, data) {
                     Some(true) => {}
-                    Some(false) => return None,
+                    Some(false) => {
+                        self.bound_incoming();
+                        return None;
+                    }
                     None => {
                         c.incoming.remove(pos);
                         return None;
@@ -61,6 +70,22 @@ impl Messenger {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// Applique [`MAX_INCOMING_BYTES`].
+    fn bound_incoming(&mut self) {
+        loop {
+            let held =
+                |c: &super::Contact| -> usize { c.incoming.iter().map(|i| i.data.len()).sum() };
+            let total: usize = self.contacts.values().map(held).sum();
+            if total <= MAX_INCOMING_BYTES {
+                return;
+            }
+            let Some(most) = self.contacts.values_mut().max_by_key(|c| held(c)) else {
+                return;
+            };
+            most.incoming.remove(0);
         }
     }
 
@@ -151,7 +176,7 @@ impl Messenger {
                         // par libsignal comme doublon).
                         Err(Error::Network) => return Err(Error::Network),
                         // M1 : état non enregistré, blob non acquitté.
-                        Err(Error::Storage) => return Err(Error::Storage),
+                        Err(e @ (Error::Storage | Error::StorageFull)) => return Err(e),
                         Ok(None) | Err(_) => {}
                     }
                 }
@@ -223,7 +248,7 @@ impl Messenger {
                 match self.process(link, id, &wire, now, events) {
                     Ok(Some(ev)) => events.push(ev),
                     Err(Error::Network) => return Err(Error::Network),
-                    Err(Error::Storage) => return Err(Error::Storage),
+                    Err(e @ (Error::Storage | Error::StorageFull)) => return Err(e),
                     Ok(None) | Err(_) => {}
                 }
             }

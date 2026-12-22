@@ -34,6 +34,9 @@ interface CourierEngine {
     /** Créneaux attendus par heure pour la table et le rythme actuels (mesures de debug). */
     fun expectedPerHour(): Long
 
+    /** Nombre de passages d'un coffre à un autre depuis le démarrage. */
+    fun vaultChanges(): Int = 0
+
     /** Vrai quand Tor peut transporter du trafic. Ne bloque jamais. */
     fun networkReady(): Boolean = true
 
@@ -84,7 +87,7 @@ data class FacteurStats(val elapsedMs: Long, val slots: Long, val maxGapMs: Long
  * de dépôt écrit dans un fichier) ; remis à zéro à chaque démarrage du processus. L'écart maximal tient
  * compte de l'attente en cours : un facteur arrêté par le système se voit.
  */
-class SlotStats(private val startMs: Long) {
+class SlotStats(private var startMs: Long) {
     private var slots = 0L
     private var lastMs = startMs
     private var maxGapMs = 0L
@@ -96,9 +99,33 @@ class SlotStats(private val startMs: Long) {
         slots++
     }
 
+    /** Repart de zéro : les compteurs d'un coffre ne se lisent pas depuis un autre. */
+    @Synchronized
+    fun reset(nowMs: Long) {
+        startMs = nowMs
+        lastMs = nowMs
+        slots = 0
+        maxGapMs = 0
+    }
+
     @Synchronized
     fun snapshot(nowMs: Long, expectedPerHour: Long): FacteurStats =
         FacteurStats(nowMs - startMs, slots, maxOf(maxGapMs, nowMs - lastMs), expectedPerHour)
+}
+
+/**
+ * Appelle [forget] quand le facteur vient de passer à un autre coffre : tout ce que le service garde hors de
+ * l'état du facteur (compteurs, notification, jeton de réveil, option) appartenait au précédent.
+ */
+class VaultWatch(private val forget: () -> Unit) {
+    private var seen = 0
+
+    @Synchronized
+    fun after(changes: Int) {
+        if (changes == seen) return
+        seen = changes
+        forget()
+    }
 }
 
 /**

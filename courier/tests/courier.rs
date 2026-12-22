@@ -1952,3 +1952,181 @@ fn rt33_a_failing_relay_never_makes_fast_mode_spin() {
         }
     }
 }
+
+type Kept = Vec<(Seed, Vec<u8>)>;
+
+/// Mise de côté en mémoire : l'état de chaque coffre, sous sa marque.
+#[derive(Clone, Default)]
+struct Shelf {
+    kept: std::sync::Arc<std::sync::Mutex<Kept>>,
+    full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    settled: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl pm_courier::Parking for Shelf {
+    fn park(&mut self, owner: &Seed, _next: &Seed, state: &[u8]) -> bool {
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|(o, _)| o != owner);
+        kept.push((owner.clone(), state.to_vec()));
+        true
+    }
+    fn unpark(&mut self, owner: &Seed) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let kept = self.kept.lock().unwrap();
+        let (_, s) = kept.iter().find(|(o, _)| o == owner)?;
+        Some(zeroize::Zeroizing::new(s.clone()))
+    }
+    fn forget(&mut self, owner: &Seed) {
+        self.kept.lock().unwrap().retain(|(o, _)| o != owner);
+    }
+    fn settle(&mut self) {
+        self.settled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn owned(b: u8, mut t: Table) -> Table {
+    t.owner = Seed::from_bytes(&[b; 32]);
+    t
+}
+
+fn claim(c: &mut Courier, net: &mut FakeNet, b: u8) -> Reply {
+    let owner = Seed::from_bytes(&[b; 32]);
+    c.apply(net, Request::Claim { owner }, 0)
+}
+
+#[test]
+fn another_vault_sees_nothing_of_the_first_and_the_first_loses_nothing() {
+    let mut net = FakeNet::new();
+    let (mine, out) = (queue(&mut net, 1), queue(&mut net, 2));
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    set(
+        &mut c,
+        &mut net,
+        owned(1, table(Mode::Discreet, &[&mine], &[&out])),
+        0,
+    );
+    // Un blob relevé (pas encore lu), un autre à déposer.
+    let sender = AuthKey::from_seed(&mut mine.sender.clone());
+    let send = Command::Send {
+        send_id: mine.send_id,
+        blob: blob(5),
+    };
+    assert_eq!(net.run(send, &sender), Response::Ok);
+    let mut now = 0;
+    while c.inbox_len() == 0 {
+        step(&mut c, &mut net, &mut now);
+    }
+    let enqueue = Request::Enqueue {
+        send_id: out.send_id,
+        blob: blob(6),
+    };
+    assert_eq!(c.apply(&mut net, enqueue, now), Reply::Ok);
+
+    // L'autre coffre s'ouvre.
+    assert_eq!(claim(&mut c, &mut net, 2), Reply::Ok);
+    assert_eq!((c.inbox_len(), c.pending_len()), (0, 0));
+    assert_eq!(c.next_in_ms(now), None, "les files du premier se taisent");
+    let recv = Request::Recv {
+        recv_id: mine.recv_id,
+    };
+    assert_eq!(c.apply(&mut net, recv, now), Reply::Refused);
+    let saved = c.save().unwrap();
+    for secret in [&mine.recipient[..], mine.recv_id.as_bytes(), &[1; 32]] {
+        assert!(!saved.windows(32).any(|w| w == secret));
+    }
+    // Il ne peut pas écraser l'état du premier par erreur.
+    let foreign = Request::SetTable(owned(1, Table::default()));
+    assert_eq!(c.apply(&mut net, foreign, now), Reply::Refused);
+    set(&mut c, &mut net, owned(2, Table::default()), now);
+
+    // Le premier revient : tout est là.
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert_eq!((c.inbox_len(), c.pending_len()), (1, 1));
+    let recv = Request::Recv {
+        recv_id: mine.recv_id,
+    };
+    assert!(matches!(c.apply(&mut net, recv, now), Reply::Msg { blob: b, .. } if b == blob(5)));
+}
+
+#[test]
+fn a_parked_state_is_erased_only_once_the_reclaimed_one_is_saved() {
+    let mut net = FakeNet::new();
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    let kept = |b: u8| {
+        let kept = shelf.kept.lock().unwrap();
+        kept.iter().any(|(o, _)| *o == Seed::from_bytes(&[b; 32]))
+    };
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert_eq!(claim(&mut c, &mut net, 2), Reply::Ok);
+    assert!(kept(1) && !kept(2));
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert!(kept(1) && kept(2));
+    assert!(c.take_dirty(), "à enregistrer");
+    assert!(kept(1), "pas encore écrit");
+    c.take_dirty();
+    assert!(!kept(1) && kept(2));
+    // Le même coffre qui se rouvre ne déplace rien.
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert!(!c.take_dirty() && !kept(1));
+}
+
+#[test]
+fn when_nothing_can_be_put_aside_the_courier_keeps_serving_the_first_vault() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    set(
+        &mut c,
+        &mut net,
+        owned(1, table(Mode::Discreet, &[&q], &[])),
+        0,
+    );
+    shelf.full.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(claim(&mut c, &mut net, 2), Reply::Refused);
+    assert!(c.next_in_ms(0).is_some());
+    let set_again = Request::SetTable(owned(1, table(Mode::Discreet, &[&q], &[])));
+    assert_eq!(c.apply(&mut net, set_again, 0), Reply::Ok);
+
+    // Sans mise de côté du tout : le premier venu, et lui seul.
+    let mut c = Courier::new();
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    assert_eq!(claim(&mut c, &mut net, 2), Reply::Refused);
+}
+
+#[test]
+fn the_served_vault_survives_a_restart_of_the_courier() {
+    let mut net = FakeNet::new();
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    let saved = c.save().unwrap();
+    let mut c = Courier::load(&saved, 0)
+        .unwrap()
+        .with_parking(Box::new(shelf));
+    let other = Request::SetTable(owned(2, Table::default()));
+    assert_eq!(c.apply(&mut net, other, 0), Reply::Refused);
+    set(&mut c, &mut net, owned(1, Table::default()), 0);
+}
+
+/// Les dates des boîtes sont rafraîchies à chaque enregistrement, même si un seul coffre a jamais servi.
+#[test]
+fn every_save_refreshes_the_dates_of_the_boxes() {
+    let mut net = FakeNet::new();
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    let owner = Seed::from_bytes(&[1; 32]);
+    assert_eq!(c.apply(&mut net, Request::Claim { owner }, 0), Reply::Ok);
+    for n in 1..=5 {
+        c.save().unwrap();
+        assert_eq!(shelf.settled.load(std::sync::atomic::Ordering::SeqCst), n);
+    }
+}

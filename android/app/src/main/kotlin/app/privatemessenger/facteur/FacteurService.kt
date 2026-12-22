@@ -45,6 +45,8 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
         null
     }
 
+    override fun vaultChanges(): Int = inner.vaultChanges().toInt()
+
     override fun bridgeCount(): Int =
         if (inner.networkBlocked()) SavedBridges.BLOCKED else inner.bridgeCount().toInt()
 
@@ -163,6 +165,7 @@ class FacteurService : Service() {
     private val writeLock = Any()
     private var wakeToken: String? = null
     private val stats = SlotStats(now())
+    private val vaults = VaultWatch(::forgetPreviousVault)
 
     @Volatile private var running = true
 
@@ -174,6 +177,7 @@ class FacteurService : Service() {
             object : FacteurBinder.Handler {
                 override fun call(request: ByteArray): ByteArray {
                     val answer = engine.handle(request, now())
+                    vaults.after(engine.vaultChanges())
                     persist()
                     signalLock.withLock { signal.signalAll() }
                     return answer
@@ -231,7 +235,7 @@ class FacteurService : Service() {
         tokenFile = SealedFile(File(dir, "wake"), STATE_ALIAS)
         wakeToken = tokenFile.read()?.let { String(it) }
         val saved = state.read()
-        engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, saved, now().toULong()))
+        engine = RustCourierEngine(CourierService(File(noBackupFilesDir, "tor").path, File(dir, "boxes").path, saved, now().toULong()))
         saved?.fill(0)
         // Ponts enregistrés : appliqués avant tout démarrage de Tor. Fichier illisible ou refusé : aucun
         // réseau (red team RT-26), jamais une connexion directe quand des ponts sont demandés.
@@ -335,6 +339,16 @@ class FacteurService : Service() {
                 bytes.fill(0)
             }
         }
+    }
+
+    /** Un autre coffre s'est ouvert. Les ponts Tor restent : jamais de connexion directe par surprise. */
+    private fun forgetPreviousVault() {
+        stats.reset(now())
+        wakeToken = null
+        tokenFile.delete()
+        notifyFast = false
+        notifyFastFile.delete()
+        getSystemService(NotificationManager::class.java).cancel(ID_MESSAGES)
     }
 
     private fun createChannels() {

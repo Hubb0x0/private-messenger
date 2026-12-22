@@ -255,6 +255,9 @@ private fun OnboardingScreen(model: AppModel) {
     val pass = remember { FieldHandle() }
     val confirm = remember { FieldHandle() }
     val relay = remember { FieldHandle() }
+    val second = remember { FieldHandle() }
+    val secondConfirm = remember { FieldHandle() }
+    var two by remember { mutableStateOf(false) }
     Page {
         Text(stringResource(R.string.onboarding_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
         Text(stringResource(R.string.onboarding_intro))
@@ -268,8 +271,25 @@ private fun OnboardingScreen(model: AppModel) {
             Modifier.testTag("screen-lock-warning"),
             style = MaterialTheme.typography.bodySmall,
         )
+        // Module « coffre leurre », désactivé par défaut. Seul moment où un second coffre peut être créé.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.second_vault_switch), Modifier.weight(1f))
+            Switch(checked = two, onCheckedChange = { two = it }, modifier = Modifier.testTag("second-vault"))
+        }
+        if (two) {
+            Text(
+                stringResource(R.string.second_vault_text),
+                Modifier.testTag("second-vault-text"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            IncognitoField(second, stringResource(R.string.second_vault_hint), "second", password = true)
+            IncognitoField(secondConfirm, stringResource(R.string.onboarding_confirm_hint), "second-confirm", password = true)
+        }
         Button(
-            onClick = { model.createAccount(pass.takeSecret(), confirm.takeSecret(), relay.text()) },
+            onClick = {
+                val other = if (two) second.takeSecret() to secondConfirm.takeSecret() else null
+                model.createAccount(pass.takeSecret(), confirm.takeSecret(), relay.text(), other)
+            },
             enabled = !model.busy,
             modifier = Modifier.testTag("create"),
         ) { Text(stringResource(R.string.onboarding_create)) }
@@ -690,6 +710,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var confirmingFast by remember { mutableStateOf(false) }
     var introducing by remember { mutableStateOf(false) }
@@ -761,6 +782,11 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         menu = false
                         model.postponeExpiry(contactId)
                     })
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_clear)) },
+                        onClick = { menu = false; clearing = true },
+                        modifier = Modifier.testTag("history-clear"),
+                    )
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_contact)) }, onClick = { menu = false; deleting = true })
                 }
             }
@@ -935,6 +961,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             },
         )
     }
+    if (clearing) ClearHistoryDialog({ clearing = false }) { model.clearHistory(contactId) }
     if (deleting) {
         AlertDialog(
             onDismissRequest = { deleting = false },
@@ -990,7 +1017,9 @@ private fun MessageBubble(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     is Content.Attachment ->
-                        if (c.viewOnce) {
+                        if (c.missing) {
+                            Text(stringResource(R.string.conversation_missing), Modifier.testTag("attachment-missing"))
+                        } else if (c.viewOnce) {
                             OnceView(c, message.outgoing, opened, voice.playing, onOpenOnce, onClose)
                         } else {
                             AttachmentView(c, opened, voice, onOpen, onSave)
@@ -1084,6 +1113,20 @@ private fun ReplyBar(target: String?, history: List<MessageView>, onCancel: () -
         TextButton(onClick = onCancel, modifier = Modifier.testTag("reply-cancel")) { Text(stringResource(R.string.common_cancel)) }
     }
 }
+
+/** Confirmation de l'effacement d'un historique, sur cet appareil seulement. */
+@Composable
+private fun ClearHistoryDialog(onClose: () -> Unit, onClear: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    title = { Text(stringResource(R.string.history_clear_title)) },
+    text = { Text(stringResource(R.string.history_clear_text)) },
+    confirmButton = {
+        TextButton(onClick = { onClose(); onClear() }, Modifier.testTag("history-clear-confirm")) {
+            Text(stringResource(R.string.common_delete))
+        }
+    },
+    dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.common_cancel)) } },
+)
 
 /**
  * Pièce jointe. Une image n'est **jamais affichée d'office** : l'utilisateur la touche pour l'ouvrir, et
@@ -1303,6 +1346,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     val photoName = stringResource(R.string.conversation_attachment_filename)
@@ -1344,6 +1388,11 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                             modifier = Modifier.testTag("group-ephemeral-$secs"),
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_clear)) },
+                        onClick = { menu = false; clearing = true },
+                        modifier = Modifier.testTag("group-history-clear"),
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.groups_rename_local)) },
                         onClick = { menu = false; renaming = true },
@@ -1446,7 +1495,9 @@ private fun GroupScreen(model: AppModel, groupId: String) {
                                 playing = model.playing == message.id,
                                 onPlay = { model.playVoice(message.id) },
                             )
-                            if (c.viewOnce) {
+                            if (c.missing) {
+                                Text(stringResource(R.string.conversation_missing), Modifier.testTag("attachment-missing"))
+                            } else if (c.viewOnce) {
                                 OnceView(c, message.outgoing, opened, voice.playing, { model.openOnce(message.id) }) { model.closeImage(message.id) }
                             } else {
                                 AttachmentView(c, opened, voice, { model.openImage(message.id) }) { data ->
@@ -1506,6 +1557,7 @@ private fun GroupScreen(model: AppModel, groupId: String) {
             dismissButton = { TextButton(onClick = { renaming = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
+    if (clearing) ClearHistoryDialog({ clearing = false }) { model.clearGroupHistory(groupId) }
     if (leaving) {
         AlertDialog(
             onDismissRequest = { leaving = false },
@@ -1592,6 +1644,14 @@ private fun SettingsScreen(model: AppModel) {
             OutlinedButton(onClick = { model.emergencyLock() }, Modifier.testTag("emergency-lock")) {
                 Text(stringResource(R.string.settings_emergency_button))
             }
+
+            // Texte identique dans tous les coffres : il ne dit pas s'il en existe un autre.
+            Text(stringResource(R.string.second_vault_title), fontWeight = FontWeight.Bold)
+            Text(
+                stringResource(R.string.second_vault_settings),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("second-vault-settings"),
+            )
 
             Text(stringResource(R.string.settings_invitation_relay), fontWeight = FontWeight.Bold)
             IncognitoField(relay, stringResource(R.string.common_onion_hint), "relay-setting", initial = s.relay)
@@ -1842,7 +1902,7 @@ private fun RhythmScreen(model: AppModel, first: Boolean) {
             }
             BatteryBanner(model)
             if (first) {
-                Button(onClick = { model.show(Screen.Contacts) }, Modifier.testTag("rhythm-done")) { Text(stringResource(R.string.common_continue)) }
+                Button(onClick = { model.confirmMode() }, Modifier.testTag("rhythm-done")) { Text(stringResource(R.string.common_continue)) }
             }
         }
     }

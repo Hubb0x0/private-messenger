@@ -9,10 +9,10 @@ use pm_proto::{
 };
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
-use crate::table::{MAX_QUEUES, Table};
+use crate::table::{MAX_QUEUES, Seed, Table};
 
-/// Version du format (6 : files étalées des groupes, place disponible).
-pub const IPC_VERSION: u8 = 6;
+/// Version du format (7 : le facteur sert un coffre à la fois).
+pub const IPC_VERSION: u8 = 7;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;
@@ -36,6 +36,7 @@ const REQ_TAKE_PENDING: u8 = 7;
 const REQ_SPARES: u8 = 8;
 const REQ_RETIRE: u8 = 9;
 const REQ_ROOM: u8 = 10;
+const REQ_CLAIM: u8 = 11;
 
 const REP_OK: u8 = 0x81;
 const REP_FULL: u8 = 0x82;
@@ -112,6 +113,12 @@ pub enum Request {
     Room {
         /// File.
         send_id: SendId,
+    },
+    /// Un coffre s'ouvre : s'il n'est pas celui que sert le facteur, l'état de l'autre est mis de côté,
+    /// chiffré, et le sien est repris. À envoyer avant toute autre demande.
+    Claim {
+        /// Marque du coffre.
+        owner: Seed,
     },
     /// Retire une file de la table : le facteur la vide puis la détruit (DEL signé par sa graine) à un
     /// instant aléatoire ; ensuite sa relève répond [`Reply::Lost`] une fois son entrée vidée.
@@ -221,6 +228,10 @@ impl Request {
                 w.raw(send_id.as_bytes());
             }
             Self::Spares => w.u8(REQ_SPARES),
+            Self::Claim { owner } => {
+                w.u8(REQ_CLAIM);
+                w.raw(owner.expose());
+            }
             Self::Room { send_id } => {
                 w.u8(REQ_ROOM);
                 w.raw(send_id.as_bytes());
@@ -269,6 +280,13 @@ impl Request {
                 send_id: r.send_id()?,
             },
             REQ_SPARES => Self::Spares,
+            REQ_CLAIM => {
+                let owner = Seed::from_bytes(&r.array()?);
+                if owner.is_none() {
+                    return Err(Malformed);
+                }
+                Self::Claim { owner }
+            }
             REQ_ROOM => Self::Room {
                 send_id: r.send_id()?,
             },

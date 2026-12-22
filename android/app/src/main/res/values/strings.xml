@@ -424,4 +424,16 @@
     <string name="rollback_memory_lost">The phone can no longer find its record of this vault\'s last state: it was erased, altered or replaced by an old one. There is no way to tell whether this vault is the latest one. If you did not restore or reset anything yourself, assume someone had access to the phone.</string>
     <string name="rollback_continue">Continue with this vault</string>
     <string name="rollback_lock">Lock</string>
+    <!-- Second vault ("decoy vault" module) -->
+    <string name="second_vault_switch">Add a second vault (optional)</string>
+    <string name="second_vault_hint">Passphrase of the second vault</string>
+    <string name="second_vault_text">A second vault has its own passphrase, its own identity and its own contacts. When you unlock, the passphrase you type chooses the vault. You can give one passphrase without revealing the other vault.\n\nIt can only be created now. It will open empty: open it once, set its relay in Settings (preferably a different relay) and use it, because an empty vault is not believable.\n\nWhat it does not do:\n• Only one vault receives and sends at a time: the last one opened. Messages for the other wait on its relay and may expire.\n• Open last the vault you would agree to show. A phone seized while the other one is open reveals it.\n• Someone who copies the phone on two different dates can see that both vaults were used. A well-equipped lab may also find traces in the storage.\n• Your contacts, the relay, or the settings of another app (wake-up service) can give away that the other vault exists.\n• The app lets everyone have a second vault: you may be asked for the other passphrase even if you have none, and you will not be able to prove that it does not exist.\n• No passphrase erases anything.</string>
+    <string name="second_vault_title">Second vault</string>
+    <string name="second_vault_settings">A second vault, opened with another passphrase, can only be created at first launch. The app reserves the same space for everyone, whether there is one or not, and cannot tell whether another vault exists. Only the last vault opened receives and sends.</string>
+    <string name="error_second_same">The two vaults must have different passphrases.</string>
+    <string name="error_storage_full">This vault is full. Clear the history of a conversation to get space back.</string>
+    <string name="conversation_missing">Attachment received but not kept: the vault is full. Clear a history, then ask for it again.</string>
+    <string name="history_clear">Clear the history here</string>
+    <string name="history_clear_title">Clear the history?</string>
+    <string name="history_clear_text">All messages of this conversation will be erased from this phone only. The others keep their copy, and you can keep writing.</string>
 </resources>

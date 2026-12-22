@@ -225,3 +225,19 @@ fn a_file_and_an_oversized_photo_are_refused() {
     ));
     assert_eq!(a.photos(&g).len(), 16);
 }
+
+#[test]
+fn clearing_a_group_history_removes_it_here_and_keeps_the_group() {
+    let relay = InProcessRelay::new().unwrap();
+    let (a, _b, g) = group(&relay);
+    a.app
+        .send_group_attachment(g.clone(), AttachmentType::Image, JPEG.to_vec(), false)
+        .unwrap();
+    assert_eq!(a.photos(&g).len(), 1);
+    a.app.clear_group_history(g.clone()).unwrap();
+    assert!(a.app.group_history(g.clone()).unwrap().is_empty());
+    a.app
+        .send_group_attachment(g, AttachmentType::Image, JPEG.to_vec(), false)
+        .unwrap();
+    assert!(a.app.clear_group_history("00".repeat(16)).is_err());
+}

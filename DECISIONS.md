@@ -2346,3 +2346,28 @@ les écritures ; aucun point d'entrée de test n'est ajouté au code.
 Après un dépôt Rapide échoué, le facteur attend un délai aléatoire, 5 s en moyenne puis doublé jusqu'à 2 min, au lieu de
 recommencer aussitôt. Alternative écartée : un délai fixe, plus simple, mais qui donnerait au relais un rythme régulier
 reconnaissable et ne soulagerait pas une longue panne. Le compteur reste en mémoire : l'état enregistré ne change pas.
+
+## 2026-12-22 — Second coffre (« coffre leurre »)
+
+Module sur `claude/mod-coffre-leurre`. Aucune dépendance ajoutée (`chacha20poly1305` et SQLCipher étaient
+déjà là). Choix faits sans le propriétaire, toujours le plus prudent :
+
+- **L'emplacement libre est un vrai coffre dont la phrase est oubliée**, pas des octets aléatoires : même code,
+  mêmes écritures, rien à imiter.
+- **Création au premier lancement seulement.** Plus tard, l'application ne peut pas savoir si l'autre
+  emplacement est libre : elle risquerait d'écraser un coffre, ou de révéler qu'il existe.
+- **Pas de conversion des anciens coffres** : remettre la copie d'avant conversion aurait contourné l'alerte
+  d'ancienne copie. Rien n'est publié ; les comptes d'essai sont à recréer. Conséquence : si le module est
+  gardé, l'adopter **avant** la première version publique.
+- **Le facteur ne sert qu'un coffre à la fois**, le dernier ouvert. Autre possibilité écartée : relever les
+  files des deux, ce que son état, lisible avec le keystore, aurait montré. Conséquence : les messages de
+  l'autre attendent sur son relais et peuvent expirer.
+- **Boîtes de 76 Mio**, assez pour l'état le plus gros du facteur : une taille variable parlerait.
+- **64 Mio par coffre.** Plus grand coûterait le double à tous. « Effacer l'historique ici » rend de la place.
+- **Une seule mémoire d'époque, deux entrées**, chacune scellée par son coffre ; époque de départ tirée au sort,
+  pour que le nombre ne dise pas l'âge du coffre.
+- **Un huitième de la capacité est réservé** aux messages et à l'état : voir RT-25.
+- **Le second coffre commence sans relais** : proposer celui du premier relierait les deux.
+- **Les ponts Tor sont communs** : les oublier au changement provoquerait une connexion directe.
+- **Le jeton de réveil, l'option « Rapide » et les compteurs** sont oubliés au changement puis redonnés par le
+  coffre ouvert.

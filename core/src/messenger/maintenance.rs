@@ -71,6 +71,8 @@ impl Messenger {
             spares,
             renew_mean_ms: u64::from(days).saturating_mul(86_400_000),
             decoy_pauses: self.decoy_pauses,
+            // Posée par le lien ([`crate::courier::ChannelLink::with_owner`]).
+            owner: pm_courier::Seed::none(),
         }
     }
 

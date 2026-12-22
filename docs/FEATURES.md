@@ -563,7 +563,7 @@ Tor), dans son propre processus.
   `vault_epoch`, `touch_vault_epoch`, `advance_vault_epoch`) : le coffre porte une époque qui avance à
   chaque effacement volontaire (contact supprimé ou expiré, groupe quitté, « renouveler toutes mes
   files ») et au plus une fois par jour ; l'application en garde une copie hors du coffre
-  (`noBackupFilesDir/vault_epoch`, scellée par une clé du keystore propre à l'époque, l'ancienne clé
+  (`noBackupFilesDir/vault_epochs`, scellée par une clé du keystore propre à l'époque, l'ancienne clé
   étant détruite à chaque avance). À l'ouverture, si le coffre est plus ancien que cette copie, ou si
   la copie a disparu ou ne se lit plus, une fenêtre le dit et propose « Continuer avec ce coffre » ou
   « Verrouiller ». Rien n'est effacé, l'ouverture n'est jamais refusée, rien n'est envoyé. L'époque
@@ -572,6 +572,24 @@ Tor), dans son propre processus.
 - Pas encore dans l'application : choix de plusieurs relais par conversation.
 - Construction : `scripts/android-build.sh` (bibliothèque Rust via le NDK, liaisons Kotlin générées avec
   `android/uniffi-android.toml`, APK, tests Robolectric, lint). Voir `docs/BUILD.md`.
+
+## Second coffre (« coffre leurre », `pm_core::slots`, `pm_core::parking`)
+
+Désactivé par défaut : l'interrupteur « Ajouter un second coffre » n'apparaît qu'au premier lancement, avec les
+limites affichées avant les champs. La structure, elle, est la même pour tous.
+- `slots::create(dossier, phrase, seconde_phrase?, secret, paramètres, pages)` : crée `vault.slots`, `a.db` et
+  `b.db` ; l'emplacement du premier coffre est tiré au sort. `slots::open` : dérive les deux clés, essaie les
+  deux emplacements. `Store::free_bytes` : place restante. Remplace `Store::create` et `Store::open` dans
+  l'application (`vault.params` et `vault.db` ne servent plus qu'aux tests du cœur).
+- `slots::seal_epoch` / `unseal_epoch` : entrée de 48 octets de la mémoire d'époque, propre à un coffre.
+- `parking::Boxes` : mise de côté de l'état du facteur dans `a.box` et `b.box`. `Request::Claim` : un coffre
+  s'ouvre, le facteur passe à lui.
+- Liaisons : `create_two`, `slot`, `epoch_entry`, `read_epoch_entry`, `epoch_noted`, `clear_history`,
+  `clear_group_history`, `CourierService::vault_changes`, erreur `StorageFull`, `Content::Attachment.missing`.
+- Application : « Effacer l'historique ici » (conversation et groupe, avec confirmation) ; « coffre plein »
+  à l'envoi d'une pièce jointe ; mention d'une pièce jointe non gardée ; texte « Second coffre » des réglages,
+  identique dans tous les coffres.
+- Aucune phrase n'efface un coffre. Limites : `docs/THREAT_MODEL.md`.
 
 ## Plate-forme (Android uniquement)
 

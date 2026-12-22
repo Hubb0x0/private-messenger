@@ -93,7 +93,7 @@ impl Mode {
     }
 }
 
-/// Graine d'authentification d'une file (secret : ni `Debug`, ni `Display`, effacée à la destruction).
+/// Graine d'authentification d'une file (secret : jamais affichée, effacée à la destruction).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Seed([u8; AUTH_SEED_LEN]);
 
@@ -109,8 +109,29 @@ impl Seed {
         AuthKey::from_seed(&mut copy)
     }
 
+    /// Marque absente.
+    pub fn none() -> Self {
+        Self([0; AUTH_SEED_LEN])
+    }
+
+    /// Vrai pour la marque absente.
+    pub fn is_none(&self) -> bool {
+        *self == Self::none()
+    }
+
+    /// Octets de la marque, clé de mise de côté ([`crate::courier::Parking`]).
+    pub fn bytes(&self) -> &[u8; AUTH_SEED_LEN] {
+        &self.0
+    }
+
     pub(crate) fn expose(&self) -> &[u8; AUTH_SEED_LEN] {
         &self.0
+    }
+}
+
+impl std::fmt::Debug for Seed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Seed(<masqué>)")
     }
 }
 
@@ -195,6 +216,9 @@ pub struct Table {
     pub renew_mean_ms: u64,
     /// Pauses leurres par file et par jour (0 : désactivées, le défaut ; au plus [`MAX_DECOY_PAUSES`]).
     pub decoy_pauses: u8,
+    /// Marque du coffre à qui appartient cette table (tirée au sort par ce coffre ; zéros : aucune). Le
+    /// facteur ne sert qu'un coffre à la fois ([`crate::courier::Parking`]).
+    pub owner: Seed,
 }
 
 impl std::fmt::Debug for Table {
@@ -212,6 +236,7 @@ impl Default for Table {
             spares: Vec::new(),
             renew_mean_ms: 86_400_000,
             decoy_pauses: 0,
+            owner: Seed::none(),
         }
     }
 }
@@ -323,6 +348,7 @@ impl Table {
         }
         w.u64(self.renew_mean_ms);
         w.u8(self.decoy_pauses);
+        w.raw(self.owner.expose());
         Ok(())
     }
 
@@ -388,6 +414,7 @@ impl Table {
         {
             return Err(Malformed);
         }
+        let owner = Seed(r.array()?);
         Ok(Self {
             mode,
             recv,
@@ -395,6 +422,7 @@ impl Table {
             spares,
             renew_mean_ms,
             decoy_pauses,
+            owner,
         })
     }
 

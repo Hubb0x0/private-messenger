@@ -327,30 +327,46 @@ class AppModel(
 
     // --- Compte et verrouillage ---
 
-    /** Crée le compte. Les deux phrases de passe sont effacées dans tous les cas. */
-    fun createAccount(passphrase: ByteArray, confirm: ByteArray, relay: String) {
+    /**
+     * Crée le compte et, si [second] n'est pas `null`, un second coffre indépendant (deux saisies de sa
+     * phrase de passe). Toutes les phrases sont effacées dans tous les cas.
+     */
+    fun createAccount(
+        passphrase: ByteArray,
+        confirm: ByteArray,
+        relay: String,
+        second: Pair<ByteArray, ByteArray>? = null,
+    ) {
         val same = MessageDigest.isEqual(passphrase, confirm)
+        val secondSame = second == null || MessageDigest.isEqual(second.first, second.second)
+        val distinct = second == null || !MessageDigest.isEqual(passphrase, second.first)
         confirm.fill(0)
+        second?.second?.fill(0)
         val problem = when {
-            passphrase.size < MIN_PASSPHRASE_LEN ->
+            passphrase.size < MIN_PASSPHRASE_LEN || (second != null && second.first.size < MIN_PASSPHRASE_LEN) ->
                 t(R.string.error_passphrase_too_short, MIN_PASSPHRASE_LEN)
-            !same -> t(R.string.error_passphrases_differ)
+            !same || !secondSame -> t(R.string.error_passphrases_differ)
+            !distinct -> t(R.string.error_second_same)
             relay.isBlank() -> t(R.string.error_relay_missing)
             else -> null
         }
-        if (problem != null) {
+        if (problem != null || busy) {
             passphrase.fill(0)
-            error = problem
+            second?.first?.fill(0)
+            if (problem != null) error = problem
             return
         }
         openWith(passphrase, first = true) { f, p ->
             // Nouveau compte : la mémoire d'époque d'un compte précédent ne le concerne pas.
             epochs?.reset()
-            f.create(p).also { b ->
-                b.setPreference(PREF_RELAY, relay.trim())
-                b.setRelays(listOf(relay.trim()))
-                b.setRotation(Settings.DEFAULT_ROTATION_DAYS)
+            val b = try {
+                if (second == null) f.create(p) else f.createTwo(p, second.first)
+            } finally {
+                second?.first?.fill(0)
             }
+            b.setPreference(PREF_RELAY, relay.trim())
+            b.setRelays(listOf(relay.trim()))
+            b
         }
     }
 
@@ -392,6 +408,7 @@ class AppModel(
             readSettings(b)
         }
         threatsRead = withContext(io) { b.preference(PREF_THREATS_READ).orEmpty() }
+        val neverSet = withContext(io) { b.preference(PREF_MODE) == null }
         refreshThreats()
         backend = b
         lastInteraction = clock()
@@ -399,7 +416,9 @@ class AppModel(
         // Démarré au premier plan (Android interdit de démarrer ce service depuis l'arrière-plan sans
         // exemption de batterie). Il tourne ensuite en permanence, coffre fermé.
         courier?.start()
-        screen = if (first) Screen.Rhythm(first = true) else Screen.Contacts
+        // À la première ouverture de **chaque** coffre : le second, créé en même temps que l'autre, aurait
+        // sinon un réglage de moins, et se reconnaîtrait.
+        screen = if (first || neverSet) Screen.Rhythm(first = true) else Screen.Contacts
         checkEpoch(b)
         if (backend !== b) return
         // Ce qui a été relevé pendant le verrouillage est traité maintenant, puis l'entretien des files
@@ -407,7 +426,7 @@ class AppModel(
         pollOnce()
         if (backend !== b) return
         runCatching { withContext(io) { b.maintain() } }.onFailure { if (it is CancellationException) throw it }
-        syncCourier(b)
+        if (syncCourier(b)) restoreCourierOptions(b)
         refresh(b)
         startLoops(b)
     }
@@ -422,10 +441,11 @@ class AppModel(
         knownEpoch = -1L
         val verdict = runCatching {
             withContext(io) {
-                val verdict = guard.check(b.vaultEpoch().toLong())
+                val vault = OpenEpochVault(b)
+                val verdict = guard.check(vault)
                 if (verdict == EpochVerdict.OK) {
                     val epoch = b.touchVaultEpoch().toLong()
-                    if (guard.record(epoch)) knownEpoch = epoch
+                    if (guard.record(vault)) knownEpoch = epoch
                 }
                 verdict
             }
@@ -440,7 +460,7 @@ class AppModel(
         runCatching {
             withContext(io) {
                 val epoch = b.vaultEpoch().toLong()
-                if (epoch > knownEpoch && guard.record(epoch)) knownEpoch = epoch
+                if (epoch > knownEpoch && guard.record(OpenEpochVault(b))) knownEpoch = epoch
             }
         }.onFailure { if (it is CancellationException) throw it }
     }
@@ -453,18 +473,31 @@ class AppModel(
     fun continueAfterRollback() {
         val guard = epochs ?: return
         act({ b ->
-            val floor = guard.deviceEpoch()
+            val vault = OpenEpochVault(b)
+            val floor = guard.deviceEpoch(vault)
             val epoch = b.advanceVaultEpoch((floor ?: 0L).toULong()).toLong()
-            // Mémoire illisible : on repart d'un fichier et d'une clé neufs.
-            if (floor == null) guard.reset()
-            if (guard.record(epoch)) knownEpoch = epoch
+            // Mémoire illisible : nouveau fichier. L'entrée de l'autre emplacement, si elle se lit encore,
+            // est gardée ; sinon elle reste illisible, et son coffre l'annoncera aussi.
+            if (guard.record(vault)) knownEpoch = epoch
         }) { rollback = null }
     }
 
     /** Table du facteur à jour (files, rythme). Sans effet visible ; erreur ignorée (réessayée plus tard). */
-    private suspend fun syncCourier(b: Backend) {
+    private suspend fun syncCourier(b: Backend): Boolean {
         val mode = settings.mode
-        runCatching { withContext(io) { b.syncCourier(mode) } }.onFailure { if (it is CancellationException) throw it }
+        return runCatching { withContext(io) { b.syncCourier(mode) } }
+            .onFailure { if (it is CancellationException) throw it }.isSuccess
+    }
+
+    /**
+     * Redonne au facteur les options de **ce** coffre : il les a oubliées si un autre avait été ouvert
+     * depuis. Seulement une fois qu'il sert ce coffre-ci.
+     */
+    private suspend fun restoreCourierOptions(b: Backend) {
+        val c = courier ?: return
+        c.setWakeToken(settings.wakeToken.ifEmpty { null })
+        runCatching { withContext(io) { c.notifyFast(b.preference(PREF_NOTIFY_FAST) == "1") } }
+            .onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -711,6 +744,12 @@ class AppModel(
 
     /** Supprime un contact, ses clés et ses files. */
     fun deleteContact(contact: String) = act({ it.deleteContact(contact) }) { screen = Screen.Contacts }
+
+    /** Efface l'historique d'une conversation, sur cet appareil seulement. */
+    fun clearHistory(contact: String) = act({ it.clearHistory(contact) }) {}
+
+    /** Efface l'historique d'un groupe, sur cet appareil seulement. */
+    fun clearGroupHistory(group: String) = act({ it.clearGroupHistory(group) }) {}
 
     /** Repousse l'expiration d'un contact inactif. */
     fun postponeExpiry(contact: String) = act({ it.postponeExpiry(contact) }) {
@@ -1257,6 +1296,9 @@ class AppModel(
         it.syncCourier(mode)
     }) { settings = settings.copy(mode = mode) }
 
+    /** Première ouverture d'un coffre : le rythme affiché est gardé, même si l'utilisateur n'y a pas touché. */
+    fun confirmMode() = act({ it.setPreference(PREF_MODE, settings.mode.name) }) { screen = Screen.Contacts }
+
     /** Demande l'exemption d'optimisation de la batterie (écran système). */
     fun requestBatteryExemption() {
         battery?.request()
@@ -1305,12 +1347,15 @@ class AppModel(
 
     /**
      * Active ou non la notification « Nouveau message possible » pour les conversations réglées sur
-     * Rapide. Le réglage vit dans le facteur, seul à pouvoir notifier quand l'application est fermée.
+     * Rapide. Le réglage vit dans le facteur, seul à pouvoir notifier quand l'application est fermée ; le
+     * coffre en garde une copie, redonnée au facteur à chaque ouverture.
      */
     fun setNotifyFast(on: Boolean) {
         val c = courier ?: return
-        touch()
-        scope.launch { notifyFast = withContext(io) { runCatching { c.notifyFast(on) }.getOrNull() } }
+        act({ b ->
+            b.setPreference(PREF_NOTIFY_FAST, if (on) "1" else null)
+            runCatching { c.notifyFast(on) }.getOrNull()
+        }) { notifyFast = it }
     }
 
     // --- Ponts Tor (étape 1 : ponts simples) ---
@@ -1860,6 +1905,7 @@ class AppModel(
         const val MAX_GROUP_NAME = 40
         private const val PREF_LOCK = "lock_secs"
         private const val PREF_NOISE = "noise"
+        private const val PREF_NOTIFY_FAST = "notify_fast"
         private const val PREF_VOICE_OFF = "voice_off"
         private const val PREF_QUEUE_EXPIRY = "queue_expiry"
         private const val PREF_MODE = "courier_mode"
@@ -1885,6 +1931,7 @@ class AppModel(
                 is MessengerException.Relay -> R.string.error_relay
                 is MessengerException.NotAdmin -> R.string.error_not_admin
                 is MessengerException.GroupFull -> R.string.error_group_full
+                is MessengerException.StorageFull -> R.string.error_storage_full
                 is MessengerException.TooManyPending -> R.string.error_too_many_pending
                 is MessengerException.Corrupted -> R.string.error_corrupted
                 is ScreenLockRequiredException -> R.string.error_screen_lock_required

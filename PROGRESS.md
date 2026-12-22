@@ -1921,7 +1921,7 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [x] coffre leurre (vérifié en local) ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
   [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
@@ -1967,3 +1967,23 @@ Test vu en échec avant la correction (150 essais à la même milliseconde).
 Risques sécurité : aucun nouveau ; le mode Rapide montre déjà l'heure de chaque envoi.
 Note : les branches `claude/mod-coffre-leurre`, `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ;
 elles la recevront à la fusion.
+
+## Module 1 — Second coffre (« coffre leurre »), branche `claude/mod-coffre-leurre`
+Statut : vérifié en local, CI et émulateur à faire
+Plan : deux emplacements identiques chez tous ; facteur, notifications, mémoire d'époque et keystore compris ;
+attaque par un programme qui a tous les fichiers ; limites affichées à la création.
+Fichiers touchés : `core/src/{slots,parking,store,courier}.rs`, `core/src/messenger/`, `courier/src/`,
+`ffi/src/`, application Android, `redteam/tests/decoy_vault.rs`, `ffi/tests/two_vaults.rs`.
+Risques sécurité : trace oubliée (trois trouvées, corrigées : RT-25) ; perte d'un coffre au changement ; coffre
+plein bloqué par un contact (corrigé).
+Note : une partie des tests a été écrite en même temps que le code et non vue en échec d'abord ; les mutants
+servent de contrôle.
+Vérifications locales (2026-12-22) : boucle complète verte ; 140 tests Robolectric ; APK de publication conforme,
+50 956 518 octets (+89 Kio par rapport à la partie 1) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
+plantage : `courier_ipc` 22 423 exécutions, `courier_state` 107 707, `vault_slots` 13 023 613. Mutants :
+première série, 60 survivants sur 380 : `pm-core` 47 sur 210 (3 trop longs), `pm-ffi` 10 sur 62, `pm-courier` 3 sur 108.
+Tests ajoutés, puis ces survivants repassés : `pm-courier` 3 sur 3 détectés ; `pm-core`, 11 survivants sur 53, dont deux
+couverts ensuite par un test (`Boxes::settle`, valeur de `EPOCH_START`). Les neuf autres sont sans effet observable
+(tirage au sort inversé, remplissage du fichier déjà complet, bornes de lecture équivalentes, préfixe fixe) ou
+demandent une panne du disque impossible à simuler ici (`store.rs` 245). `pm-ffi` : 6 sur 10 détectés ; les 4 autres (médias et effacement de groupe) sont testés dans `ffi/tests/group_media.rs`,
+que la série ne lançait pas : @FFI2@

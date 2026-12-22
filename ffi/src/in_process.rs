@@ -241,8 +241,19 @@ impl InProcessRelay {
     /// Facteur relié au relais en mémoire, avec son état enregistré éventuel (tests des liaisons :
     /// principal → facteur → relais).
     pub fn courier(&self, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<crate::CourierService> {
+        self.courier_with_boxes(saved, None, now_ms)
+    }
+
+    /// [`InProcessRelay::courier`] avec un dossier de boîtes (plusieurs coffres).
+    pub fn courier_with_boxes(
+        &self,
+        saved: Option<Vec<u8>>,
+        boxes_dir: Option<String>,
+        now_ms: u64,
+    ) -> Arc<crate::CourierService> {
         crate::CourierService::with_network(
             saved,
+            boxes_dir.as_deref(),
             now_ms,
             Box::new(CourierNet {
                 link: *link(self),
@@ -276,7 +287,7 @@ impl PrivateMessenger {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
-        let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
+        let store = Self::create_vault(&vault_dir, &passphrase, None, &device_secret)?;
         Self::with_link(store, link(&relay))
     }
 

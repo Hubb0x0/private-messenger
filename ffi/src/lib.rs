@@ -27,6 +27,7 @@ use pm_core::messenger::{
 };
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
+use pm_core::slots::{self, EPOCH_PREF, Slot};
 use pm_core::store::{Store, StoredGroupMessage, StoredMessage};
 use pm_proto::{CoverRate, QueueLifetime};
 use zeroize::Zeroizing;
@@ -92,6 +93,9 @@ pub enum MessengerError {
     /// Trop de photos ou de vocaux de groupe attendent encore leur départ.
     #[error("trop d'envois en attente")]
     TooManyPending,
+    /// Coffre plein : sa taille est fixe. Effacer des messages ou des photos libère de la place.
+    #[error("coffre plein")]
+    StorageFull,
     /// Coffre ou état incohérent.
     #[error("données corrompues")]
     Corrupted,
@@ -117,6 +121,7 @@ impl From<pm_core::Error> for MessengerError {
             E::NotAdmin => Self::NotAdmin,
             E::GroupFull => Self::GroupFull,
             E::TooManyPending => Self::TooManyPending,
+            E::StorageFull => Self::StorageFull,
             E::Corrupted => Self::Corrupted,
             _ => Self::Internal,
         }
@@ -224,6 +229,8 @@ pub enum Content {
         view_once: bool,
         /// Vue unique déjà ouverte (ou envoyée par nous) : plus aucun contenu dans le coffre.
         opened: bool,
+        /// Vrai si le contenu n'a pas pu être gardé à l'arrivée : le coffre n'avait plus de place.
+        missing: bool,
     },
     /// Changement de la durée des messages éphémères (0 = désactivés).
     EphemeralTimer {
@@ -520,8 +527,33 @@ pub struct PrivateMessenger {
     inner: Mutex<Inner>,
 }
 
+/// Accès exclusif : à la fin, les dates des fichiers du coffre sont neutralisées (elles diraient sinon
+/// lequel des deux emplacements vient de servir, même si l'application est tuée ensuite).
+struct Held<'a>(MutexGuard<'a, Inner>);
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.0
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.store.settle();
+    }
+}
+
 struct Inner {
     store: Store,
+    /// Emplacement de ce coffre (0 ou 1).
+    slot: Slot,
     messenger: Messenger,
     link: Box<dyn MessengerLink>,
     /// Rythme de la dernière table confiée au facteur (`None` : aucune depuis l'ouverture).
@@ -539,10 +571,19 @@ impl std::fmt::Debug for PrivateMessenger {
 /// Préfixe des réglages tenus par la bibliothèque elle-même : l'application ne peut ni les lire ni les
 /// écrire par [`PrivateMessenger::set_preference`].
 const RESERVED_PREF_PREFIX: &str = "vault.";
-/// Époque du coffre (B6, RT-14) : compteur qui avance à chaque effacement volontaire.
-const EPOCH_PREF: &str = "vault.epoch";
 /// Instant (secondes) de la dernière avance de l'époque.
 const EPOCH_AT_PREF: &str = "vault.epoch_at";
+/// Capacité de chaque emplacement, en pages : 64 Mio (8 Mio pour les tests des liaisons).
+const PAGES: u32 = if cfg!(feature = "in-process-relay") {
+    2048
+} else {
+    slots::DEFAULT_PAGES
+};
+/// Place toujours gardée pour l'état et les textes : un huitième de la capacité, au-delà de
+/// ce que des pièces jointes inachevées peuvent occuper (`MAX_INCOMING_BYTES`).
+fn reserved_bytes() -> u64 {
+    u64::from(PAGES / 8).saturating_mul(slots::PAGE)
+}
 /// L'époque avance au plus une fois par jour en l'absence d'effacement.
 const EPOCH_PERIOD_SECS: u64 = 86_400;
 
@@ -638,6 +679,7 @@ fn view(
             },
             view_once: info.view_once(),
             opened: info.view_once() && attachment.is_none(),
+            missing: attachment.is_some_and(<[u8]>::is_empty),
         },
         Body::SetEphemeral { seconds } => Content::EphemeralTimer { seconds: *seconds },
         _ => return None,
@@ -655,7 +697,7 @@ fn view(
 
 impl PrivateMessenger {
     /// Construit sur un lien quelconque (Tor pour l'application ; relais en mémoire pour les tests).
-    fn with_link(store: Store, link: Box<dyn MessengerLink>) -> Result<Arc<Self>> {
+    fn with_link((store, slot): (Store, Slot), link: Box<dyn MessengerLink>) -> Result<Arc<Self>> {
         let messenger = Messenger::load(&store)?;
         // Purge à l'ouverture : un message échu pendant que l'application était fermée ne reste pas
         // dans le coffre jusqu'à la prochaine relève réussie (red team RT-03).
@@ -663,6 +705,7 @@ impl PrivateMessenger {
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
                 store,
+                slot,
                 messenger,
                 link,
                 mode: None,
@@ -671,18 +714,22 @@ impl PrivateMessenger {
         }))
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
-        self.inner.lock().map_err(|_| MessengerError::Internal)
+    fn lock(&self) -> Result<Held<'_>> {
+        self.inner
+            .lock()
+            .map(Held)
+            .map_err(|_| MessengerError::Internal)
     }
 
     /// Verrou, sur un état conforme au coffre : relu si un enregistrement avait échoué (RT-27).
-    fn fresh(&self) -> Result<MutexGuard<'_, Inner>> {
-        let mut inner = self.lock()?;
+    fn fresh(&self) -> Result<Held<'_>> {
+        let mut held = self.lock()?;
+        let inner = &mut *held;
         if inner.stale {
             inner.messenger = Messenger::load(&inner.store)?;
             inner.stale = false;
         }
-        Ok(inner)
+        Ok(held)
     }
 
     /// Relève : chaque message entre dans l'historique avec l'état qui l'a déchiffré, ou pas du tout. Si
@@ -699,7 +746,8 @@ impl PrivateMessenger {
         let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
         let result = poll(&mut i.messenger, &mut link, at);
         let (mut out, failed) = link.into_recorded();
-        let broken = |e: &pm_core::Error| matches!(e, pm_core::Error::Storage);
+        let broken =
+            |e: &pm_core::Error| matches!(e, pm_core::Error::Storage | pm_core::Error::StorageFull);
         let mut unwritten = failed.is_some() || result.as_ref().is_err_and(broken);
         let done = match (failed, result) {
             (Some(e), _) | (None, Err(e)) => Err(e.into()),
@@ -727,23 +775,51 @@ impl PrivateMessenger {
     fn run<T>(&self, op: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
         let mut inner = self.fresh()?;
         let out = op(&mut inner);
+        let inner = &mut *inner;
         inner.messenger.save(&inner.store)?;
         inner.store.purge_expired(now())?;
         out
     }
 
-    fn create_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
+    fn create_vault(
+        dir: &str,
+        passphrase: &[u8],
+        second: Option<&[u8]>,
+        device_secret: &[u8],
+    ) -> Result<(Store, Slot)> {
         let (p, d) = secrets(passphrase, device_secret)?;
-        Ok(Store::create(Path::new(dir), &p, &d, KdfParams::default())?)
+        let second = second
+            .map(|s| Passphrase::new(s).map_err(|_| MessengerError::InvalidInput))
+            .transpose()?;
+        Ok(slots::create(
+            Path::new(dir),
+            &p,
+            second.as_ref(),
+            &d,
+            KdfParams::default(),
+            PAGES,
+        )?)
     }
 
-    fn open_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
+    fn open_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<(Store, Slot)> {
         let (p, d) = secrets(passphrase, device_secret)?;
         // Coffre absent : `Vault`, comme documenté (pas `NotFound`, réservé aux contacts et messages).
-        Store::open(Path::new(dir), &p, &d).map_err(|e| match e {
+        let found = |e| match e {
             pm_core::Error::NotFound => MessengerError::Vault,
             e => e.into(),
-        })
+        };
+        slots::open(Path::new(dir), &p, &d).map_err(found)
+    }
+
+    /// Lien vers le facteur, marqué par ce coffre.
+    fn courier_link(
+        store: &Store,
+        courier: Arc<dyn CourierChannel>,
+    ) -> Result<Box<dyn MessengerLink>> {
+        Ok(Box::new(pm_core::courier::ChannelLink::with_owner(
+            courier::Foreign(courier),
+            pm_courier::Seed::from_bytes(&*slots::secret_pref(store, slots::COURIER_PREF)?),
+        )))
     }
 }
 
@@ -785,7 +861,10 @@ impl<'a> Durable<'a> {
     }
 
     fn unwritten(&mut self, e: pm_core::Error) -> pm_core::Error {
-        self.failed = Some(pm_core::Error::Storage);
+        self.failed = Some(match e {
+            pm_core::Error::StorageFull => pm_core::Error::StorageFull,
+            _ => pm_core::Error::Storage,
+        });
         e
     }
 }
@@ -820,9 +899,10 @@ impl RelayLink for Durable<'_> {
             let mut recorded = Vec::new();
             for e in events.iter().cloned() {
                 // Toute erreur ici annule la transaction : rien n'est acquitté.
-                if let Some(e) =
-                    record_event(store, state, e, at).map_err(|_| pm_core::Error::Storage)?
-                {
+                if let Some(e) = record_event(store, state, e, at).map_err(|e| match e {
+                    MessengerError::StorageFull => pm_core::Error::StorageFull,
+                    _ => pm_core::Error::Storage,
+                })? {
                     recorded.push(e);
                 }
             }
@@ -909,6 +989,14 @@ impl Inner {
 }
 
 impl Inner {
+    /// Refuse une pièce jointe qui entamerait la réserve du coffre, avant tout envoi.
+    fn room_for(&self, len: usize) -> Result<()> {
+        if !has_room(&self.store, len)? {
+            return Err(MessengerError::StorageFull);
+        }
+        Ok(())
+    }
+
     /// Messages encore présents d'une conversation, sans auteur (chaîne vide).
     fn conversation(&self, contact: &ContactId) -> Result<Vec<(String, MessageView)>> {
         Ok(self
@@ -990,6 +1078,25 @@ fn record_group(
 }
 
 /// Traduit un événement et tient l'historique à jour.
+/// Contenu d'une pièce jointe reçue, ou rien (mention « non gardé ») si le ranger entamait la réserve :
+/// un contact qui remplit le coffre de photos ne doit pas empêcher les messages des autres d'arriver.
+fn kept(store: &Store, data: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(if has_room(store, data.len())? {
+        data
+    } else {
+        drop(Zeroizing::new(data));
+        Vec::new()
+    })
+}
+
+/// Vrai si `len` octets de plus laissent la réserve entière.
+fn has_room(store: &Store, len: usize) -> Result<bool> {
+    let needed = u64::try_from(len)
+        .unwrap_or(u64::MAX)
+        .saturating_add(reserved_bytes());
+    Ok(store.free_bytes()? >= needed)
+}
+
 fn record_event(
     store: &Store,
     messenger: &Messenger,
@@ -1073,6 +1180,7 @@ fn record_event(
             header,
             data,
         } => {
+            let data = kept(store, data)?;
             let Some(v) = view(&header, false, at, Some(&data)) else {
                 return Ok(None);
             };
@@ -1131,7 +1239,17 @@ fn record_event(
             sender,
             header,
             data,
-        } => return record_group(store, messenger, group, sender, header, Some(data), at),
+        } => {
+            return record_group(
+                store,
+                messenger,
+                group,
+                sender,
+                header,
+                Some(kept(store, data)?),
+                at,
+            );
+        }
         Event::GroupMembersChanged { group } => MessengerEvent::GroupMembersChanged {
             group: hex(group.as_bytes()),
         },
@@ -1167,9 +1285,80 @@ impl PrivateMessenger {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
-        let store = Self::create_vault(&vault_dir, &passphrase, &device_secret)?;
-        let link = pm_core::courier::ChannelLink::new(courier::Foreign(courier));
-        Self::with_link(store, Box::new(link))
+        let made = Self::create_vault(&vault_dir, &passphrase, None, &device_secret)?;
+        let link = Self::courier_link(&made.0, courier)?;
+        Self::with_link(made, link)
+    }
+
+    /// [`PrivateMessenger::create`], avec un **second coffre** indépendant (autre identité, autres
+    /// contacts) ouvert par `second`, une autre phrase de passe. Rend le premier. C'est le seul moment où
+    /// un second coffre peut être créé. Rien, dans les fichiers ni dans l'un des coffres, ne dit qu'il
+    /// existe.
+    #[uniffi::constructor]
+    pub fn create_two(
+        vault_dir: String,
+        passphrase: Vec<u8>,
+        second: Vec<u8>,
+        device_secret: Vec<u8>,
+        courier: Arc<dyn CourierChannel>,
+    ) -> Result<Arc<Self>> {
+        let (passphrase, second, device_secret) = (
+            Zeroizing::new(passphrase),
+            Zeroizing::new(second),
+            Zeroizing::new(device_secret),
+        );
+        let made = Self::create_vault(&vault_dir, &passphrase, Some(&second), &device_secret)?;
+        let link = Self::courier_link(&made.0, courier)?;
+        Self::with_link(made, link)
+    }
+
+    /// Époque de ce coffre, scellée par lui, à garder par l'appareil dans l'entrée [`Self::slot`]. Illisible
+    /// sans ce coffre : l'appareil ne sait pas si l'autre entrée sert.
+    pub fn epoch_entry(&self) -> Result<Vec<u8>> {
+        let inner = self.lock()?;
+        let epoch = read_counter(&inner.store, EPOCH_PREF)?;
+        Ok(slots::seal_epoch(&inner.store, epoch)?)
+    }
+
+    /// Époque d'une entrée rendue par [`Self::epoch_entry`] de ce coffre ; `None` pour toute autre.
+    pub fn read_epoch_entry(&self, entry: Vec<u8>) -> Result<Option<u64>> {
+        Ok(slots::unseal_epoch(&self.lock()?.store, &entry)?)
+    }
+
+    /// Vrai si l'appareil a déjà dû retenir une époque de ce coffre (faux à sa toute première ouverture).
+    pub fn epoch_noted(&self) -> Result<bool> {
+        Ok(self.lock()?.store.pref(EPOCH_AT_PREF)?.is_some())
+    }
+
+    /// Efface, sur cet appareil seulement, l'historique d'une conversation (la conversation reste) : seul
+    /// moyen de rendre de la place à un coffre de taille fixe sans supprimer le contact.
+    pub fn clear_history(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            i.messenger.ephemeral(&c)?;
+            i.store.delete_conversation(&c)?;
+            bump_epoch(&i.store, 0, now())?;
+            Ok(())
+        })
+    }
+
+    /// [`PrivateMessenger::clear_history`] pour un groupe.
+    pub fn clear_group_history(&self, group: String) -> Result<()> {
+        let g = group_id(&group)?;
+        self.run(|i| {
+            i.messenger.group_members(&g)?;
+            i.store.delete_group_history(&g)?;
+            bump_epoch(&i.store, 0, now())?;
+            Ok(())
+        })
+    }
+
+    /// Emplacement de ce coffre (0 ou 1) : choisit la mémoire d'époque de l'appareil à comparer.
+    pub fn slot(&self) -> Result<u8> {
+        Ok(match self.lock()?.slot {
+            Slot::A => 0,
+            Slot::B => 1,
+        })
     }
 
     /// Ouvre un coffre existant (réseau par le facteur, comme [`PrivateMessenger::create`]).
@@ -1183,9 +1372,9 @@ impl PrivateMessenger {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
-        let store = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
-        let link = pm_core::courier::ChannelLink::new(courier::Foreign(courier));
-        Self::with_link(store, Box::new(link))
+        let made = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
+        let link = Self::courier_link(&made.0, courier)?;
+        Self::with_link(made, link)
     }
 
     /// Confie au facteur la table des files et le rythme (au déverrouillage, après chaque changement de
@@ -1441,6 +1630,7 @@ impl PrivateMessenger {
     ) -> Result<String> {
         let c = contact_id(&contact)?;
         self.run(|i| {
+            i.room_for(data.len())?;
             let out = OutgoingAttachment {
                 kind: kind.into(),
                 mime: &mime,
@@ -1929,6 +2119,7 @@ impl PrivateMessenger {
     ) -> Result<String> {
         let g = group_id(&group)?;
         self.run(|i| {
+            i.room_for(data.len())?;
             // Les boîtes des membres sont confiées au facteur juste avant l'envoi, pour trois jours.
             i.messenger.open_group_spread(&g, now())?;
             if let Some(mode) = i.mode {

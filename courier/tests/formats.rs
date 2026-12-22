@@ -68,6 +68,7 @@ fn table(n: usize) -> Table {
             .collect(),
         renew_mean_ms: 3_600_000,
         decoy_pauses: 2,
+        owner: Seed::from_bytes(&[8; 32]),
     }
 }
 
@@ -108,6 +109,9 @@ fn requests() -> Vec<Request> {
             send_id: SendId::from_bytes([6; 32]),
         },
         Request::Spares,
+        Request::Claim {
+            owner: Seed::from_bytes(&[8; 32]),
+        },
         Request::Room {
             send_id: SendId::from_bytes([6; 32]),
         },
@@ -233,7 +237,10 @@ fn tables_are_bounded_and_without_duplicates() {
     t.renew_mean_ms = 1_000;
     assert!(Request::SetTable(t).encode().is_err());
     let mut bytes = Request::SetTable(table(1)).encode().unwrap();
-    *bytes.last_mut().unwrap() = 9;
+    // La marque du coffre (32 octets) suit les pauses leurres.
+    let at = bytes.len() - 33;
+    assert_eq!(bytes[at], 2);
+    bytes[at] = 9;
     assert!(
         Request::decode(&bytes).is_err(),
         "pauses leurres hors bornes"
@@ -376,7 +383,13 @@ fn fuzz_seeds_are_accepted_by_the_current_formats() {
             sequence.extend_from_slice(&u16::try_from(message.len()).unwrap().to_be_bytes());
             sequence.extend_from_slice(message);
         }
+        let claim = Request::Claim {
+            owner: Seed::from_bytes(&[8; 32]),
+        }
+        .encode()
+        .unwrap();
         let mut courier = pm_courier::Courier::new();
+        assert_eq!(courier.handle(&mut Down, &claim, 0), [IPC_VERSION, 0x81]);
         assert_eq!(
             courier.handle(&mut Down, &set_table, 0),
             [IPC_VERSION, 0x81]
@@ -438,4 +451,14 @@ fn spare_seeds_are_bounded_and_reserved_to_spread_queues() {
     bytes[count] = 5;
     bytes.splice(count + 1..count + 1, SEED);
     assert!(Request::decode(&bytes).is_err());
+}
+
+/// La graine sert de clé de mise de côté : les octets rendus sont exactement ceux reçus. Son affichage de
+/// débogage annonce qu'elle est masquée et ne contient aucun octet.
+#[test]
+fn a_seed_gives_back_its_exact_bytes_and_says_it_is_masked() {
+    let bytes: [u8; 32] = std::array::from_fn(|i| u8::try_from(i).unwrap() ^ 0x5A);
+    let seed = Seed::from_bytes(&bytes);
+    assert_eq!(seed.bytes(), &bytes);
+    assert_eq!(format!("{seed:?}"), "Seed(<masqué>)");
 }

@@ -40,6 +40,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.Content
+import uniffi.pm_ffi.MessageView
+import uniffi.pm_ffi.MessengerException
 
 @RunWith(RobolectricTestRunner::class)
 // API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
@@ -692,7 +694,7 @@ class AppTest {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
             id, false, 1_700_000_000uL, null, null, null,
-            Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes, false, false),
+            Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, bytes, false, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
         state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
@@ -775,7 +777,7 @@ class AppTest {
         val id = state.nextId()
         val message = uniffi.pm_ffi.MessageView(
             id, false, 1_700_000_000uL, null, null, null,
-            Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data, false, false),
+            Content.Attachment(AttachmentType.VOICE, AppModel.VOICE_MIME, null, data, false, false, false),
         )
         state.histories.getOrPut(contact) { mutableListOf() } += message
         state.events += uniffi.pm_ffi.MessengerEvent.Message(contact, message)
@@ -1346,7 +1348,7 @@ class AppTest {
         // Comme le cœur : ni l'événement ni l'historique ne portent le contenu d'une vue unique.
         val message = uniffi.pm_ffi.MessageView(
             id, false, 1_700_000_000uL, null, null, null,
-            Content.Attachment(kind, mime, null, ByteArray(0), true, false),
+            Content.Attachment(kind, mime, null, ByteArray(0), true, false, false),
         )
         state.once[id] = bytes
         state.histories.getOrPut(contact) { mutableListOf() } += message
@@ -1925,7 +1927,7 @@ class AppTest {
         val id = state.nextId()
         val mime = if (kind == AttachmentType.VOICE) AppModel.VOICE_MIME else "image/jpeg"
         // Comme le cœur : une vue unique n'est jamais rendue avec l'historique.
-        val content = Content.Attachment(kind, mime, null, if (once) ByteArray(0) else data, once, false)
+        val content = Content.Attachment(kind, mime, null, if (once) ByteArray(0) else data, once, false, false)
         if (once) state.once[id] = data
         val message = uniffi.pm_ffi.MessageView(id, false, 1_700_000_000uL, null, null, null, content)
         state.groups.getValue(group).history += uniffi.pm_ffi.GroupMessageView("Bob", message)
@@ -2076,6 +2078,7 @@ class AppTest {
 
     private companion object {
         const val PASS = "cheval correct pile agrafe"
+        const val SECOND = "autre coffre tout aussi long"
         const val RELAY = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz234567.onion:5223"
         const val OTHER_RELAY = "234567abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.onion:5223"
         const val WAKE_RELAY = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba765432.onion:5224"
@@ -2090,12 +2093,12 @@ class AppTest {
     fun an_old_copy_of_the_vault_is_announced_at_unlock() {
         onboard()
         assertNull(model.rollback)
-        val first = app.epochs.deviceEpoch()!!
+        val first = deviceEpoch()!!
         assertEquals(app.factory.state.epoch.toLong(), first)
         val contact = addContact()
         rule.runOnUiThread { model.deleteContact(contact) }
         rule.waitForIdle()
-        val seen = app.epochs.deviceEpoch()!!
+        val seen = deviceEpoch()!!
         assertTrue("la suppression fait avancer l'époque retenue", seen > first)
         click("lock")
 
@@ -2104,7 +2107,7 @@ class AppTest {
         type("passphrase", PASS)
         click("unlock")
         rule.onNodeWithTag("rollback-text").assertTextContains("ancienne copie", substring = true)
-        assertEquals("rien n'est retenu avant le choix", seen, app.epochs.deviceEpoch())
+        assertEquals("rien n'est retenu avant le choix", seen, deviceEpoch())
         // Refermer est proposé, et l'avertissement revient à l'ouverture suivante.
         click("rollback-lock")
         assertFalse(model.unlocked)
@@ -2113,13 +2116,15 @@ class AppTest {
         click("rollback-continue")
         rule.onNodeWithTag("rollback-text").assertDoesNotExist()
         assertTrue(app.factory.state.epoch.toLong() > seen)
-        assertEquals(app.factory.state.epoch.toLong(), app.epochs.deviceEpoch())
+        assertEquals(app.factory.state.epoch.toLong(), deviceEpoch())
         click("lock")
         type("passphrase", PASS)
         click("unlock")
         assertNull(model.rollback)
         rule.onNodeWithTag("rollback-text").assertDoesNotExist()
     }
+
+    private fun deviceEpoch(): Long? = app.epochs.deviceEpoch(OpenEpochVault(FakeBackend(state)))
 
     /** B6 : la trace de l'appareil a disparu alors que le coffre a déjà une époque — autre avertissement. */
     @Test
@@ -2132,6 +2137,135 @@ class AppTest {
         rule.onNodeWithTag("rollback-text").assertTextContains("ne retrouve plus la trace", substring = true)
         click("rollback-continue")
         assertNull(model.rollback)
-        assertEquals(app.factory.state.epoch.toLong(), app.epochs.deviceEpoch())
+        assertEquals(app.factory.state.epoch.toLong(), deviceEpoch())
+    }
+
+    // --- Second coffre (module « coffre leurre ») ---
+
+    private fun onboardTwo(second: String = SECOND, confirm: String = second) {
+        type("passphrase", PASS)
+        type("confirm", PASS)
+        type("relay", RELAY)
+        click("second-vault")
+        type("second", second)
+        type("second-confirm", confirm)
+        click("create")
+    }
+
+    @Test
+    fun a_second_vault_is_off_by_default_and_its_limits_are_written_before_the_choice() {
+        rule.onNodeWithTag("second-vault").performScrollTo().assertIsOff()
+        rule.onNodeWithTag("second-vault-text").assertDoesNotExist()
+        click("second-vault")
+        for (limit in listOf("Un seul coffre reçoit", "deux dates différentes", "prouver", "n'efface")) {
+            rule.onNodeWithTag("second-vault-text").assertTextContains(limit, substring = true)
+        }
+    }
+
+    @Test
+    fun a_second_vault_needs_its_own_passphrase_and_every_buffer_is_wiped() {
+        onboardTwo(second = PASS)
+        rule.onNodeWithTag("error").assertTextContains("différentes", substring = true)
+        click("second-vault")
+        onboardTwo(confirm = "autre phrase de passe")
+        rule.onNodeWithTag("error").assertTextContains("diffèrent", substring = true)
+        click("second-vault")
+        onboardTwo(second = "court")
+        rule.onNodeWithTag("error").assertTextContains("12 caractères", substring = true)
+        assertTrue(app.factory.received.isEmpty())
+        click("second-vault")
+        onboardTwo()
+        assertTrue(model.unlocked)
+        assertEquals(2, app.factory.received.size)
+        assertTrue(app.factory.received.all { b -> b.all { it == 0.toByte() } })
+    }
+
+    /** Ouvrir l'autre coffre ne montre rien du premier, ne déclenche aucune alerte, et chacun garde ses options. */
+    @Test
+    fun each_vault_opens_alone_with_its_own_options_and_epoch() {
+        onboardTwo()
+        click("rhythm-done")
+        addContact()
+        rule.runOnUiThread { model.setNotifyFast(true) }
+        rule.waitForIdle()
+        state.prefs["wake_token"] = "jeton-du-premier"
+        val settingsText = secondVaultText()
+        click("lock")
+
+        repeat(2) {
+            type("passphrase", SECOND)
+            click("unlock")
+            assertTrue(model.unlocked)
+            if (model.screen is Screen.Rhythm) click("rhythm-done")
+            assertNull("aucune alerte", model.rollback)
+            assertTrue(model.contacts.isEmpty())
+            assertEquals("", model.settings.relay)
+            assertFalse(app.courier.notifyFast)
+            assertNull(app.courier.tokens.last())
+            assertEquals("même texte dans les deux", settingsText, secondVaultText())
+            click("lock")
+
+            type("passphrase", PASS)
+            click("unlock")
+            assertNull(model.rollback)
+            assertEquals(1, model.contacts.size)
+            assertTrue(app.courier.notifyFast)
+            assertEquals("jeton-du-premier", app.courier.tokens.last())
+            click("lock")
+        }
+        // L'ancienne copie d'un des deux se voit toujours.
+        app.factory.second.epoch -= 1uL
+        type("passphrase", SECOND)
+        click("unlock")
+        assertEquals(EpochVerdict.OLD_COPY, model.rollback)
+    }
+
+    /** RT-25 : qui ouvre un coffre ne voit pas, à ses réglages, s'il a été créé en premier ou en second. */
+    @Test
+    fun both_vaults_end_up_with_the_same_kinds_of_settings() {
+        onboardTwo()
+        click("rhythm-done")
+        click("lock")
+        type("passphrase", SECOND)
+        click("unlock")
+        click("rhythm-done")
+        rule.runOnUiThread { model.setRelay(RELAY) }
+        rule.waitForIdle()
+        click("lock")
+        val second = app.factory.second
+        assertEquals(state.prefs, second.prefs)
+        assertEquals(state.relays, second.relays)
+        assertEquals(state.rotation, second.rotation)
+        // Le rythme n'est demandé qu'une fois.
+        type("passphrase", SECOND)
+        click("unlock")
+        assertEquals(Screen.Contacts, model.screen)
+    }
+
+    private fun secondVaultText(): String {
+        rule.runOnUiThread { model.show(Screen.Settings) }
+        rule.waitForIdle()
+        val node = rule.onNodeWithTag("second-vault-settings").fetchSemanticsNode()
+        val text = node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString()
+        rule.runOnUiThread { model.show(Screen.Contacts) }
+        rule.waitForIdle()
+        return text
+    }
+
+    @Test
+    fun a_full_vault_is_explained_and_a_history_can_be_cleared_here() {
+        onboard()
+        val contact = addContact()
+        val lost = Content.Attachment(AttachmentType.IMAGE, "image/jpeg", null, ByteArray(0), false, false, true)
+        state.histories.getOrPut(contact) { mutableListOf() } += MessageView("p1", false, 1uL, null, null, null, lost)
+        rule.runOnUiThread { model.show(Screen.Conversation(contact)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("attachment-missing").assertTextContains("coffre est plein", substring = true)
+        rule.onNodeWithTag("image-open").assertDoesNotExist()
+        rule.runOnUiThread { model.clearHistory(contact) }
+        rule.waitForIdle()
+        assertTrue(model.history.isEmpty())
+        assertEquals(1, state.contacts.size)
+        assertTrue(AppModel.describe({ id, _ -> app.getString(id) }, MessengerException.StorageFull()).contains("plein"))
     }
 }

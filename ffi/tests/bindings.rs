@@ -253,20 +253,22 @@ fn the_vault_epoch_advances_on_deletions_and_is_not_a_preference() {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let alice = user(&dirs[0], &relay);
     let bob = user(&dirs[1], &relay);
-    assert_eq!(alice.vault_epoch().unwrap(), 0);
+    // Départ tiré au sort (module « coffre leurre ») : le nombre ne dit rien de l'âge du coffre.
+    let start = alice.vault_epoch().unwrap();
+    assert!(start >= 1 << 32);
     let (b, _) = connect(&alice, &bob);
-    assert_eq!(alice.vault_epoch().unwrap(), 0);
+    assert_eq!(alice.vault_epoch().unwrap(), start);
 
     alice.renew_all_queues().unwrap();
-    assert_eq!(alice.vault_epoch().unwrap(), 1);
+    assert_eq!(alice.vault_epoch().unwrap(), start + 1);
     alice.delete_contact(b).unwrap();
-    assert_eq!(alice.vault_epoch().unwrap(), 2);
+    assert_eq!(alice.vault_epoch().unwrap(), start + 2);
 
     // Une fois par jour au plus : vient d'avancer, donc rien.
-    assert_eq!(alice.touch_vault_epoch().unwrap(), 2);
+    assert_eq!(alice.touch_vault_epoch().unwrap(), start + 2);
     // Reprise après un avertissement : au-delà de l'époque connue de l'appareil.
-    assert_eq!(alice.advance_vault_epoch(7).unwrap(), 8);
-    assert_eq!(alice.advance_vault_epoch(0).unwrap(), 9);
+    assert_eq!(alice.advance_vault_epoch(start + 7).unwrap(), start + 8);
+    assert_eq!(alice.advance_vault_epoch(0).unwrap(), start + 9);
 
     assert!(
         alice
@@ -274,7 +276,7 @@ fn the_vault_epoch_advances_on_deletions_and_is_not_a_preference() {
             .is_err()
     );
     assert!(alice.preference("vault.epoch".into()).is_err());
-    assert_eq!(alice.vault_epoch().unwrap(), 9);
+    assert_eq!(alice.vault_epoch().unwrap(), start + 9);
 
     drop(alice);
     let alice = PrivateMessenger::open_in_process(
@@ -284,7 +286,7 @@ fn the_vault_epoch_advances_on_deletions_and_is_not_a_preference() {
         Arc::clone(&relay),
     )
     .unwrap();
-    assert_eq!(alice.vault_epoch().unwrap(), 9);
+    assert_eq!(alice.vault_epoch().unwrap(), start + 9);
 }
 
 /// Sauvegarde chiffrée par la liaison : l'historique durable sort dans un fichier illisible sans la
