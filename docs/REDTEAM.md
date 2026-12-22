@@ -41,6 +41,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
+| RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -712,6 +713,19 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-27 — Un message reçu pendant que le stockage est plein est perdu (haute, corrigé)
+
+Trouvé par cargo-mutants (2026-12-22) : un mutant du module « coffre leurre » survivait, le test écrit pour lui a
+montré la perte. Présent aussi sans ce module.
+- **Scénario** : le téléphone n'a plus de place, ou la base refuse une écriture. La relève déchiffre un message ;
+  l'enregistrement, atomique, échoue et le blob n'est pas acquitté (M1). Mais l'état de déchiffrement avait avancé **en
+  mémoire**. Dès que le stockage revenait, cet état était enregistré ; le blob relu passait pour un doublon, était
+  acquitté, et le message disparaissait sans avertissement. Même chose dans un groupe. Un contact qui remplit le
+  stockage par des photos pouvait provoquer la situation.
+- **Correction** : après un échec d'écriture, l'état en mémoire est abandonné et relu dans le coffre avant toute
+  autre opération, exactement comme après un arrêt brutal ; la relève en cours n'enregistre et n'acquitte plus rien.
+- **Reste** : un message non relevé avant sa durée de vie sur le relais est perdu, stockage plein ou non.
 
 ### RT-26 — Ponts illisibles : retour silencieux à une connexion directe (haute, corrigé)
 

@@ -255,6 +255,51 @@ fn m1_a_crash_right_after_an_acknowledgement_loses_no_group_message() {
     assert_eq!(texts, ["un", "deux", "trois"]);
 }
 
+/// RT-27 — Le stockage refuse les écritures (téléphone plein) pendant une relève. L'état de déchiffrement
+/// avançait quand même en mémoire : à la relève suivante, le message, pris pour un doublon, était
+/// acquitté et perdu. Rien ne doit se perdre, dans une conversation comme dans un groupe.
+#[test]
+fn rt27_a_storage_failure_during_a_poll_loses_no_message() {
+    let relay = InProcessRelay::new().unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (user(da.path(), &relay), user(db.path(), &relay));
+    let (bob, alice) = connect(&a, &b);
+    b.share_group_key(alice.clone(), RELAY.into(), "Bob".into())
+        .unwrap();
+    a.poll().unwrap();
+    let g = a.create_group(RELAY.into(), "Alice".into()).unwrap();
+    a.add_member(g.clone(), bob.clone()).unwrap();
+    b.poll().unwrap();
+    a.poll().unwrap();
+    // Un dossier à la place du journal de la base : plus aucune écriture n'est possible.
+    let journal = db
+        .path()
+        .join(format!("{}-journal", pm_core::store::DB_FILE));
+    for round in ["un", "deux"] {
+        a.send_text(bob.clone(), round.into(), None).unwrap();
+        a.send_group_text(g.clone(), round.into(), None).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        for _ in 0..2 {
+            assert!(b.poll().is_err());
+        }
+        assert!(b.handle_wake().is_err());
+        std::fs::remove_dir(&journal).unwrap();
+        b.poll().unwrap();
+    }
+    assert_eq!(texts_of(&b.history(alice.clone()).unwrap()), ["un", "deux"]);
+    let in_group: Vec<_> = b
+        .group_history(g.clone())
+        .unwrap()
+        .into_iter()
+        .map(|m| m.message)
+        .collect();
+    assert_eq!(texts_of(&in_group), ["un", "deux"]);
+    // La conversation continue dans les deux sens.
+    b.send_text(alice, "reçu".into(), None).unwrap();
+    b.send_group_text(g, "reçu".into(), None).unwrap();
+    assert_eq!(a.poll().unwrap().len(), 2);
+}
+
 /// Coffre altéré hors ligne (adversaire qui a accès aux fichiers, A3) : un octet modifié n'importe où
 /// dans la base, ou une base tronquée, ne donne jamais un état **différent** accepté (ni panique) :
 /// SQLCipher authentifie chaque page lue, l'instantané a sa propre empreinte. Une page jamais lue (page

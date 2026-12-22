@@ -2333,3 +2333,10 @@ Option la plus prudente : quand des ponts sont exigés mais illisibles, l'applic
 jusqu'à ce que l'utilisateur les saisisse de nouveau ou les retire. Coût : plus de messages tant qu'il n'a pas ouvert
 les réglages. Alternative écartée : se connecter directement en affichant un avertissement ; l'adresse serait déjà
 vue au moment où il le lit.
+
+## Échec d'écriture pendant une relève : on repart du coffre (RT-27, 2026-12-22)
+
+Deux solutions : garder en mémoire les messages non enregistrés pour réessayer, ou abandonner l'état en mémoire. La
+seconde est retenue : elle ramène à l'arrêt brutal, déjà conçu et testé (M1), et ne dépend pas de la survie du
+processus. Coût : une relecture de l'état. Le test remplace le journal de la base par un dossier pour faire échouer
+les écritures ; aucun point d'entrée de test n'est ajouté au code.

@@ -526,6 +526,8 @@ struct Inner {
     link: Box<dyn MessengerLink>,
     /// Rythme de la dernière table confiée au facteur (`None` : aucune depuis l'ouverture).
     mode: Option<CourierMode>,
+    /// Vrai : la mémoire est en avance sur le coffre, à relire avant toute autre opération (RT-27).
+    stale: bool,
 }
 
 impl std::fmt::Debug for PrivateMessenger {
@@ -664,6 +666,7 @@ impl PrivateMessenger {
                 messenger,
                 link,
                 mode: None,
+                stale: false,
             }),
         }))
     }
@@ -672,11 +675,57 @@ impl PrivateMessenger {
         self.inner.lock().map_err(|_| MessengerError::Internal)
     }
 
+    /// Verrou, sur un état conforme au coffre : relu si un enregistrement avait échoué (RT-27).
+    fn fresh(&self) -> Result<MutexGuard<'_, Inner>> {
+        let mut inner = self.lock()?;
+        if inner.stale {
+            inner.messenger = Messenger::load(&inner.store)?;
+            inner.stale = false;
+        }
+        Ok(inner)
+    }
+
+    /// Relève : chaque message entre dans l'historique avec l'état qui l'a déchiffré, ou pas du tout. Si
+    /// le coffre refuse une écriture (stockage plein), l'état en mémoire est abandonné, comme par un
+    /// arrêt brutal : le blob, non acquitté, sera déchiffré à nouveau. Le garder ferait prendre ce
+    /// message pour un doublon, puis l'acquitter : il serait perdu (red team RT-27).
+    fn receive(
+        &self,
+        poll: impl FnOnce(&mut Messenger, &mut Durable<'_>, u64) -> pm_core::Result<Vec<Event>>,
+    ) -> Result<Vec<MessengerEvent>> {
+        let mut inner = self.fresh()?;
+        let i = &mut *inner;
+        let at = now();
+        let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
+        let result = poll(&mut i.messenger, &mut link, at);
+        let (mut out, failed) = link.into_recorded();
+        let broken = |e: &pm_core::Error| matches!(e, pm_core::Error::Storage);
+        let mut unwritten = failed.is_some() || result.as_ref().is_err_and(broken);
+        let done = match (failed, result) {
+            (Some(e), _) | (None, Err(e)) => Err(e.into()),
+            (None, Ok(events)) => i
+                .record_all(events, at)
+                .map(|e| out.extend(e))
+                .inspect_err(|_| unwritten = true),
+        };
+        i.stale = true;
+        if !unwritten {
+            i.messenger.save(&i.store)?;
+            i.stale = false;
+        }
+        i.store.purge_expired(now())?;
+        match done {
+            // Une partie de la relève est déjà enregistrée : elle est rendue, la suite reprendra.
+            Err(e) if out.is_empty() => Err(e),
+            _ => Ok(out),
+        }
+    }
+
     /// Exécute une opération puis enregistre l'état, qu'elle ait réussi ou non (une opération qui
     /// échoue peut avoir avancé l'état : file créée, ratchet, file d'attente hors ligne), et purge les
     /// messages échus même si l'opération a échoué (relais injoignable : red team RT-03).
     fn run<T>(&self, op: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
-        let mut inner = self.lock()?;
+        let mut inner = self.fresh()?;
         let out = op(&mut inner);
         inner.messenger.save(&inner.store)?;
         inner.store.purge_expired(now())?;
@@ -705,6 +754,8 @@ struct Durable<'a> {
     store: &'a Store,
     /// Relève : instant de la relève et événements déjà enregistrés dans l'historique (M1).
     recording: Option<(u64, Vec<MessengerEvent>)>,
+    /// Un enregistrement a échoué : plus rien n'est enregistré ni acquitté par cette relève (RT-27).
+    failed: Option<pm_core::Error>,
 }
 
 impl<'a> Durable<'a> {
@@ -713,6 +764,7 @@ impl<'a> Durable<'a> {
             link,
             store,
             recording: None,
+            failed: None,
         }
     }
 
@@ -722,12 +774,19 @@ impl<'a> Durable<'a> {
             link,
             store,
             recording: Some((at, Vec::new())),
+            failed: None,
         }
     }
 
-    /// Événements déjà enregistrés pendant la relève.
-    fn into_recorded(self) -> Vec<MessengerEvent> {
-        self.recording.map(|(_, out)| out).unwrap_or_default()
+    /// Événements déjà enregistrés pendant la relève, et l'erreur d'enregistrement s'il y en a eu une.
+    fn into_recorded(self) -> (Vec<MessengerEvent>, Option<pm_core::Error>) {
+        let out = self.recording.map(|(_, out)| out).unwrap_or_default();
+        (out, self.failed)
+    }
+
+    fn unwritten(&mut self, e: pm_core::Error) -> pm_core::Error {
+        self.failed = Some(pm_core::Error::Storage);
+        e
     }
 }
 
@@ -742,7 +801,7 @@ impl RelayLink for Durable<'_> {
     }
 
     fn checkpoint(&mut self, state: &Messenger) -> pm_core::Result<()> {
-        state.save(self.store)
+        state.save(self.store).map_err(|e| self.unwritten(e))
     }
 
     /// Relecture indépendante, M1 : les messages reçus entrent dans l'historique dans la même
@@ -750,7 +809,10 @@ impl RelayLink for Durable<'_> {
     /// brutal ne perd donc aucun message, et n'en double aucun : soit tout est écrit (le blob relu
     /// sera rejeté comme doublon), soit rien (il sera déchiffré à nouveau).
     fn deliver(&mut self, state: &Messenger, events: &mut Vec<Event>) -> pm_core::Result<()> {
-        let Some((at, out)) = self.recording.as_mut() else {
+        if self.failed.is_some() {
+            return Err(pm_core::Error::Storage);
+        }
+        let Some((at, _)) = &self.recording else {
             return Ok(());
         };
         let (store, at) = (self.store, *at);
@@ -766,9 +828,15 @@ impl RelayLink for Durable<'_> {
             }
             state.save(store)?;
             Ok(recorded)
-        })?;
+        });
+        let recorded = match recorded {
+            Ok(r) => r,
+            Err(e) => return Err(self.unwritten(e)),
+        };
         events.clear();
-        out.extend(recorded);
+        if let Some((_, out)) = self.recording.as_mut() {
+            out.extend(recorded);
+        }
         Ok(())
     }
 
@@ -1240,37 +1308,13 @@ impl PrivateMessenger {
 
     /// Relève toutes les files ; tient l'historique à jour et renvoie les événements.
     pub fn poll(&self) -> Result<Vec<MessengerEvent>> {
-        self.run(|i| {
-            let at = now();
-            let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
-            let result = i.messenger.poll(&mut link, at);
-            let mut out = link.into_recorded();
-            match result {
-                Ok(events) => out.extend(i.record_all(events, at)?),
-                // Une partie de la relève est déjà enregistrée : elle est rendue, la suite reprendra.
-                Err(_) if !out.is_empty() => {}
-                Err(e) => return Err(e.into()),
-            }
-            Ok(out)
-        })
+        self.receive(|m, link, at| m.poll(link, at))
     }
 
     /// Un réveil (push UnifiedPush) est arrivé : **relève normale, rien d'autre** (règle A4).
     /// Aucun paramètre : la charge utile du push n'est jamais transmise au cœur.
     pub fn handle_wake(&self) -> Result<Vec<MessengerEvent>> {
-        self.run(|i| {
-            let at = now();
-            let mut link = Durable::recording(i.link.as_mut(), &i.store, at);
-            let result = i.messenger.handle_wake(&mut link, at);
-            let mut out = link.into_recorded();
-            match result {
-                Ok(events) => out.extend(i.record_all(events, at)?),
-                // Une partie de la relève est déjà enregistrée : elle est rendue, la suite reprendra.
-                Err(_) if !out.is_empty() => {}
-                Err(e) => return Err(e.into()),
-            }
-            Ok(out)
-        })
+        self.receive(|m, link, at| m.handle_wake(link, at))
     }
 
     /// Active (ou renouvelle, avec une nouvelle adresse) les réveils groupés : inscription via Tor sur

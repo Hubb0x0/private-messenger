@@ -1953,3 +1953,9 @@ Fichiers touchés : `SavedBridges.kt` (nouveau), `FacteurService.kt`, `Facteur.k
 `Screens.kt`, `ffi/src/courier.rs`, tests, documentation. Aucune dépendance ajoutée.
 Vérifications locales (2026-12-22) : boucle complète verte ; 133 tests Robolectric.
 Risques sécurité : l'effacement du fichier des ponts par quelqu'un qui a les droits de l'application reste invisible.
+
+## RT-27 — Stockage plein : aucun message perdu
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `ffi/src/lib.rs`, `redteam/tests/vault_attacks.rs`, `docs/REDTEAM.md`, `DECISIONS.md`. Aucune dépendance.
+Test vu en échec avant la correction (deux messages perdus sur deux, conversation et groupe).
+Vérifications locales (2026-12-22) : boucle complète verte.
