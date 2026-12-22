@@ -92,7 +92,7 @@ rule Invitant_Cree_Invitation:
     [ !Ltk($A, ~ltkA), Fr(~spk), Fr(~sidBA), Fr(~kBA), Fr(~cid) ]
   --[ InvitationCreee(pkA, ~sidBA, ~kBA, spkPub)
     , PreCle(~spk) ]->
-    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA)
+    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA, spkPub)
     , PreCleEnMagasin(~ltkA, ~spk)
     , Queue(~sidBA, 'libre')
     , InvitationEmise(~sidBA, inv)
@@ -168,8 +168,12 @@ rule Invite_Envoie_Demande_Invitation_Attaquant:
 /* §4.2 étape 3 : l'invitant relève Q_BA, déchiffre la demande avec une pré-clé du magasin (qui
    est consommée, règle B6), enregistre s_B sur Q_BA (KEY atomique), tire s_A et dépose
    l'acceptation (dépôt non signé) dans Q_AB. Une seule demande par invitation : l'état Invite est
-   consommé (Stage::Invited -> Accepting). La pré-clé utilisée n'est PAS forcément celle de cette
-   invitation : le code ne le vérifie pas (voir README, « Points relevés »). */
+   consommé (Stage::Invited -> Accepting).
+   RT-22 : le magasin est commun, donc la règle peut prendre N'IMPORTE QUELLE pré-clé de l'appareil
+   (~spk), mais elle ne s'exécute que si c'est celle du bundle de CETTE invitation (spkInv, gardée
+   dans l'état du contact). C'est la comparaison faite par Client::targets_foreign_prekeys avant
+   tout déchiffrement. Sinon le message est ignoré, sans rien consommer : aucune règle, puisque
+   ne rien faire n'ajoute aucune trace. */
 rule Invitant_Recoit_Demande:
     let pkA    = pk(~ltkA)
         spkPub = pk(~spk)
@@ -181,15 +185,17 @@ rule Invitant_Recoit_Demande:
         acc    = senc(<'acceptation', pk(~sA)>, ks)
         blob   = senc(<'signalmsg', acc>, kAB)
     in
-    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA)
+    [ Invite(~cid, ~ltkA, ~sidBA, ~kBA, spkInv)
     , PreCleEnMagasin(~ltkA, ~spk)
     , In(blobIn)
     , Fr(~sA) ]
   --[ Eq(verify(sigInit, <'init', c, pkA, spkPub>, pkB), true)
+    , Eq(spkPub, spkInv)
     , InvitantAccepte(pkA, pkB, k, sidAB, kAB, spubB)
     , InvitantRepond(pkA, pkB, k, pk(~sA))
     , CleInvitant(pkA, pkB, k)
     , DemandeTraiteeSur(~sidBA, k)
+    , DemandeAcceptee(~sidBA, spkPub, k)
     , PreCle(~spk)
     , PreCleUtilisee(~spk, ~sidBA, pkB, k)
     , GraineEnvoi(~sA) ]->
@@ -613,18 +619,35 @@ lemma e3_pas_d_intermediaire_invisible:
       & not (Ex #c. Compromis(pkB) @ #c)
       ==> not (Ex #x. K(kdf(kA, pkB, pkA)) @ #x) & not (Ex #x. K(kdf(kB, pkB, pkA)) @ #x)"
 
-/* Point relevé (voir README) : la file d'une invitation n'est pas liée à sa pré-clé. Un
-   attaquant qui a lu deux invitations du même invitant peut faire aboutir la demande d'un
-   invité, faite sur l'invitation 1 (file sid1), dans le contact de l'invitation 2 (file sid2).
-   Les identités restent les bonnes (c1, c2) : ce n'est pas un homme du milieu. */
-lemma e4_demande_acceptee_sur_une_autre_invitation:
-  exists-trace
-    "Ex pkA pkB sid1 sid2 kBA1 spkPub k spA #c #j #i.
+/* RT-22 (corrigé) : une demande n'est acceptée que sur l'invitation dont elle vise la pré-clé, même
+   si l'attaquant tient le relais, a lu toutes les invitations de l'invitant et a volé des clés
+   d'identité. Le modèle d'avant la correction trouvait ici une trace d'attaque (README, §6). */
+lemma e4_demande_acceptee_sur_sa_seule_invitation:
+    "All pkA sid1 sid2 kBA1 spkPub k #c #a.
         InvitationCreee(pkA, sid1, kBA1, spkPub) @ #c
-      & ConnecteInviteSur(sid1, spkPub, pkB, pkA) @ #j
-      & ConnecteInvite(pkB, pkA, k, spA) @ #j
-      & ConnecteInvitantSur(sid2, spkPub, pkA, pkB) @ #i
-      & ConnecteInvitant(pkA, pkB, k) @ #i
+      & DemandeAcceptee(sid2, spkPub, k) @ #a
+      ==> sid1 = sid2"
+
+/* La même chose, vue des deux participants (l'attaque telle qu'elle avait été trouvée) : un invité
+   et l'invitant connectés l'un à l'autre par la même pré-clé le sont sur la même invitation. */
+lemma e5_connectes_sur_la_meme_invitation:
+    "All pkA pkA2 pkB pkP sid1 sid2 kBA1 spkPub #c #j #i.
+        InvitationCreee(pkA, sid1, kBA1, spkPub) @ #c
+      & ConnecteInviteSur(sid1, spkPub, pkB, pkA2) @ #j
+      & ConnecteInvitantSur(sid2, spkPub, pkA, pkP) @ #i
+      ==> sid1 = sid2"
+
+/* Non-vacuité : un invitant qui a deux invitations en attente, toutes deux lues par l'attaquant,
+   accepte bien la demande de l'une ET celle de l'autre. */
+lemma e6_executable_deux_invitations:
+  exists-trace
+    "Ex pkA sid1 sid2 kBA1 kBA2 spk1 spk2 k1 k2 #c1 #c2 #f1 #f2 #a1 #a2.
+        InvitationCreee(pkA, sid1, kBA1, spk1) @ #c1
+      & InvitationCreee(pkA, sid2, kBA2, spk2) @ #c2
+      & InvitationFuite(sid1) @ #f1 & InvitationFuite(sid2) @ #f2
+      & DemandeAcceptee(sid1, spk1, k1) @ #a1
+      & DemandeAcceptee(sid2, spk2, k2) @ #a2
+      & #c1 < #c2 & #c2 < #a1 & #a1 < #a2
       & not (sid1 = sid2)
       & not (Ex p #r. Compromis(p) @ #r)"
 

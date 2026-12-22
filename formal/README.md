@@ -24,10 +24,10 @@ pas aux preuves. Tamarin a reconnu Maude (« checking version: 3.5. OK. checking
 Commande exécutée, depuis `formal/` (les commentaires du modèle sont en UTF-8, d'où `LC_ALL`) :
 
 ```
-LC_ALL=C.UTF-8 timeout 1800 tamarin-prover --derivcheck-timeout=300 --prove one_to_one.spthy +RTS -N3 -RTS
+LC_ALL=C.UTF-8 timeout 1800 tamarin-prover --derivcheck-timeout=300 --prove one_to_one.spthy +RTS -N2 -RTS
 ```
 
-`+RTS -N3 -RTS` limite l'outil à trois cœurs ; il peut être retiré.
+`+RTS -N2 -RTS` limite l'outil à deux cœurs ; il peut être retiré.
 
 ## 2. Correspondance entre les règles et PROTOCOL.md
 
@@ -86,7 +86,11 @@ LC_ALL=C.UTF-8 timeout 1800 tamarin-prover --derivcheck-timeout=300 --prove one_
    (d2) sont donc des accords non injectifs (« ce message a bien été émis par le contact »), et
    non « accepté une seule fois ».
 7. **Magasin de pré-clés.** Commun à toutes les invitations en attente d'un appareil, comme dans
-   le code (voir §6, point 1).
+   le code. Une demande n'est acceptée que si elle vise la pré-clé du bundle de l'invitation dont la
+   file est relevée (RT-22, `Client::targets_foreign_prekeys`) ; sinon elle est ignorée, ce qui ne
+   demande aucune règle. Le modèle compare la clé publique, le code compare les identifiants des
+   pré-clés signée et Kyber : que deux pré-clés détenues n'aient jamais le même identifiant est donc
+   une hypothèse du modèle, pas un résultat.
 8. **Clés d'identité publiques.** Connues de l'attaquant dès leur création (hypothèse plus forte
    que le protocole, où elles ne vont qu'aux contacts).
 9. **Non représentés** : expiration de l'invitation, délai de grâce, limite d'un renouvellement
@@ -108,9 +112,9 @@ LC_ALL=C.UTF-8 timeout 1800 tamarin-prover --derivcheck-timeout=300 --prove one_
 
 ## 5. Résultats
 
-Exécution du 21 décembre 2026, commande de la section 1, sur le fichier `one_to_one.spthy` de
-ce dossier (SHA-256 `5c3da317945e1cdca967b6ed9e97dfab2d4efee2f2c35cb3cceee5465013250d`). L'outil a
-terminé en 202 s, code de retour 0, et a écrit « All wellformedness checks were successful. ».
+Exécution du 22 décembre 2026, commande de la section 1, sur le fichier `one_to_one.spthy` de
+ce dossier (SHA-256 `f01a215f83eb685509eba4e39aab6920d2625f2ada885ae1f673a7b2a5ecd568`). L'outil a
+terminé en 354 s, code de retour 0, et a écrit « All wellformedness checks were successful. ».
 
 Sortie de l'outil, recopiée telle quelle (fin de la sortie standard) :
 
@@ -120,12 +124,12 @@ summary of summaries:
 
 analyzed: one_to_one.spthy
 
-  processing time: 202.04s
+  processing time: 354.24s
   
   aux1_secret_pre_cle (all-traces): verified (7 steps)
   aux2_secret_echange (all-traces): verified (28 steps)
   aux3_secret_echange_invite (all-traces): verified (67 steps)
-  aux4_secret_echange_invitant (all-traces): verified (424 steps)
+  aux4_secret_echange_invitant (all-traces): verified (409 steps)
   a1_executable_poignee_de_main (exists-trace): verified (11 steps)
   a2_executable_message (exists-trace): verified (13 steps)
   a3_executable_file_deplacee (exists-trace): verified (13 steps)
@@ -137,24 +141,26 @@ analyzed: one_to_one.spthy
   b5_secret_graines_poignee_de_main (all-traces): verified (20 steps)
   b6_secret_file_deplacee (all-traces): verified (36 steps)
   b7_secret_message (all-traces): verified (18 steps)
-  c1_accord_invitant (all-traces): verified (125 steps)
+  c1_accord_invitant (all-traces): verified (123 steps)
   c1b_connecte_apres_acceptation (all-traces): verified (6 steps)
   c2_accord_invite (all-traces): verified (19 steps)
   c3_authenticite_message (all-traces): verified (38 steps)
   d1_file_deplacee_vient_du_contact (all-traces): verified (38 steps)
   d2_renouvellement_vient_du_contact (all-traces): verified (38 steps)
   f1_une_demande_par_invitation (all-traces): verified (10 steps)
-  f2_demande_jamais_acceptee_deux_fois (all-traces): verified (118 steps)
+  f2_demande_jamais_acceptee_deux_fois (all-traces): verified (114 steps)
   f3_connecte_une_seule_fois (all-traces): verified (88 steps)
   g1_relais_honnete_un_depot_non_signe (all-traces): verified (22 steps)
   g2_relais_honnete_depot_signe_vient_du_contact (all-traces): verified (266 steps)
   g3_executable_relais_honnete (exists-trace): verified (14 steps)
   e1_substitution_possible_mais_visible (exists-trace): verified (15 steps)
   e3_pas_d_intermediaire_invisible (all-traces): verified (74 steps)
-  e4_demande_acceptee_sur_une_autre_invitation (exists-trace): verified (20 steps)
-  aux5_pre_cle_usage_unique (all-traces): verified (12 steps)
+  e4_demande_acceptee_sur_sa_seule_invitation (all-traces): verified (4 steps)
+  e5_connectes_sur_la_meme_invitation (all-traces): verified (32 steps)
+  e6_executable_deux_invitations (exists-trace): verified (16 steps)
+  aux5_pre_cle_usage_unique (all-traces): verified (10 steps)
   aux6_invitant_connecte_a_consomme (all-traces): verified (6 steps)
-  aux6b_origine_du_secret_recu (all-traces): verified (56 steps)
+  aux6b_origine_du_secret_recu (all-traces): verified (49 steps)
   aux7_invite_connecte_pre_cle_consommee (all-traces): verified (175 steps)
   e2_invitation_un_seul_contact (all-traces): verified (9 steps)
 
@@ -185,7 +191,9 @@ Lecture, lemme par lemme. « vérifié » = l'outil a écrit `verified` ci-dessu
 | (e) invitation interceptée | `e1_substitution_possible_mais_visible` | l'attaquant qui a lu le lien peut prendre la place de l'invité ; l'invitant voit alors une identité qui n'est celle d'aucun utilisateur honnête | vérifié (trace trouvée : l'attaque documentée A6 existe bien dans le modèle) |
 | (e) | `e2_invitation_un_seul_contact` | sur une même invitation (même file, même pré-clé), si l'invitant et un invité se voient tous deux connectés, c'est l'un avec l'autre : si l'attaquant a pris la place, l'invité n'aboutit jamais | vérifié |
 | (e) | `e3_pas_d_intermediaire_invisible` | si chaque côté voit l'identité honnête et non compromise de l'autre (mêmes numéros de sécurité), l'attaquant ne connaît la clé de session d'aucun des deux | vérifié |
-| (e) | `e4_demande_acceptee_sur_une_autre_invitation` | il existe une exécution où la demande faite sur l'invitation 1 aboutit dans le contact de l'invitation 2 du même invitant | vérifié (trace trouvée : voir §6, point 1) |
+| (e) | `e4_demande_acceptee_sur_sa_seule_invitation` | une demande n'est jamais acceptée ailleurs que sur l'invitation dont elle vise la pré-clé, même si l'attaquant tient le relais, a lu toutes les invitations et a volé des clés d'identité (RT-22) | vérifié |
+| (e) | `e5_connectes_sur_la_meme_invitation` | l'invité et l'invitant connectés par la même pré-clé le sont sur la même invitation | vérifié |
+| (e) | `e6_executable_deux_invitations` | non-vacuité : deux invitations en attente, lues par l'attaquant, aboutissent chacune | vérifié (trace trouvée) |
 | (f) rejeu, reprise | `f1_une_demande_par_invitation` | une invitation ne fait traiter qu'une demande, quoi que rejoue le réseau ou le relais | vérifié |
 | (f) | `f2_demande_jamais_acceptee_deux_fois` | la demande d'un invité honnête non compromis n'ouvre jamais deux fois la même session, même présentée à une autre invitation | vérifié |
 | (f) | `f3_connecte_une_seule_fois` | « contact connecté » n'est émis qu'une fois par contact | vérifié |
@@ -227,25 +235,15 @@ Historique honnête de la mise au point (versions antérieures du même fichier,
 
 Aucun de ces points n'est une attaque contre le secret ou l'authentification.
 
-1. **La file d'une invitation n'est pas liée à sa pré-clé** (lemme `e4`, trace trouvée par
-   l'outil). Le magasin de pré-clés de l'appareil est commun à toutes les invitations en attente,
-   et `Client::decrypt` (`core/src/session.rs`) ne vérifie pas que les pré-clés visées par un
-   message PreKey sont celles du bundle de **ce** contact. Dans le modèle, un attaquant qui a lu
-   deux invitations du même invitant peut faire aboutir la demande d'un invité, préparée pour
-   l'invitation 1, dans le contact de l'invitation 2. Les identités restent correctes (`c1`, `c2`)
-   et les secrets tiennent (`b1` à `b7`) : ce n'est pas un homme du milieu. Conséquences que je
-   vois, **par raisonnement, non établies par l'outil et non testées sur le code** : le contact
-   apparaît sous l'autre invitation (gênant si l'application rattache un sens à l'invitation
-   utilisée) ; l'invitation 1 reste en attente alors que ses pré-clés sont consommées, et
-   `on_request` met à `None` le bundle du contact 2 alors que c'est celui du contact 1 qui a
-   servi. Proposition : refuser une demande dont les pré-clés ne sont pas celles du bundle du
-   contact qui la reçoit, ou écrire dans PROTOCOL.md que ce lien n'existe pas. À confirmer par un
-   test sur le code avant toute correction.
-   **Suite (après le modèle)** : confirmé sur le code par un test
-   (`core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored`, vu en échec),
-   puis corrigé (`Client::targets_foreign_prekeys`, red team RT-22, PROTOCOL.md §4.1). Le modèle de
-   ce dossier décrit le code **d'avant** la correction : `e4` y reste « trace trouvée ». Il n'a pas
-   été réécrit pour prouver l'absence de cette trace.
+1. **RT-22 : une demande aboutissait dans le contact d'une autre invitation. Corrigé et prouvé.** Le
+   premier modèle (21 décembre) trouvait une trace où la demande faite sur l'invitation 1 aboutit dans
+   le contact de l'invitation 2 du même invitant. Un test l'a confirmée sur le code
+   (`core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored`, vu en échec) ; le
+   code compare depuis les pré-clés visées à celles de l'invitation. Le modèle a été réécrit d'après
+   le code corrigé : `e4` et `e5` prouvent maintenant l'absence de cette trace.
+   Contrôle que la preuve dépend bien de la correction : l'ancien énoncé d'attaque, ajouté au
+   nouveau modèle, donne « falsified - no trace found » (32 étapes) ; la seule ligne
+   `Eq(spkPub, spkInv)` retirée, l'outil retrouve l'attaque (« verified », 20 étapes).
    Les points 2 et 4 ont été corrigés dans PROTOCOL.md (usage unique, M5, M2, en-tête, préfixe de
    signature du §11.1 : c'était une erreur du texte, le code n'a qu'un préfixe, `pm-relay-v2`).
 2. **« Usage unique garanti par le relais » (§4.1).** Côté invitant, l'usage unique ne dépend pas
@@ -287,8 +285,16 @@ Aucun de ces points n'est une attaque contre le secret ou l'authentification.
 - Vol de l'état d'un appareil, et ce qui tient après.
 - Second modèle (ProVerif, absence de lien), point 2 de l'étude.
 
-## 8. Seconde exécution, indépendante
+## 8. Historique des exécutions
 
-Le modèle a été écrit et prouvé une première fois par un sous-agent ; l'exécution a été refaite à part
-sur le même fichier (même SHA-256), avec `+RTS -N2 -RTS` : code de retour 0, 35 lemmes « verified »,
-aucun « falsified », 302 s.
+- 21 décembre 2026, modèle du code d'avant RT-22 : 35 lemmes « verified » (202 s, puis 302 s dans une
+  seconde exécution refaite à part), dont `e4` qui était alors une trace d'attaque.
+- 22 décembre 2026, modèle réécrit d'après le code corrigé : 37 lemmes « verified », aucun
+  « falsified », 354 s, `+RTS -N2 -RTS`. Une seule exécution complète.
+
+## 9. Écart connu avec le code du jour
+
+Les annonces « file déplacée » portent depuis un numéro croissant (relecture indépendante, G6) : un
+rejeu ou une annonce livrée en retard est ignoré par l'automate maison. Le modèle ne le représente pas ;
+le point 6 du §6 (rejeu arrêté par libsignal seul) reste donc exact pour « renouvellement », et trop
+pessimiste pour « file déplacée ». C'est testé, pas prouvé (`g6_an_older_move_delivered_late_*`).
