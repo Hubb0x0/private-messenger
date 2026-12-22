@@ -1028,7 +1028,10 @@ mod tests {
             store.save_group_message(&long),
             Err(Error::InvalidParams)
         ));
-        assert_eq!(store.delete_group_history(&g1).unwrap(), 2);
+        // … et accepté à la longueur maximale exacte.
+        let longest = entry(&g1, 5, false, &"n".repeat(MAX_SENDER_NAME), "y");
+        store.save_group_message(&longest).unwrap();
+        assert_eq!(store.delete_group_history(&g1).unwrap(), 3);
         assert!(store.group_messages(&g1, 0).unwrap().is_empty());
         assert_eq!(store.group_messages(&g2, 0).unwrap(), vec![other]);
     }

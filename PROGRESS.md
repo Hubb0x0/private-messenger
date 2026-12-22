@@ -1938,4 +1938,11 @@ Tests vus en échec avant correction : texte qui double seize médias (0 reçu s
 Vérifications locales (2026-12-22) : boucle complète verte ; 131 tests Robolectric ; APK de publication conforme,
 50 865 370 octets (+84 Kio par rapport à la partie 1.2) ; aucune dépendance ajoutée. Fuzzing, 311 s par cible, aucun
 plantage : `courier_ipc` 38 419 exécutions (lent : grosses trames), `courier_state` 548 781, `snapshot` 15 277 866,
-`group_frames` 8 691 121. Mutants du nouveau code (350) : série en cours, résultat à ajouter ici.
+`group_frames` 8 691 121. Mutants du nouveau code (350) : `pm-ffi`
+aucun survivant sur 68 ; `pm-courier` 6 survivants sur 109, `pm-core` 41 sur 173, dont une bonne part couverte par
+des tests d'intégration absents de la première série. Dix tests ajoutés (enregistrement par paquets, pauses leurres,
+oubli des boîtes et médias, bornes de l'instantané, second déménagement, membre sans carte, lien avec le facteur, type
+d'une photo, dépôts redirigés, longueur d'un nom), puis survivants repassés. Restent sans effet observable :
+`noise_frame` (même octet), `RelayLink::spread_room` par défaut (même valeur), la double vérification du nombre
+de blocs dans `send_group_attachment`. Les autres survivants de la seconde passe (`Groups::read`, pauses leurres)
+portent sur du code d'avant cette partie.

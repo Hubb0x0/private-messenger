@@ -2,17 +2,21 @@
 
 use super::card::member_cards;
 use super::frames::{Frame, Reassembly, parse_frame, split_frames};
-use super::membership::try_welcome;
-use super::state::GroupState;
+use super::membership::{capabilities, try_welcome};
+use super::state::{GroupIncoming, GroupState};
 use super::transport::epoch_seed;
 use super::*;
 use crate::message::{AppMessage, AttachmentInfo, AttachmentKind, Body, MessageId};
-use crate::messenger::{Event, RelayAddress, RelayLink};
+use crate::messenger::{Event, Incoming, RelayAddress, RelayLink};
 use crate::mls_storage::{MlsProvider, SafeStorage};
 use crate::queue::{open_blob, seal_blob};
 use crate::secrets::{Identity, QueueKey};
 use openmls::prelude::tls_codec::Serialize as _;
-use openmls::prelude::{GroupId as MlsGroupId, LeafNodeParameters, MlsGroup};
+use openmls::prelude::{
+    BasicCredential, CredentialWithKey, GroupId as MlsGroupId, KeyPackage, LeafNodeParameters,
+    MlsGroup,
+};
+use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider;
 use pm_proto::{AuthKey, Blob, Command, Response, SendId, SignedCommand};
 use pm_relay::state::{Limits, RelayState};
@@ -640,4 +644,198 @@ fn rt24_a_member_disturbs_only_its_own_incoming_media() {
     st.on_media_part(&g, 2, &honest, NOW);
     st.prune_moved(&[2]);
     assert!(st.incoming.is_empty());
+}
+
+/// Oubli des boîtes et des médias : seulement ceux des membres retirés et des feuilles sans membre.
+#[test]
+fn only_removed_members_and_empty_leaves_are_pruned() {
+    let (_, _, mut bob, _, g) = world();
+    let st = bob.groups.groups.get_mut(&g).unwrap();
+    let card = st
+        .mls
+        .own_leaf_node()
+        .and_then(MemberCard::of_leaf)
+        .unwrap();
+    let info = AttachmentInfo::new(AttachmentKind::Image, 10, "image/png", None).unwrap();
+    for leaf in [0, 1, 2, 9] {
+        st.moved.push((leaf, card.clone()));
+        st.former.push((leaf, card.clone()));
+        let header = AppMessage::new(
+            MessageId::random().unwrap(),
+            None,
+            0,
+            Body::Attachment(info.clone()),
+        );
+        st.on_media_part(&g, leaf, &header.unwrap(), NOW);
+    }
+    assert_eq!(st.incoming.len(), 4);
+    st.prune_moved(&[2]);
+    let leaves = |l: &[(u32, MemberCard)]| l.iter().map(|(l, _)| *l).collect::<Vec<_>>();
+    assert_eq!(leaves(&st.moved), [0, 1]);
+    assert_eq!(leaves(&st.former), [0, 1]);
+    let media: Vec<_> = st.incoming.iter().map(|i| i.leaf).collect();
+    assert_eq!(media, [0, 1]);
+}
+
+/// Boîtes précédentes et médias en cours relus dans un instantané : bornés exactement, sans doublon ni
+/// genre interdit.
+#[test]
+fn saved_boxes_and_media_are_bounded_exactly() {
+    let (_, _, mut bob, _, g) = world();
+    let identity = Identity::generate().unwrap();
+    let card = bob.groups.groups[&g]
+        .mls
+        .own_leaf_node()
+        .and_then(MemberCard::of_leaf)
+        .unwrap();
+    let media = |leaf, kind| {
+        let info = AttachmentInfo::new(kind, 10, "image/png", None).unwrap();
+        let id = MessageId::random().unwrap();
+        let header = AppMessage::new(id, None, 0, Body::Attachment(info)).unwrap();
+        GroupIncoming {
+            leaf,
+            since: NOW,
+            part: Incoming::start(header).unwrap(),
+        }
+    };
+    let max = u32::try_from(MAX_GROUP_MEMBERS).unwrap();
+    let all: Vec<u32> = (0..max).collect();
+    let more: Vec<u32> = (0..=max).collect();
+    let mut reread = |boxes: &[u32], leaves: &[u32], kind| {
+        let st = bob.groups.groups.get_mut(&g).unwrap();
+        st.former = boxes.iter().map(|l| (*l, card.clone())).collect();
+        st.incoming = leaves.iter().map(|l| media(*l, kind)).collect();
+        let snap = bob.snapshot().unwrap();
+        Messenger::restore(&identity, &snap).map(|m| {
+            let st = &m.groups.groups[&g];
+            (st.former.len(), st.incoming.len())
+        })
+    };
+    let image = AttachmentKind::Image;
+    let n = MAX_GROUP_MEMBERS;
+    assert_eq!(reread(&all, &all, image).unwrap(), (n, n));
+    assert_eq!(reread(&[1, 2], &[2, 5], image).unwrap(), (2, 2));
+    assert!(reread(&more, &[], image).is_err());
+    assert!(reread(&[], &more, image).is_err());
+    assert!(reread(&[3, 3], &[], image).is_err());
+    assert!(reread(&[], &[3, 3], image).is_err());
+    assert!(reread(&[], &[3], AttachmentKind::File).is_err());
+}
+
+/// Un membre qui déménage deux fois : seule sa dernière ancienne boîte est retenue, et celles des autres
+/// restent.
+#[test]
+fn only_the_last_former_box_of_each_member_is_kept() {
+    let (mut net, mut alice, mut bob, mut carol, g) = world();
+    let own = |m: &Messenger| m.groups.groups[&g].inbox.send_id;
+    let first = own(&bob);
+    let carols = own(&carol);
+    for m in [&mut bob, &mut carol] {
+        assert_eq!(m.renew_group_boxes(&mut net, NOW).unwrap(), 1);
+    }
+    alice.poll(&mut net, NOW).unwrap();
+    let former = |m: &Messenger| -> Vec<_> {
+        let mut l: Vec<_> = m.groups.groups[&g]
+            .former
+            .iter()
+            .map(|(_, c)| c.send_id)
+            .collect();
+        l.sort_by_key(|id| *id.as_bytes());
+        l
+    };
+    let sorted = |mut l: Vec<pm_proto::SendId>| {
+        l.sort_by_key(|id| *id.as_bytes());
+        l
+    };
+    assert_eq!(former(&alice), sorted(vec![first, carols]));
+    let second = own(&bob);
+    bob.groups.groups.get_mut(&g).unwrap().retiring = None;
+    assert_eq!(bob.renew_group_boxes(&mut net, NOW).unwrap(), 1);
+    alice.poll(&mut net, NOW).unwrap();
+    assert_eq!(former(&alice), sorted(vec![second, carols]));
+}
+
+/// Un administrateur hostile ajoute un membre dont la feuille n'a pas de carte lisible : refusé (personne
+/// ne pourrait lui écrire, et son nom ne serait pas vérifié).
+#[test]
+fn a_commit_adding_a_leaf_without_a_card_is_ignored() {
+    let (mut net, mut alice, mut bob, _, g) = world();
+    let provider = MlsProvider::default();
+    let signer = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm()).unwrap();
+    let credential = CredentialWithKey {
+        credential: BasicCredential::new(b"sans carte".to_vec()).into(),
+        signature_key: signer.public().into(),
+    };
+    let package = KeyPackage::builder()
+        .leaf_node_capabilities(capabilities())
+        .build(CIPHERSUITE, &provider, &signer, credential)
+        .unwrap();
+    let st = alice.groups.groups.get_mut(&g).unwrap();
+    let (commit, _, _) = st
+        .mls
+        .add_members(
+            &alice.groups.provider,
+            &st.signer,
+            std::slice::from_ref(package.key_package()),
+        )
+        .unwrap();
+    let before = bob.groups.groups[&g].mls.epoch();
+    let mut events = Vec::new();
+    let bytes = commit.tls_serialize_detached().unwrap();
+    bob.on_group_message(&mut net, &g, bytes, 0, &mut events);
+    assert!(events.is_empty());
+    assert_eq!(bob.groups.groups[&g].mls.epoch(), before);
+    assert_eq!(bob.groups.groups[&g].mls.members().count(), 3);
+}
+
+/// Un lien sans facteur (seulement dans les tests) dit ne pas étaler, et refuse un dépôt à étaler plutôt
+/// que de le perdre en silence.
+#[test]
+fn a_link_without_a_courier_says_so_and_never_swallows_a_spread_blob() {
+    let (mut net, _, bob, _, g) = world();
+    let id = bob.groups.groups[&g].inbox.send_id;
+    assert_eq!(net.spread_room(&[id]).unwrap(), None);
+    let blob = seal_blob(&QueueKey::random().unwrap(), &id, b"x").unwrap();
+    assert!(net.spread(&id, blob).is_err());
+}
+
+/// Boîte déplacée : seuls les dépôts en attente pour cette boîte sont redirigés.
+#[test]
+fn a_moved_box_redirects_only_its_own_pending_deposits() {
+    let (mut net, mut alice, mut bob, carol, g) = world();
+    let own = |m: &Messenger| m.groups.groups[&g].inbox.send_id;
+    let (old, carols) = (own(&bob), own(&carol));
+    let card = alice.groups.groups[&g]
+        .mls
+        .own_leaf_node()
+        .and_then(MemberCard::of_leaf)
+        .unwrap();
+    let st = alice.groups.groups.get_mut(&g).unwrap();
+    for send_id in [old, carols] {
+        let mut card = card.clone();
+        card.send_id = send_id;
+        st.outbox.push(super::state::Outgoing {
+            card,
+            frame: vec![0],
+            seed: Zeroizing::new([5; 32]),
+            tries: 1,
+        });
+    }
+    let bytes = {
+        assert_eq!(bob.renew_group_boxes(&mut net, NOW).unwrap(), 1);
+        own(&bob)
+    };
+    let events = alice.poll(&mut net, NOW);
+    assert!(events.is_ok());
+    let left: Vec<_> = alice.groups.groups[&g]
+        .outbox
+        .iter()
+        .map(|o| o.card.send_id)
+        .collect();
+    assert!(!left.contains(&old), "plus rien pour l'ancienne boîte");
+    assert!(left.iter().all(|id| *id == bytes || *id == carols));
+    assert!(
+        left.iter().filter(|id| **id == bytes).count() <= 1,
+        "le dépôt pour Carol n'est pas détourné"
+    );
 }

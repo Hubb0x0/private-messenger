@@ -49,5 +49,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.rand_core]
 opt-level = 3
+# Dérivation Argon2id aux vrais paramètres (64 Mio, 3 passes) : dix fois plus lente sans optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 [profile.dev.package.pm-courier]
 opt-level = 3

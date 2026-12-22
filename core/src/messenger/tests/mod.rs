@@ -650,3 +650,32 @@ fn the_saved_contact_is_bounded_exactly() {
         assert!(back.is_none_or(|b| b.incoming.len() == MAX_INCOMING_ATTACHMENTS));
     }
 }
+
+/// Le type annoncé vient du contenu, jamais de l'appelant ; un PNG reste un PNG.
+#[test]
+fn the_announced_type_of_a_photo_comes_from_its_content() {
+    for (data, mime) in [
+        (
+            &include_bytes!("../../../tests/fixtures/meta.png")[..],
+            "image/png",
+        ),
+        (
+            &include_bytes!("../../../tests/fixtures/gps.jpg")[..],
+            "image/jpeg",
+        ),
+    ] {
+        let out = OutgoingAttachment {
+            kind: AttachmentKind::Image,
+            mime: "faux/type",
+            reply_to: None,
+            name: None,
+            data,
+            view_once: false,
+        };
+        let (sent, _) = super::sending::prepare_attachment(&out, 0).unwrap();
+        let Body::Attachment(info) = sent.header.body() else {
+            panic!()
+        };
+        assert_eq!(info.mime(), mime);
+    }
+}

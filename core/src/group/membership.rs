@@ -30,7 +30,7 @@ use super::{
     MAX_PAST_EPOCHS, MAX_PENDING_JOINS, MEMBER_EXTENSION, OUT_OF_ORDER,
 };
 
-fn capabilities() -> Capabilities {
+pub(super) fn capabilities() -> Capabilities {
     Capabilities::new(
         None,
         Some(&[CIPHERSUITE]),

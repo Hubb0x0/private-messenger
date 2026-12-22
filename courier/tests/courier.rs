@@ -1851,3 +1851,50 @@ fn the_room_left_is_exact() {
     assert_eq!(ask(&mut c, &mut net), max(0, 512));
     assert_eq!(enqueue(&mut c, &mut net, &q, 1, 0), Reply::Full);
 }
+
+/// Les dépôts étalés sont enregistrés par paquets de huit, et toujours au dernier.
+#[test]
+fn spread_deposits_are_saved_in_batches_and_always_at_the_last_one() {
+    let mut net = FakeNet::new();
+    let (q, t) = spread(&mut net, 1);
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, t, now);
+    for b in 0..20 {
+        enqueue(&mut c, &mut net, &q, b, now);
+    }
+    c.take_dirty();
+    let saves: Vec<u32> = (1..=20)
+        .filter(|_| {
+            step(&mut c, &mut net, &mut now);
+            c.take_dirty()
+        })
+        .collect();
+    assert_eq!(saves, [8, 16, 20]);
+}
+
+/// Trois jours de dépôts étalés avec le plus de pauses leurres possible : aucune pause ne les touche.
+#[test]
+fn decoy_pauses_never_hold_back_a_spread_queue() {
+    let (mut longest, mut total) = (0, 0);
+    // Relais neufs : l'horloge de celui des tests est figée, son quota horaire finirait par refuser.
+    for _ in 0..12 {
+        let mut net = FakeNet::new();
+        let (q, mut t) = spread(&mut net, 1);
+        t.decoy_pauses = 3;
+        let mut c = Courier::new();
+        let mut now = 0;
+        set(&mut c, &mut net, t, now);
+        for _ in 0..200 {
+            enqueue(&mut c, &mut net, &q, 1, now);
+            let before = now;
+            step(&mut c, &mut net, &mut now);
+            assert_eq!(drain(&mut net, &q).len(), 1);
+            longest = longest.max(now - before);
+        }
+        total += now;
+    }
+    assert!(total > 2 * 24 * 3_600_000);
+    // Moyenne de 120 s : 45 minutes d'attente ont une chance sur des centaines de milliers.
+    assert!(longest < 45 * 60_000, "{} min", longest / 60_000);
+}

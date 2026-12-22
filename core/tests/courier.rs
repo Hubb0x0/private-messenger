@@ -1016,3 +1016,78 @@ fn m7_a_replacement_lost_again_is_reported() {
         }
     }
 }
+
+/// Canal qui répond toujours la même chose et compte les demandes.
+struct Fixed(pm_courier::Reply, Rc<RefCell<usize>>);
+
+impl Channel for Fixed {
+    fn call(&mut self, request: &[u8]) -> Result<Vec<u8>, ChannelClosed> {
+        let table = pm_courier::Request::decode(request).unwrap();
+        let reply = if matches!(table, pm_courier::Request::SetTable(_)) {
+            pm_courier::Reply::Ok
+        } else {
+            *self.1.borrow_mut() += 1;
+            return self
+                .0
+                .encode()
+                .map(|b| b.to_vec())
+                .map_err(|_| ChannelClosed);
+        };
+        reply
+            .encode()
+            .map(|b| b.to_vec())
+            .map_err(|_| ChannelClosed)
+    }
+}
+
+/// RT-24 : le lien ne confie un envoi étalé qu'à une boîte de sa table, dit la place réelle, et distingue
+/// une sortie pleine d'une panne.
+#[test]
+fn a_spread_deposit_needs_a_known_box_and_reports_what_the_courier_says() {
+    use pm_core::error::Error;
+    use pm_core::messenger::RelayLink as _;
+    use pm_courier::{Pace, Reply, Seed, SendEntry};
+    let known = pm_proto::SendId::from_bytes([1; 32]);
+    let other = pm_proto::SendId::from_bytes([2; 32]);
+    let linked = |reply: Reply| {
+        let calls = Rc::new(RefCell::new(0));
+        let mut link = ChannelLink::new(Fixed(reply, Rc::clone(&calls)));
+        let entry = |send_id, pace| SendEntry {
+            relay: relay(),
+            send_id,
+            seed: Seed::from_bytes(&[3; 32]),
+            pace,
+            previous: Vec::new(),
+        };
+        link.set_table(Table {
+            send: vec![entry(known, Pace::Spread), entry(other, Pace::General)],
+            ..Table::default()
+        })
+        .unwrap();
+        (link, calls)
+    };
+    let blob = || Blob::from_bytes(&[0; BLOB_LEN]).unwrap();
+    let room = Reply::Room {
+        queue: 40,
+        total: 60,
+    };
+    let (mut link, calls) = linked(room);
+    assert_eq!(link.spread_room(&[known]).unwrap(), Some(40));
+    // La place totale se partage entre les boîtes.
+    assert_eq!(link.spread_room(&[known, known]).unwrap(), Some(30));
+    let before = *calls.borrow();
+    assert!(link.spread_room(&[other]).is_err());
+    assert!(link.spread(&other, blob()).is_err());
+    assert_eq!(*calls.borrow(), before, "rien n'est demandé au facteur");
+
+    assert!(linked(Reply::Ok).0.spread(&known, blob()).is_ok());
+    assert!(linked(Reply::Ok).0.spread_room(&[known]).is_err());
+    assert!(matches!(
+        linked(Reply::Full).0.spread(&known, blob()),
+        Err(Error::TooManyPending)
+    ));
+    assert!(matches!(
+        linked(Reply::Refused).0.spread(&known, blob()),
+        Err(Error::Network)
+    ));
+}
