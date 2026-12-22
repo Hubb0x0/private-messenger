@@ -117,10 +117,12 @@ class Steps {
 
     /**
      * État de l'application joint à tout échec d'attente : écran, occupation, message d'erreur affiché
-     * (un texte de l'interface : ni contenu de message, ni clé, ni adresse).
+     * (un texte de l'interface : ni contenu de message, ni clé, ni adresse), et si une proposition de
+     * relais de repli attend une réponse.
      */
     private fun state(): String =
-        "écran=${model.screen::class.simpleName}, occupé=${model.busy}, ouvert=${model.unlocked}, erreur=${model.error}"
+        "écran=${model.screen::class.simpleName}, occupé=${model.busy}, ouvert=${model.unlocked}, " +
+            "erreur=${model.error}, repli=${model.inviteFallback != null}, tor_en_connexion=${model.connectingTor}"
 
     /**
      * Sonde de diagnostic, jointe à un échec d'ouverture ou de création du coffre : l'application
@@ -297,12 +299,63 @@ class Steps {
         open()
         click("invite")
         waitFor("invitation créée (Tor, relais, preuve de travail)", NETWORK, present = true) {
-            model.screen is Screen.Invite || model.error != null
+            model.screen is Screen.Invite || model.error != null || model.inviteFallback != null
         }
+        // Premier relais injoignable : l'application propose le relais suivant (question 16, option B).
+        // L'étape ne l'accepte pas à la place de l'utilisateur : l'échec du premier relais est un échec.
+        assertTrue("premier relais injoignable, repli proposé (non accepté par le test) ; ${state()}", model.inviteFallback == null)
         val screen = model.screen
         assertTrue("invitation refusée ; ${state()}", screen is Screen.Invite)
         report("pm_invite", (screen as Screen.Invite).link)
         linger()
+    }
+
+    /**
+     * Mesure (diagnostic, hors scénarios) : chronomètre une invitation depuis l'ouverture du coffre.
+     * Rend au script, en millisecondes depuis l'ouverture : la fin de « connexion à Tor… », puis l'issue
+     * de chaque relais tenté. Si le premier échoue et qu'un repli est proposé, le repli est accepté
+     * **ici seulement**, pour chronométrer le second relais ; l'échec du premier est rendu d'abord
+     * (`pm_relais1=repli`). Ne rend ni lien, ni adresse : seulement des durées et des états.
+     */
+    @Test
+    fun measureInvite() {
+        val t0 = System.nanoTime()
+        fun ms() = (System.nanoTime() - t0) / 1_000_000
+        open()
+        report("pm_t_ouvert", ms().toString())
+        click("invite")
+        var torSeen = false
+        var torReady = -1L
+        var lastTick = 0L
+        fun poll(what: String, done: () -> Boolean) {
+            waitFor(what, NETWORK, present = true) {
+                if (model.connectingTor) torSeen = true
+                if (torReady < 0 && torSeen && !model.connectingTor) {
+                    torReady = ms(); report("pm_t_tor_pret", torReady.toString())
+                }
+                if (ms() - lastTick >= 30_000) { lastTick = ms(); report("pm_tick", "${ms()} ; ${state()}") }
+                done()
+            }
+        }
+        poll("issue du relais 1") { model.screen is Screen.Invite || model.error != null || model.inviteFallback != null }
+        if (torReady < 0) report("pm_t_tor_pret", if (torSeen) "jamais" else "déjà prêt")
+        val outcome1 = when {
+            model.inviteFallback != null -> "repli"
+            model.screen is Screen.Invite -> "ok"
+            else -> "erreur"
+        }
+        report("pm_relais1", "$outcome1 à ${ms()} ms ; ${state()}")
+        if (outcome1 != "repli") return
+        val t1 = ms()
+        click("invite-fallback-use")
+        waitFor("repli accepté", 30_000) { model.inviteFallback == null }
+        poll("issue du relais 2") { model.screen is Screen.Invite || model.error != null || model.inviteFallback != null }
+        val outcome2 = when {
+            model.inviteFallback != null -> "repli"
+            model.screen is Screen.Invite -> "ok"
+            else -> "erreur"
+        }
+        report("pm_relais2", "$outcome2 en ${ms() - t1} ms ; ${state()}")
     }
 
     /** Accepte l'invitation `invite` sous le nom `name`, après l'écran de confirmation. */

@@ -56,8 +56,13 @@ start() { # nom port
   # -no-snapshot : démarrage à froid, état connu. -no-window : sans écran (CI) sauf PM_EMU_WINDOW=1.
   local window=(-no-window)
   [ "${PM_EMU_WINDOW:-}" = "1" ] && window=()
-  nohup "$EMU" -avd "$1" -port "$2" "${window[@]}" -no-snapshot -no-boot-anim -no-audio -no-metrics \
-    -gpu swiftshader_indirect -memory 3072 -cores 2 > "$LOGS/$1.log" 2>&1 &
+  # Session à part (setsid) : nohup ne protège que l'émulateur, pas netsimd qu'il lance et qui rétablit
+  # SIGHUP. Sans cela, fermer le terminal qui a lancé l'essai (ou la fin de `script`) tue netsimd, et
+  # l'émulateur s'arrête derrière lui (« Netsim Wifi … is gone »), même avec PM_E2E_KEEP=1.
+  local detach=()
+  command -v setsid > /dev/null && detach=(setsid)
+  "${detach[@]}" nohup "$EMU" -avd "$1" -port "$2" "${window[@]}" -no-snapshot -no-boot-anim -no-audio -no-metrics \
+    -gpu swiftshader_indirect -memory 3072 -cores 2 < /dev/null > "$LOGS/$1.log" 2>&1 &
   PIDS[$2]=$!
 }
 declare -A PIDS
