@@ -82,7 +82,7 @@
     <string name="conversation_postpone_expiry">Repousser l\'expiration</string>
     <string name="conversation_delete_contact">Supprimer le contact</string>
     <string name="conversation_key_changed">La clé de ce contact a changé. Les envois sont bloqués : comparez le numéro de sécurité.</string>
-    <string name="kept_here">Des messages envoyés attendent encore dans l\'application : le service en arrière-plan n\'a pas pu les enregistrer. Vérifiez la place libre sur le téléphone. Ils partiront tout seuls quand vous ouvrirez l\'application : ne les renvoyez pas.</string>
+    <string name="kept_here">Des messages envoyés attendent encore dans l\'application : pas de réseau, ou plus de place sur le téléphone. Ils partiront tout seuls quand l\'application sera ouverte : ne les renvoyez pas.</string>
     <string name="conversation_waiting">En attente de la réponse du contact.</string>
     <string name="conversation_attachment_filename">piece-jointe</string>
     <string name="conversation_editing">Modification d\'un message</string>
@@ -154,7 +154,8 @@
     <!-- Numéro de sécurité -->
     <string name="safety_title">Numéro de sécurité</string>
     <string name="safety_button_verified">Numéro de sécurité, contact vérifié</string>
-    <string name="safety_explanation">Comparez ces chiffres avec ceux affichés chez %1$s, en personne ou par un autre canal, ou scannez son QR code.</string>
+    <string name="safety_explanation">Comparez ces chiffres avec ceux affichés chez %1$s, ou scannez son QR code.</string>
+    <string name="safety_remote">À distance, vous pouvez comparer les chiffres, mais le contact ne passe « vérifié » qu\'après un scan en personne.</string>
     <string name="safety_contact_default">le contact</string>
     <string name="safety_key_changed">La clé a changé depuis la dernière vérification.</string>
     <string name="safety_verified">Vérifié.</string>
@@ -448,7 +449,7 @@
     <string name="tutorial_show">Montrer mon code</string>
     <string name="tutorial_scan">Scanner un code</string>
     <string name="tutorial_compare_title">Comparez le numéro de sécurité</string>
-    <string name="tutorial_compare_text">Une fois en contact, ouvrez la conversation et touchez le bouclier. Vos deux téléphones doivent afficher le même numéro, en entier. Vous pouvez aussi scanner le code de l\'autre.</string>
+    <string name="tutorial_compare_text">Une fois en contact, ouvrez la conversation et touchez le bouclier. Vos deux téléphones doivent afficher le même numéro, en entier. À distance, comparez les chiffres ; pour passer « vérifié », scannez le code de l\'autre en personne.</string>
     <string name="tutorial_compare_warning">Si les numéros diffèrent, quelqu\'un s\'est peut-être glissé entre vous : n\'écrivez rien de confidentiel.</string>
     <string name="tutorial_steps_title">Où en êtes-vous ?</string>
     <string name="tutorial_steps_text">La réponse de votre contact peut prendre du temps : elle passe par Tor et par un relais. Vous pouvez fermer l\'application en attendant.</string>
@@ -493,7 +494,7 @@
     <string name="day_yesterday">Hier</string>
     <string name="invite_link_title">Lien d\'invitation</string>
     <string name="accept_text">Donnez un nom à ce contact, puis scannez son code ou collez son lien.</string>
-    <string name="chat_settings_safety">Comparer les numéros pour vérifier ce contact</string>
+    <string name="chat_settings_safety">Comparer les chiffres, ou scanner le code pour vérifier</string>
     <string name="chat_settings_rename">Ce nom reste sur votre téléphone</string>
     <string name="chat_settings_ephemeral">Messages éphémères</string>
     <string name="chat_settings_more">Autres actions</string>

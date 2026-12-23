@@ -41,7 +41,8 @@ Comparaison du 2026-12-23, avec les captures de `ScreensTest`. Demande du propri
 ## Gardé exprès
 
 - **« Oui, ils sont identiques »** sur l'écran de vérification : absent. Aujourd'hui, un contact n'est vérifié que par le scan
-  du code, que le téléphone contrôle. Un bouton « oui » permettrait de valider sans regarder. À décider à part.
+  du code, que le téléphone contrôle. Un bouton « oui » permettrait de valider sans regarder. **Décidé (2026-12-23)** : seulement le scan ;
+  une phrase à l'écran dit qu'à distance on peut comparer les chiffres, sans que le contact passe « vérifié ».
 - **Boutons « relever » et bouclier** : ils restent visibles, au lieu du menu ⋮. Le bouclier mène à la vérification.
 - **Avertissements** absents de l'image : batterie, clavier, relais unique, groupes moins discrets, clé changée.
 - **Rubriques des réglages** absentes de l'image : files, ponts Tor, sauvegarde, urgence.

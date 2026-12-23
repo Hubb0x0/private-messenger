@@ -150,6 +150,7 @@ internal fun SafetyScreen(model: AppModel, contactId: String) {
                 else -> Notice(stringResource(R.string.safety_unverified), "safety-state", icon = AppIcons.Warning)
             }
             Text(stringResource(R.string.safety_explanation, contact?.name ?: stringResource(R.string.safety_contact_default)))
+            if (contact?.verified != true) Text(stringResource(R.string.safety_remote), Modifier.testTag("safety-remote"))
             model.safety?.let { number ->
                 Card {
                     contact?.let {

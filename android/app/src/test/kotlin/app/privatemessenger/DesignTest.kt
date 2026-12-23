@@ -8,11 +8,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -97,6 +100,24 @@ class DesignTest {
         assertEquals(Screen.Conversation(id), model.screen)
         back()
         heading("Discussions")
+    }
+
+    /** Seul le scan vérifie : c'est écrit, et aucun bouton ne permet de s'en passer. */
+    @Test
+    fun the_safety_screen_says_that_only_a_scan_in_person_verifies() {
+        nav.onboard(PASS, RELAY)
+        val id = contact("Alice")
+        rule.runOnUiThread { model.show(Screen.Conversation(id)) }
+        click("safety")
+        rule.onNodeWithTag("safety-remote").performScrollTo().assertTextEquals(
+            "À distance, vous pouvez comparer les chiffres, mais le contact ne passe « vérifié » qu'après un scan en personne.",
+        )
+        val actions = rule.onAllNodes(hasClickAction()).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+        assertEquals(setOf("back", "safety-scan"), actions.toSet())
+        rule.runOnUiThread { model.verifyScanned(id, model.safety!!.qr) }
+        rule.waitForIdle()
+        assertTrue(model.contacts.single { it.id == id }.verified)
+        assertFalse(nav.present("safety-remote"))
     }
 
     /** RT-38 : dit partout où l'on pourrait renvoyer le message, et disparaît dès qu'il est confié. */
