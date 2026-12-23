@@ -17,6 +17,11 @@ distinct (`app.privatemessenger.debug`) : il s'installe à côté de l'applicati
 coffre. Chaque exécution de la CI le signe avec une clé de debug différente : pour installer une version
 plus récente, désinstaller d'abord l'ancienne (son coffre de test est perdu).
 
+
+> **Nouvelle interface** (branche `claude/design`). Les réglages sont rangés par section ; « Verrouiller » est le cadenas en
+> haut des onglets ; « Joindre », « Envoyer une photo » et « Vue unique » sont dans le trombone ; les autres commandes d'un
+> contact ou d'un groupe sont dans ⋮ ; « Groupes » est un filtre des Discussions.
+
 ## 1. Facteur : 24 h écran éteint (créneaux continus)
 
 Objectif : vérifier que le type de service de premier plan `remoteMessaging`, l'exemption d'optimisation

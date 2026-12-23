@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.facteur.SavedBridges
@@ -54,32 +55,15 @@ class AppTest {
     private val model get() = app.model
     private val state get() = app.factory.state
 
-    private fun field(tag: String): EditText {
-        rule.waitForIdle()
-        // Un champ peut se trouver dans une boîte de dialogue (autre fenêtre que celle de l'activité).
-        val inDialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
-            ?.takeIf { it.isShowing }?.window?.decorView?.findViewWithTag<EditText>(tag)
-        return inDialog
-            ?: requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
-    }
+    private val nav by lazy { Nav(rule) { model } }
+    private fun field(tag: String) = nav.field(tag)
+    private fun type(tag: String, text: String) = nav.type(tag, text)
+    private fun click(tag: String) = nav.click(tag)
 
-    private fun type(tag: String, text: String) {
-        rule.runOnUiThread { field(tag).setText(text) }
-    }
+    /** Va là où se trouve cet élément, puis le rend. */
+    private fun at(tag: String) = nav.reach(tag).let { rule.onNodeWithTag(tag) }
 
-    private fun click(tag: String) {
-        rule.onNodeWithTag(tag).apply { runCatching { performScrollTo() } }.performClick()
-        rule.waitForIdle()
-    }
-
-    private fun onboard(pass: String = PASS, finish: Boolean = true) {
-        type("passphrase", pass)
-        type("confirm", pass)
-        type("relay", RELAY)
-        click("create")
-        // Premier lancement : explication du rythme du facteur, puis la liste des contacts.
-        if (finish && model.unlocked) click("rhythm-done")
-    }
+    private fun onboard(pass: String = PASS, finish: Boolean = true) = nav.onboard(pass, RELAY, finish = finish)
 
     private fun addContact(name: String = "Alice"): String {
         click("accept")
@@ -155,13 +139,25 @@ class AppTest {
 
     @Test
     fun input_fields_are_incognito_and_never_saved() {
-        for (tag in listOf("passphrase", "confirm", "relay")) {
+        fun check(tag: String) {
             val f = field(tag)
             assertTrue(tag, f.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
             assertTrue(tag, f.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
             assertFalse(tag, f.isSaveEnabled)
         }
-        onboard()
+        click("welcome-next")
+        click("relay-intro-next")
+        check("passphrase")
+        check("confirm")
+        type("passphrase", PASS)
+        type("confirm", PASS)
+        click("passphrase-next")
+        check("relay")
+        type("relay", RELAY)
+        click("create")
+        nav.finishFirstLaunch()
+        // Le champ de recherche est lui aussi incognito : ce que l'on cherche ne va pas au clavier.
+        check("search")
         addContact()
         val message = field("message-input")
         assertTrue(message.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
@@ -170,10 +166,7 @@ class AppTest {
 
     @Test
     fun onboarding_checks_the_passphrase_and_wipes_every_buffer() {
-        type("passphrase", PASS)
-        type("confirm", "autre phrase de passe")
-        type("relay", RELAY)
-        click("create")
+        nav.onboard(PASS, RELAY, confirm = "autre phrase de passe")
         rule.onNodeWithTag("error").assertTextContains("diffèrent", substring = true)
         assertTrue("le cœur n'a pas été appelé", app.factory.received.isEmpty())
         assertEquals("champ vidé", "", field("passphrase").text.toString())
@@ -182,7 +175,7 @@ class AppTest {
         rule.onNodeWithTag("error").assertTextContains("12 caractères", substring = true)
 
         onboard()
-        rule.onNodeWithTag("invite").assertIsDisplayed()
+        rule.onNodeWithTag("new").assertIsDisplayed()
         val buffer = app.factory.received.single()
         assertTrue("phrase de passe effacée après usage", buffer.all { it == 0.toByte() })
         assertEquals(RELAY, state.prefs["relay"])
@@ -224,6 +217,8 @@ class AppTest {
 
     @Test
     fun onboarding_warns_that_a_screen_lock_is_required_and_must_stay() {
+        click("welcome-next")
+        click("relay-intro-next")
         rule.onNodeWithTag("screen-lock-warning").performScrollTo().assertIsDisplayed()
             .assertTextContains("verrouillage d'écran", substring = true)
         assertEquals(
@@ -253,7 +248,7 @@ class AppTest {
         assertEquals("un seul relais essayé sans accord", listOf(RELAY), state.inviteRelays)
         rule.onNodeWithTag("invite-fallback-text").assertTextContains(RELAY, substring = true)
             .assertTextContains(OTHER_RELAY, substring = true)
-        assertEquals(Screen.Contacts, model.screen)
+        assertEquals(Screen.Chats, model.screen)
 
         // Refus : rien n'est essayé.
         click("invite-fallback-cancel")
@@ -332,12 +327,13 @@ class AppTest {
     @Test
     fun touches_through_an_overlay_are_ignored() {
         onboard()
+        click("tab-contacts")
         touch("invite", MotionEvent.FLAG_WINDOW_IS_OBSCURED)
         assertTrue(rule.onAllNodesWithTagCount("invite-link") == 0)
         touch("invite", MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
         assertTrue(rule.onAllNodesWithTagCount("invite-link") == 0)
         touch("invite", 0)
-        rule.onNodeWithTag("invite-link").assertIsDisplayed()
+        rule.onNodeWithTag("invite-link").performScrollTo().assertIsDisplayed()
     }
 
     /**
@@ -469,6 +465,9 @@ class AppTest {
         rule.onNodeWithTag("message").performTouchInput { longClick() }
         rule.waitForIdle()
         assertEquals(0, rule.onAllNodesWithTagCount("reply"))
+        // Et l'appui long ne l'ouvre pas : elle serait perdue sans avoir été demandée.
+        assertFalse(state.calls.any { it == "openOnce" })
+        rule.onNodeWithTag("once-open").assertExists()
     }
 
     @Test
@@ -834,7 +833,7 @@ class AppTest {
         val alice = addContact()
         grantMicrophone()
         rule.runOnUiThread { model.show(Screen.Settings) }
-        rule.onNodeWithTag("voice-off").performScrollTo().assertIsOff()
+        at("voice-off").performScrollTo().assertIsOff()
         click("voice-off")
         rule.onNodeWithTag("voice-off").assertIsOn()
         assertEquals("permission déjà accordée : rendue au système", 1, app.microphoneGivenBack)
@@ -947,7 +946,7 @@ class AppTest {
         val alice = addContact()
         val id = receiveVoice(alice)
         // Durée affichée par palier (7,2 s → 10 s), rien n'est décodé à l'affichage.
-        rule.onNodeWithText("🎤 Message vocal (≈ 10 s) — toucher pour écouter").assertIsDisplayed()
+        rule.onNodeWithText("Message vocal (≈ 10 s) — toucher pour écouter").assertIsDisplayed()
         assertTrue(app.voiceCodec.decoded.isEmpty())
         assertTrue(app.player.played.isEmpty())
 
@@ -956,7 +955,7 @@ class AppTest {
         // Le lecteur ne reçoit que des échantillons bruts, à 16 kHz.
         assertEquals(listOf(7_200 * 32 to 16_000), app.player.played)
         assertEquals(id, model.playing)
-        rule.onNodeWithText("⏹ Arrêter").assertIsDisplayed()
+        rule.onNodeWithText("Arrêter").assertIsDisplayed()
         // Second appui : arrêt.
         click("voice-play")
         assertNull(model.playing)
@@ -1046,18 +1045,24 @@ class AppTest {
         rule.onNodeWithText("moins discrets que les conversations à deux", substring = true).assertExists()
         rule.onNodeWithText("Attention, moins discret : envoi immédiat", substring = true).assertExists()
         rule.onNodeWithText("relais d'opérateurs différents dans chaque sens", substring = true).assertExists()
-        rule.onNodeWithTag("battery-required").performScrollTo().assertIsDisplayed()
-        click("battery-request")
-        assertEquals(1, app.battery.requests)
 
         click("mode-FAST")
         assertEquals("FAST", state.prefs["courier_mode"])
         assertEquals(uniffi.pm_ffi.CourierMode.FAST, state.courierMode)
-        assertEquals("exemption facultative en Rapide", 0, rule.onAllNodesWithTagCount("battery-required"))
+        // Exemption facultative en Rapide : son écran n'est pas proposé.
+        click("rhythm-done")
+        assertEquals(Screen.Tutorial(first = true), model.screen)
+        rule.runOnUiThread { model.show(Screen.Rhythm(first = true)) }
         click("mode-BALANCED")
         assertEquals(uniffi.pm_ffi.CourierMode.BALANCED, state.courierMode)
         click("rhythm-done")
-        assertEquals(Screen.Contacts, model.screen)
+        assertEquals(Screen.Battery, model.screen)
+        rule.onNodeWithTag("battery-required").performScrollTo().assertIsDisplayed()
+        click("battery-request")
+        assertEquals(1, app.battery.requests)
+        click("battery-later")
+        click("tutorial-skip")
+        assertEquals(Screen.Chats, model.screen)
         rule.onNodeWithTag("battery-required").assertIsDisplayed()
 
         // Rythme conservé au déverrouillage suivant.
@@ -1118,6 +1123,8 @@ class AppTest {
         val keyboard = LocalComponent("com.example.clavier", "Clavier Malin", system = false)
         app.threats = LocalThreats(keyboard, emptyList())
         rule.runOnUiThread { model.onForeground() }
+        click("welcome-next")
+        click("relay-intro-next")
         rule.onNodeWithTag("keyboard-warning").assertTextContains("Clavier Malin (com.example.clavier)", substring = true)
         rule.onNodeWithTag("threat-ack").assertDoesNotExist()
 
@@ -1165,10 +1172,12 @@ class AppTest {
         assertEquals(0, rule.onAllNodesWithTagCount("rhythm-relay-warning"))
         click("mode-DISCREET")
         rule.onNodeWithTag("rhythm-relay-warning").performScrollTo().assertExists()
-        click("rhythm-done")
+        nav.finishFirstLaunch()
         click("settings")
+        at("relay-add")
         type("relay-add", OTHER_RELAY)
         click("relay-add-button")
+        click("back")
         click("rhythm-open")
         assertEquals(0, rule.onAllNodesWithTagCount("rhythm-relay-warning"))
     }
@@ -1182,7 +1191,7 @@ class AppTest {
         onboard()
         assertEquals(listOf(RELAY), state.relays)
         click("settings")
-        rule.onNodeWithTag("relay-0").assertTextEquals(RELAY)
+        at("relay-0").assertTextEquals(RELAY)
         rule.onNodeWithTag("relay-warning").performScrollTo().assertTextContains("second", substring = true)
         type("relay-add", OTHER_RELAY)
         click("relay-add-button")
@@ -1196,7 +1205,7 @@ class AppTest {
         rule.onNodeWithTag("relay-warning").performScrollTo().assertExists()
 
         assertEquals("pauses leurres désactivées par défaut", 0u.toUByte(), state.decoys)
-        rule.onNodeWithTag("decoy-explanation").performScrollTo().assertTextContains("8 h plus tard", substring = true)
+        at("decoy-explanation").performScrollTo().assertTextContains("8 h plus tard", substring = true)
         state.calls.clear()
         click("decoys-3")
         assertEquals(3u.toUByte(), state.decoys)
@@ -1237,7 +1246,7 @@ class AppTest {
         onboard()
         assertFalse(model.settings.wake || model.settings.wakePending)
         click("settings")
-        rule.onNodeWithTag("wake-state").assertTextContains("Désactivés", substring = true)
+        rule.onNodeWithTag("wake-state", useUnmergedTree = true).assertTextContains("Désactivés", substring = true)
         click("wake-open")
         rule.onNodeWithTag("wake-explanation").assertIsDisplayed()
         // Le relais de réveil doit être distinct du relais de messages.
@@ -1433,7 +1442,8 @@ class AppTest {
     fun the_fast_conversation_notification_is_an_option_off_by_default() {
         onboard()
         click("settings")
-        rule.onNodeWithTag("notify-fast-text").assertTextContains("sans aucun contenu", substring = true)
+        at("notify-fast").assertIsOff()
+        rule.onNodeWithTag("notify-fast-text", useUnmergedTree = true).assertTextContains("sans aucun contenu", substring = true)
         rule.onNodeWithTag("notify-fast").assertIsOff()
         assertFalse(app.courier.notifyFast)
         click("notify-fast")
@@ -1448,7 +1458,7 @@ class AppTest {
     fun tor_bridges_are_set_in_the_courier_and_a_refused_text_changes_nothing() {
         onboard()
         click("settings")
-        rule.onNodeWithTag("bridges-text").assertTextContains("jamais joint directement", substring = true)
+        at("bridges-text").assertTextContains("jamais joint directement", substring = true)
         rule.onNodeWithTag("bridges-state").assertTextContains("Aucun pont", substring = true)
 
         // Transport enfichable : refusé, rien ne change.
@@ -1479,7 +1489,7 @@ class AppTest {
     fun backup_is_off_by_default_and_its_phrase_is_shown_only_once() {
         onboard()
         click("settings")
-        rule.onNodeWithTag("backup-text").assertTextContains("aucune clé", substring = true)
+        at("backup-text").assertTextContains("aucune clé", substring = true)
         // Désactivée par défaut : aucun bouton d'export ni de restauration.
         rule.onNodeWithTag("backup-export").assertDoesNotExist()
         rule.onNodeWithTag("backup-restore").assertDoesNotExist()
@@ -1529,7 +1539,7 @@ class AppTest {
         assertEquals(1, state.archives.size)
         click("archive-delete-confirm")
         assertTrue(state.archives.isEmpty())
-        assertEquals(Screen.Contacts, model.screen)
+        assertEquals(Screen.Chats, model.screen)
         rule.onNodeWithTag("archive-Alice").assertDoesNotExist()
     }
 
@@ -1553,7 +1563,6 @@ class AppTest {
         rule.onNodeWithTag("fast-mark").assertDoesNotExist()
 
         // Confirmer : la conversation passe en Rapide, le facteur reçoit la nouvelle table.
-        click("menu")
         click("fast-toggle")
         val syncs = state.calls.count { it == "syncCourier" }
         click("fast-confirm")
@@ -1561,7 +1570,11 @@ class AppTest {
         assertTrue(state.calls.count { it == "syncCourier" } > syncs)
         rule.onNodeWithTag("fast-mark").assertIsDisplayed()
 
-        // La marque reste dans la liste des conversations.
+        // La marque est dans la conversation, puis dans la liste des conversations.
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        assertEquals(Screen.Conversation(alice), model.screen)
+        rule.onNodeWithTag("fast-mark").assertIsDisplayed()
         rule.runOnUiThread { model.back() }
         rule.waitForIdle()
         rule.onNodeWithText("Rapide · moins discret", substring = true).assertIsDisplayed()
@@ -1593,6 +1606,7 @@ class AppTest {
         // Le bandeau d'information refermé, la liste a toute la place (petit écran de test).
         rule.runOnUiThread { model.dismissNotice() }
         rule.waitForIdle()
+        click("tab-contacts")
         rule.onNodeWithTag("intro-text").assertTextEquals("Alice vous propose d'entrer en contact avec « Bob ».")
         rule.onNodeWithTag("intro-text").assertIsDisplayed()
         rule.onNodeWithTag("intro-limit").assertIsDisplayed()
@@ -1607,7 +1621,9 @@ class AppTest {
         // L'invitation arrive : rien ne se termine sans un nouveau geste.
         state.introductions[0] = state.introductions[0].copy(state = uniffi.pm_ffi.IntroductionState.READY_TO_FINISH)
         state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("tab-chats")
         click("poll")
+        click("tab-contacts")
         assertFalse("finishIntroduction" in state.calls)
         assertEquals(1, state.contacts.size)
         click("intro-finish")
@@ -1621,6 +1637,8 @@ class AppTest {
         rule.onNodeWithText("Présenté par Alice, non vérifié en personne", substring = true).assertIsDisplayed()
         rule.runOnUiThread { model.back() }
         rule.waitForIdle()
+        // La liste défile sur un petit écran : aller jusqu'à la ligne de Bob.
+        rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(androidx.compose.ui.test.hasTestTag("contact-Bob"))
         rule.onNodeWithText("présenté par Alice, non vérifié", substring = true).assertIsDisplayed()
         rule.onNodeWithTag("intro").assertDoesNotExist()
 
@@ -1644,6 +1662,7 @@ class AppTest {
         )
         state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
         click("poll")
+        click("tab-contacts")
         click("intro-decline")
         assertTrue("declineIntroduction" in state.calls)
         assertFalse(state.calls.any { it.startsWith("acceptIntroduction") })
@@ -1668,7 +1687,7 @@ class AppTest {
         assertTrue("introduce:$bob:$alice" in state.calls)
         assertEquals("Présentation proposée. Rien ne se passe tant que les deux n'ont pas accepté.", model.notice)
 
-        rule.runOnUiThread { model.back() }
+        rule.runOnUiThread { model.show(Screen.Contacts) }
         rule.waitForIdle()
         rule.onNodeWithText("Présentation de Bob et Alice : en attente de leur accord.").assertIsDisplayed()
         rule.onNodeWithTag("intro-forward").assertDoesNotExist()
@@ -1676,7 +1695,9 @@ class AppTest {
         // Les deux ont accepté : la transmission attend un geste.
         state.introductions[0] = state.introductions[0].copy(state = uniffi.pm_ffi.IntroductionState.READY_TO_FORWARD)
         state.events += uniffi.pm_ffi.MessengerEvent.Introduction(alice)
+        click("tab-chats")
         click("poll")
+        click("tab-contacts")
         assertFalse("forwardIntroduction" in state.calls)
         click("intro-forward")
         assertTrue("forwardIntroduction" in state.calls)
@@ -1698,7 +1719,6 @@ class AppTest {
         onboard()
         val alice = addContact()
         val photo = "FAUX-JPEG".toByteArray()
-        click("menu")
         click("view-once-toggle")
         assertTrue(model.viewOnce)
         rule.onNodeWithTag("view-once-on").assertIsDisplayed()
@@ -1802,13 +1822,13 @@ class AppTest {
         // Le même avertissement reste affiché là où l'on écrit.
         rule.onNodeWithTag("groups-less-discreet").assertIsDisplayed()
         rule.onNodeWithText("Famille").assertIsDisplayed()
-        rule.onNodeWithText("Moi · administrateur · vous").assertIsDisplayed()
         // Le nom du groupe reste sur l'appareil : seul le nom montré aux membres va au cœur.
         assertEquals("Famille", state.prefs["group_name_$id"])
         assertEquals("Moi", state.groups.getValue(id).members.single().name)
         // Le nom montré aux membres est proposé la fois suivante.
         assertEquals("Moi", model.settings.groupAlias)
         click("group-menu")
+        rule.onNodeWithText("Moi · administrateur · vous").performScrollTo().assertIsDisplayed()
         click("group-rename")
         assertEquals("Famille", field("group-rename-input").text.toString())
         type("group-rename-input", "Les miens")
@@ -1825,7 +1845,7 @@ class AppTest {
         type("group-name", "Famille")
         click("group-create-confirm")
         assertTrue(state.groups.isEmpty())
-        assertEquals(Screen.Groups, model.screen)
+        assertEquals(Screen.Chats, model.screen)
         assertNotNull(model.error)
     }
 
@@ -1833,20 +1853,21 @@ class AppTest {
     fun only_a_contact_who_consented_can_be_added_and_the_administrator_removes_members() {
         onboard()
         val alice = addContact()
-        rule.runOnUiThread { model.show(Screen.Contacts) }
+        rule.runOnUiThread { model.show(Screen.Chats) }
         rule.waitForIdle()
         val id = createGroup()
+        click("group-menu")
         // Sans consentement d'Alice, rien ne permet de l'ajouter.
         assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
 
         consent(alice, "Alice (groupe)")
         click("member-add-$alice")
         assertTrue("addMember" in state.calls)
-        rule.onNodeWithText("Alice (groupe)").assertIsDisplayed()
+        rule.onNodeWithText("Alice (groupe)").performScrollTo().assertIsDisplayed()
         // Le consentement vaut pour un ajout : il n'est plus proposé.
         assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
         // Les noms des membres sont annoncés comme non vérifiés.
-        rule.onNodeWithText("Membres (noms choisis par eux, non vérifiés)").assertIsDisplayed()
+        rule.onNodeWithText("Membres (noms choisis par eux, non vérifiés)").performScrollTo().assertIsDisplayed()
 
         val index = state.groups.getValue(id).members.single { !it.me }.index
         click("member-remove-$index")
@@ -1860,7 +1881,7 @@ class AppTest {
     fun a_member_who_is_not_administrator_cannot_add_or_remove() {
         onboard()
         val alice = addContact()
-        rule.runOnUiThread { model.show(Screen.Contacts) }
+        rule.runOnUiThread { model.show(Screen.Chats) }
         rule.waitForIdle()
         // Groupe créé par quelqu'un d'autre : l'utilisateur y est simple membre.
         val g = FakeGroup()
@@ -1873,8 +1894,9 @@ class AppTest {
         rule.waitForIdle()
         click("groups")
         click("group-row")
-        rule.onNodeWithText("Chef · administrateur").assertIsDisplayed()
-        rule.onNodeWithText("Seul l'administrateur ajoute ou retire des membres.").assertIsDisplayed()
+        click("group-menu")
+        rule.onNodeWithText("Chef · administrateur").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Seul l'administrateur ajoute ou retire des membres.").performScrollTo().assertIsDisplayed()
         assertEquals(0, rule.onAllNodesWithTagCount("member-add-$alice"))
         assertEquals(0, rule.onAllNodesWithTagCount("member-remove-0"))
     }
@@ -1901,8 +1923,8 @@ class AppTest {
         rule.onNodeWithText("Bob", substring = true).assertIsDisplayed()
 
         // Répondre à ce message : l'identifiant part avec le texte.
-        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("group-reply"))[1].performScrollTo().performClick()
-        rule.waitForIdle()
+        longPress(text)
+        click("reply")
         rule.onNodeWithTag("reply-text").assertTextContains(text, substring = true)
         type("group-input", "vu")
         click("group-send")
@@ -1914,7 +1936,7 @@ class AppTest {
         click("group-leave")
         rule.onNodeWithText("Les autres membres ne sont pas prévenus", substring = true).assertIsDisplayed()
         click("group-leave-confirm")
-        assertEquals(Screen.Groups, model.screen)
+        assertEquals(Screen.Chats, model.screen)
         assertTrue(state.groups.isEmpty())
         assertNull(state.prefs["group_name_$id"])
         assertEquals(0, rule.onAllNodesWithTagCount("group-row"))
@@ -2006,7 +2028,9 @@ class AppTest {
         state.groups.getValue(group).history.clear()
         val once = receiveInGroup(group, AttachmentType.IMAGE, byteArrayOf(9), once = true)
         assertTrue(model.openedImages.isEmpty())
-        assertEquals("une vue unique ne se cite pas", 0, rule.onAllNodesWithTagCount("group-reply"))
+        rule.onNodeWithTag("message").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals("une vue unique ne se cite pas", 0, rule.onAllNodesWithTagCount("reply"))
         assertEquals(0, saveButtons())
         click("once-open")
         assertTrue(once in model.openedImages)
@@ -2027,7 +2051,6 @@ class AppTest {
     fun view_once_and_duration_are_chosen_in_the_group_menu() {
         onboard()
         val group = createGroup()
-        click("group-menu")
         click("view-once-toggle")
         rule.onNodeWithTag("view-once-on").assertIsDisplayed()
         rule.runOnUiThread { model.sendGroupPhoto(group, "image/png", byteArrayOf(1)) }
@@ -2041,7 +2064,9 @@ class AppTest {
         rule.onNodeWithTag("group-ephemeral-3600").performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals(3_600u, state.groups.getValue(group).ephemeral)
-        rule.onNodeWithTag("group-ephemeral-on").assertIsDisplayed()
+        rule.runOnUiThread { model.back() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("group-ephemeral-on").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -2052,7 +2077,7 @@ class AppTest {
         state.events += uniffi.pm_ffi.MessengerEvent.GroupRemoved(id)
         rule.runOnUiThread { model.pollNow() }
         rule.waitForIdle()
-        assertEquals(Screen.Groups, model.screen)
+        assertEquals(Screen.Chats, model.screen)
         assertNull(state.prefs["group_name_$id"])
         assertTrue(model.groupMembers.isEmpty())
     }

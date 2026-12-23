@@ -347,7 +347,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 Kotlin + Jetpack Compose, minSdk 28 (Android 9), cible 36, arm64-v8a. Aucune dépendance Google Play,
 aucun SDK tiers, aucune journalisation, aucun réseau depuis Kotlin : tout passe par le facteur (Rust,
 Tor), dans son propre processus.
-- **Premier lancement** : phrase de passe (12 caractères au moins, confirmée) et adresse du relais ;
+- **Premier lancement** : accueil, relais expliqué en trois dessins, phrase de passe (12 caractères au moins,
+  confirmée, toujours masquée), adresse du relais, rythme, exemption de batterie si le rythme la demande, tutoriel ;
   identité créée sur l'appareil. Coffre dans `noBackupFilesDir`.
 - **Secret d'appareil** (`KeystoreDeviceSecret`) : 32 octets aléatoires chiffrés en AES-256-GCM par une
   clé du keystore matériel (StrongBox si disponible, sinon TEE), utilisable seulement téléphone
@@ -356,7 +357,7 @@ Tor), dans son propre processus.
   créé et l'application demande d'en définir un ; elle ne crée jamais de clé moins protégée. L'écran de
   création avertit de ne pas le retirer ensuite. S'il est retiré, le coffre reste fermé (rien n'est
   effacé) et l'application le dit ; ce qu'Android fait alors de la clé reste à vérifier sur appareil.
-- **Verrouillage** : bouton « Verrouiller » ; automatique après passage en arrière-plan (délai réglable :
+- **Verrouillage** : cadenas des trois onglets (« Verrouiller ») ; automatique après passage en arrière-plan (délai réglable :
   immédiat, 30 s, 1 min par défaut, 5 min, 15 min) et après 5 minutes sans interaction au premier plan.
   Verrouiller (manuel ou automatique) confie la table à jour au facteur, **ferme le coffre** et efface
   l'état affiché ; déverrouiller le rouvre (phrase de passe), traite ce que le facteur a relevé, puis
@@ -383,7 +384,7 @@ Tor), dans son propre processus.
   `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE(_REMOTE_MESSAGING)`, `WAKE_LOCK`,
   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (la permission réseau ajoutée par une dépendance de CameraX est
   retirée).
-- **Contacts** : liste (en attente, vérifié / non vérifié, alerte « clé changée », durée éphémère),
+- **Discussions et contacts** : liste (en attente, vérifié / non vérifié, alerte « clé changée », durée éphémère),
   invitations en attente, état du facteur, bouton « Relever » (traite ce que le facteur a relevé),
   bandeau rouge si l'exemption de batterie manque en Discret ou Équilibré. « Inviter » : lien à usage unique et QR code
   (copie du lien marquée sensible dans le presse-papiers, **effacée au bout de 60 s** si elle est toujours
@@ -424,7 +425,7 @@ Tor), dans son propre processus.
   réglages du téléphone, Android 13+, sans sélecteur dans l'application). Pour un lecteur d'écran :
   description des boutons réduits à un symbole (menus, microphone), titres d'écran marqués comme titres,
   erreurs et informations annoncées dès leur apparition, choix exclusifs annoncés comme boutons radio.
-  En-tête sur deux lignes (titre, puis boutons défilables) pour les grandes tailles de police. Texte
+  Texte très agrandi : titre réduit plutôt que coupé, sous-titre et indications écrits sur toute la largeur. Texte
   d'aide sous le champ du relais (ce qu'est un relais) et sous le réglage d'expiration des files.
 - **Relance du facteur au démarrage du téléphone** (`facteur/BootReceiver.kt`, non exporté, processus
   `:facteur`) : seulement si le facteur a déjà servi ; le coffre reste fermé.
@@ -502,25 +503,25 @@ Tor), dans son propre processus.
     relais de messages ; réveils factices : aucun, environ 6 ou 24 par jour) ; nouveau point de
     terminaison → nouvelle inscription ; retrait par le distributeur, refus, désactivation par
     l'utilisateur → `disableWake` (et jeton retiré du facteur).
-- **Groupes** (partie 4) : bouton « Groupes » de la liste des contacts. Liste des groupes, « Créer un
+- **Groupes** (partie 4) : filtre « Groupes » de l'onglet Discussions. Liste des groupes, « Créer un
   groupe » (nom du groupe : local, gardé dans les réglages du coffre, jamais envoyé ; nom montré aux
   membres : envoyé dans le groupe, proposé de nouveau la fois suivante). Écran d'un groupe : membres
   (« noms choisis par eux, non vérifiés », administrateur signalé), messages en texte simple avec le nom
   de l'expéditeur, envoi, renommage local, « Quitter le groupe » (confirmation : les autres membres ne
   sont pas prévenus ; clés et messages effacés de l'appareil). L'administrateur seul ajoute et retire des
-  membres ; un contact ne peut être ajouté que s'il l'a autorisé depuis sa conversation (menu ⋮,
+  membres ; un contact ne peut être ajouté que s'il l'a autorisé depuis sa conversation (⋮,
   « Autoriser à m'ajouter à un groupe », consentement explicite qui envoie sa clé de groupe et vaut pour
   un ajout). La liste des groupes et l'écran d'un groupe affichent en permanence « Les groupes sont moins
   discrets… » : les textes de groupe partent tout de suite, sans le rythme du facteur, donc le relais
   voit à quels moments un membre écrit (jamais le contenu ni la liste des membres).
-- **Photos et vocaux dans les groupes** : menu ⋮ → « Envoyer une photo » (JPEG ou PNG), bouton micro (absent
+- **Photos et vocaux dans les groupes** : trombone → « Envoyer une photo » (JPEG ou PNG), bouton micro (absent
   si l'envoi de vocaux est désactivé). Même chemin qu'à deux : photo décodée par le processus isolé puis
   réencodée depuis ses pixels, vocal dans le conteneur du projet, rien décodé à la réception sans un appui.
   Limites : photo réduite à 240 Kio, vocal arrêté seul à 90 secondes ; pas de fichier. **Envoi étalé** par
   le facteur sur une heure environ, même application verrouillée : toujours 32 dépôts par membre, quelle
   que soit la taille (RT-24). L'écran le dit ; l'application ne sait pas quand l'envoi est terminé. Seize
   médias au plus en attente par membre, puis erreur claire, rien n'est envoyé à moitié. Vue unique : comme
-  à deux. Durée éphémère **propre à chacun** (menu ⋮, « Mes messages ici ») : elle porte sur les textes,
+  à deux. Durée éphémère **propre à chacun** (⋮, « Mes messages ici ») : elle porte sur les textes,
   photos et vocaux que l'on envoie ; un nouveau groupe prend la durée par défaut des nouvelles
   conversations. Un message dont l'identifiant est déjà dans l'historique est ignoré.
 - **Répondre à un message** (`pm_ffi::quote`) : appui long → « Répondre », dans une conversation comme
@@ -642,7 +643,7 @@ Tor), dans son propre processus.
     `image-decoders-only-in-sandbox` et `sandbox-is-self-contained` (`.semgrep/sandbox.yml`).
     Ce que seul un appareil peut montrer (le processus isolé n'a vraiment aucun droit ; une image qui tue
     le décodeur ne tue que lui) : `docs/DEVICE_TESTING.md`, §3.
-- **Médias à vue unique** (reprise de Signal, partie 3, point 6) : menu de la conversation, « Vue
+- **Médias à vue unique** (reprise de Signal, partie 3, point 6) : trombone de la conversation, « Vue
   unique : oui / non ». Le choix vaut pour **un** envoi (la prochaine photo ou le prochain message
   vocal) et un rappel est affiché tant qu'il est actif : « … Cela n'empêche pas votre contact de
   photographier son écran. » Un fichier n'est jamais à vue unique (refusé). Chez l'expéditeur : « envoi
@@ -656,7 +657,7 @@ Tor), dans son propre processus.
   `no-link-previews-or-remote-content-android`). Le processus principal n'a de toute façon aucun accès
   au réseau.
 - **Messages vocaux** (plan de travail, partie 3, point 2) :
-  - *Enregistrer.* Bouton 🎤 dans la conversation (absent si le téléphone n'a pas d'encodeur Opus :
+  - *Enregistrer.* Bouton du microphone dans la conversation (absent si le téléphone n'a pas d'encodeur Opus :
     Android 9). La permission du microphone n'est demandée qu'à ce moment. Pendant l'enregistrement :
     avertissement « Votre voix et les bruits autour de vous peuvent permettre de reconnaître une personne
     ou un lieu. », « Abandonner » ou « Envoyer ». Cinq minutes au plus (arrêt automatique).
@@ -841,3 +842,26 @@ de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dan
   relais ». Même caméra et même processus isolé que les autres scans. Seule une adresse `<56 caractères>.onion:<port>`
   est retenue ; elle est écrite dans le champ, jamais utilisée sans que l'utilisateur valide.
 - Les champs natifs prennent les couleurs de l'interface, en clair et en sombre.
+
+## Interface (branche `claude/design`, 2026-12-23)
+
+Interface seulement : ni la cryptographie, ni le protocole, ni le relais ne changent. Aucune dépendance, permission ou
+connexion en plus. Police du système ; clair ou sombre selon le téléphone. Icônes dessinées pour l'application.
+
+- **Trois onglets** : Discussions, Contacts, Réglages. Les autres écrans ont une flèche de retour.
+- **Discussions** : conversations et groupes, du plus récent au plus ancien ; initiale, extrait du dernier message, heure,
+  nombre de non lus ; filtres Toutes / Non lues / Groupes ; bouton + (inviter, accepter, créer un groupe).
+  - *Non lus* : comptés en mémoire, coffre ouvert. Seul est gardé, dans le coffre SQLCipher (préférence `read_<id>`),
+    un repère du dernier message lu ; il est effacé avec le contact ou le groupe.
+  - *Recherche* : noms et textes, sans tenir compte des accents ni des majuscules, en parcourant l'historique en mémoire.
+    Aucun index, rien n'est écrit ; mots cherchés et résultats sont oubliés au verrouillage.
+- **Conversation** : bulles avec l'heure, jour, citation, « s'efface à… ». Trombone : fichier, vue unique. Le microphone
+  devient « Envoyer » dès qu'un texte est écrit. Appui long : répondre, modifier, supprimer.
+  - *Aucun état d'envoi par message* (ni horloge ni coche) : l'application ne le connaît pas. Les accusés de réception
+    restent internes, comme avant.
+  - *Clé changée* : alerte rouge en haut de la conversation, envoi bloqué, bouton vers le numéro de sécurité.
+- **Tutoriel du premier contact** : trois pages, « Passer », et « Où en êtes-vous ? » qui montre l'avancement réel. Se
+  revoit depuis Réglages → Aide.
+- **Réglages** rangés en sections : verrouillage et sécurité, vos relais, rythme, messages, files et trafic, réveils,
+  ponts Tor, sauvegarde, aide. Aucun réglage n'a disparu.
+- **Numéro de sécurité** : toujours les soixante chiffres. **QR codes** : noirs sur blanc, même en mode sombre.

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Fond de la fenêtre avant le premier dessin : la même couleur que ui/Theme.kt. -->
+<resources>
+    <color name="ground">#10191E</color>
+</resources>

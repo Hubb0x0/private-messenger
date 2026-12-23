@@ -28,6 +28,8 @@ class ThemeTest {
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
 
+    private val nav by lazy { Nav(rule) { (rule.activity.application as TestApplication).model } }
+
     private fun contrast(a: Color, b: Color): Float {
         val (x, y) = a.luminance() to b.luminance()
         return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
@@ -40,12 +42,18 @@ class ThemeTest {
     }
 
     private fun check(dark: Boolean) {
-        rule.waitForIdle()
         val colors = appColors(dark)
+        nav.click("welcome-next")
+        nav.click("relay-intro-next")
         for (tag in listOf("passphrase", "confirm", "relay")) {
-            val field = requireNotNull(rule.activity.window.decorView.findViewWithTag<EditText>(tag))
-            // Fond de l'écran, et fond des boîtes de dialogue qui contiennent les mêmes champs.
-            for (ground in listOf(colors.surface, colors.surfaceContainerHigh)) {
+            if (tag == "relay") {
+                nav.type("passphrase", PASS)
+                nav.type("confirm", PASS)
+                nav.click("passphrase-next")
+            }
+            val field = nav.field(tag)
+            // Fond du champ, fond de l'écran, et fond des boîtes de dialogue qui contiennent les mêmes champs.
+            for (ground in listOf(colors.surfaceVariant, colors.surface, colors.surfaceContainerHigh)) {
                 fun atLeast(min: Float, what: String, color: Color, on: Color = ground) {
                     val c = contrast(color.compositeOver(on), on)
                     assertTrue("$tag, $what : contraste $c", c >= min)
@@ -72,6 +80,11 @@ class ThemeTest {
 
     @Test
     fun the_relay_can_be_scanned_from_the_first_screen() {
+        nav.click("welcome-next")
+        nav.click("relay-intro-next")
+        nav.type("passphrase", PASS)
+        nav.type("confirm", PASS)
+        nav.click("passphrase-next")
         rule.onNodeWithTag("relay-help").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("relay-scan").performScrollTo().performClick()
         rule.waitForIdle()
@@ -79,5 +92,9 @@ class ThemeTest {
         rule.onNodeWithTag("camera-permission").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("relay-scan").performScrollTo().performClick()
         rule.onNodeWithTag("camera-permission").assertDoesNotExist()
+    }
+
+    private companion object {
+        const val PASS = "cheval correct pile agrafe"
     }
 }

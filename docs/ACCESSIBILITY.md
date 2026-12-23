@@ -22,7 +22,7 @@ vérifient ce que l'application **déclare** au lecteur d'écran, pas ce qu'on e
 
 | Élément | Ce que l'application déclare | Test |
 |---|---|---|
-| Boutons réduits à un symbole (« ⋮ », « 🎤 ») | une description (« Menu de la conversation », « Menu du groupe », « Enregistrer un message vocal ») ; le symbole n'est pas lu | `AccessibilityTest::symbol_buttons_are_read_by_their_meaning_not_by_their_symbol` |
+| Boutons réduits à une icône (retour, menu, micro, trombone…) | une description (« Menu de la conversation », « Menu du groupe », « Enregistrer un message vocal ») ; le symbole n'est pas lu | `AccessibilityTest::symbol_buttons_are_read_by_their_meaning_not_by_their_symbol` |
 | Titres d'écran | marqués comme titres (navigation par titres) | `AccessibilityTest::screen_titles_are_headings_and_messages_are_announced` |
 | Erreurs et informations | zone « vivante » : lues dès qu'elles apparaissent | idem |
 | Choix exclusifs (rythme, durées…) | boutons radio, avec l'état « sélectionné » | idem |
@@ -45,12 +45,16 @@ Limites connues :
 ## Taille de police
 
 - Toutes les tailles suivent le réglage du système (unités `sp`, styles Material).
-- Chaque écran défile verticalement. L'en-tête place le titre sur une ligne et les boutons sur la
-  suivante, défilable horizontalement : avec une police deux fois plus grande, tous les boutons de
-  l'écran principal restent atteignables (test
+- Chaque écran défile verticalement. Le titre rétrécit plutôt que de couper un mot ; à partir de 150 %, le sous-titre et
+  l'indication des champs prennent toute la largeur. Les trois libellés des onglets ne grossissent que jusqu'à tenir en
+  entier. Dans une conversation, les avertissements défilent dans une partie de l'écran : la saisie reste visible (test
+  `DesignTest::the_input_stays_on_screen_on_a_small_phone_with_a_large_font`). Avec une police deux fois plus grande,
+  tous les boutons de l'écran principal restent atteignables (test
   `AccessibilityTest::with_a_font_twice_as_large_every_button_of_the_main_screen_stays_reachable`).
-- Non vérifié automatiquement : les autres écrans à très grande police, et la « taille d'affichage »
-  maximale combinée à la police maximale.
+- `ScreensTest` parcourt tous les écrans en clair, en sombre, en anglais, sur un petit téléphone (320 × 568 dp) à 200 % et
+  sur une tablette (800 × 1280 dp) : chaque commande mesure 48 dp au moins et porte un nom.
+- Contraste : 4,5:1 au moins pour chaque couple texte et fond (`DesignTest`).
+- Non vérifié automatiquement : la « taille d'affichage » maximale combinée à la police maximale.
 
 ## À vérifier sur un téléphone (propriétaire)
 

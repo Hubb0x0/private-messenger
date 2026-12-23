@@ -45,8 +45,17 @@ sealed interface Screen {
     /** Application verrouillée. */
     data object Unlock : Screen
 
-    /** Liste des contacts. */
+    /** Onglet Discussions, écran principal : conversations, groupes et archives. */
+    data object Chats : Screen
+
+    /** Onglet Contacts : inviter, accepter, présentations, liste des contacts. */
     data object Contacts : Screen
+
+    /** Tutoriel du premier contact : après la création du compte (`first`), ou relu depuis l'aide. */
+    data class Tutorial(val first: Boolean) : Screen
+
+    /** Exemption de batterie, au premier lancement, si le rythme choisi la demande. */
+    data object Battery : Screen
 
     /** Invitation publiée (lien et QR), avec l'empreinte de notre clé à faire comparer. */
     data class Invite(val link: String, val fingerprint: String = "") : Screen
@@ -69,17 +78,23 @@ sealed interface Screen {
     /** Conversation avec un contact. */
     data class Conversation(val contact: String) : Screen
 
-    /** Liste des groupes. */
-    data object Groups : Screen
+    /** Réglages d'une conversation. */
+    data class ChatSettings(val contact: String) : Screen
 
-    /** Un groupe : messages, membres, ajout et retrait. */
+    /** Messages d'un groupe. */
     data class Group(val group: String) : Screen
+
+    /** Réglages d'un groupe : membres, ajout et retrait, durée des messages, nom local, départ. */
+    data class GroupSettings(val group: String) : Screen
 
     /** Numéro de sécurité d'un contact. */
     data class Safety(val contact: String) : Screen
 
-    /** Réglages. */
+    /** Onglet Réglages : sommaire. */
     data object Settings : Screen
+
+    /** Une partie des réglages. */
+    data class SettingsPage(val section: SettingsSection) : Screen
 
     /** Réveils UnifiedPush : explication et activation (tâches 21/22 bis). */
     data object Wake : Screen
@@ -99,6 +114,9 @@ sealed interface Screen {
     /** Conversation archivée, restaurée d'une sauvegarde : lecture seule. */
     data class Archive(val archive: String) : Screen
 }
+
+/** Parties des réglages. */
+enum class SettingsSection { SECURITY, RELAYS, MESSAGES, QUEUES, BRIDGES, BACKUP, HELP }
 
 /**
  * Le relais [failed] n'a pas pu créer l'invitation (injoignable, ou refus) : [next] est proposé à sa
@@ -327,6 +345,25 @@ class AppModel(
 
     // --- Compte et verrouillage ---
 
+    /**
+     * Première étape de la création : longueur et égalité des deux saisies, sans les extraire des champs.
+     * Les mêmes règles sont vérifiées de nouveau par [createAccount].
+     */
+    fun checkPassphrase(bytes: Int, same: Boolean): Boolean {
+        error = when {
+            bytes < MIN_PASSPHRASE_LEN -> t(R.string.error_passphrase_too_short, MIN_PASSPHRASE_LEN)
+            !same -> t(R.string.error_passphrases_differ)
+            else -> null
+        }
+        return error == null
+    }
+
+    /** Relais absent : le dire sans toucher à la phrase de passe déjà saisie. */
+    fun checkRelay(relay: String): Boolean {
+        error = if (relay.isBlank()) t(R.string.error_relay_missing) else null
+        return error == null
+    }
+
     /** Crée le compte. Les deux phrases de passe sont effacées dans tous les cas. */
     fun createAccount(passphrase: ByteArray, confirm: ByteArray, relay: String) {
         val same = MessageDigest.isEqual(passphrase, confirm)
@@ -399,7 +436,7 @@ class AppModel(
         // Démarré au premier plan (Android interdit de démarrer ce service depuis l'arrière-plan sans
         // exemption de batterie). Il tourne ensuite en permanence, coffre fermé.
         courier?.start()
-        screen = if (first) Screen.Rhythm(first = true) else Screen.Contacts
+        screen = if (first) Screen.Rhythm(first = true) else Screen.Chats
         checkEpoch(b)
         if (backend !== b) return
         // Ce qui a été relevé pendant le verrouillage est traité maintenant, puis l'entretien des files
@@ -516,6 +553,11 @@ class AppModel(
         viewOnce = false
         groups = emptyList()
         clearGroup()
+        clearSearch()
+        summaries = emptyMap()
+        stale.clear()
+        allStale = true
+        filter = ChatFilter.ALL
         contacts = emptyList()
         archives = emptyList()
         backup = null
@@ -549,6 +591,8 @@ class AppModel(
         val since = backgroundSince ?: return
         backgroundSince = null
         if (clock() - since >= settings.lockSecs * 1000) autoLock() else touch()
+        // Conversation restée à l'écran : ce qui est arrivé pendant l'absence est maintenant lu.
+        backend?.let { b -> scope.launch { refresh(b) } }
     }
 
     /** Verrouille après [FOREGROUND_IDLE_MS] sans interaction au premier plan. */
@@ -573,13 +617,14 @@ class AppModel(
         history = emptyList()
         openedImages = emptyMap()
         clearGroup()
+        clearSearch()
         safety = null
         screen = target
         scope.launch {
             // État des contacts à jour sur chaque écran (alerte de changement de clé, vérification).
             refresh(b)
             when (target) {
-                Screen.Settings -> {
+                Screen.Settings, is Screen.SettingsPage -> {
                     refreshBridges()
                     refreshNotifyFast()
                 }
@@ -594,12 +639,16 @@ class AppModel(
     /** Retour arrière ; faux si rien à faire (l'activité se ferme alors). */
     fun back(): Boolean = when (val s = screen) {
         is Screen.Safety -> show(Screen.Conversation(s.contact)).let { true }
-        is Screen.Group -> show(Screen.Groups).let { true }
-        Screen.Groups -> show(Screen.Contacts).let { true }
-        is Screen.Invite, Screen.Accept, is Screen.Conversation, is Screen.Archive, Screen.Settings -> show(Screen.Contacts).let { true }
+        is Screen.ChatSettings -> show(Screen.Conversation(s.contact)).let { true }
+        is Screen.GroupSettings -> show(Screen.Group(s.group)).let { true }
+        is Screen.Conversation, is Screen.Group, is Screen.Archive, Screen.Contacts, Screen.Settings ->
+            show(Screen.Chats).let { true }
+        is Screen.Invite, Screen.Accept -> show(Screen.Contacts).let { true }
         is Screen.ConfirmInvitation -> show(Screen.Accept).let { true }
-        Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
-        is Screen.Rhythm -> show(if (s.first) Screen.Contacts else Screen.Settings).let { true }
+        is Screen.SettingsPage, Screen.Wake, Screen.Measures -> show(Screen.Settings).let { true }
+        is Screen.Rhythm -> show(if (s.first) Screen.Chats else Screen.Settings).let { true }
+        Screen.Battery -> show(Screen.Tutorial(first = true)).let { true }
+        is Screen.Tutorial -> show(if (s.first) Screen.Chats else Screen.SettingsPage(SettingsSection.HELP)).let { true }
         else -> false
     }
 
@@ -608,6 +657,10 @@ class AppModel(
         notice = null
         error = null
     }
+
+    /** Premier lancement, rythme choisi : l'exemption de batterie si elle est nécessaire, puis le tutoriel. */
+    fun afterRhythm() =
+        show(if (settings.mode != CourierMode.FAST && !batteryExempt) Screen.Battery else Screen.Tutorial(first = true))
 
     // --- Contacts ---
 
@@ -710,7 +763,10 @@ class AppModel(
     }
 
     /** Supprime un contact, ses clés et ses files. */
-    fun deleteContact(contact: String) = act({ it.deleteContact(contact) }) { screen = Screen.Contacts }
+    fun deleteContact(contact: String) = act({
+        it.setPreference(PREF_READ + contact, null)
+        it.deleteContact(contact)
+    }) { screen = Screen.Chats }
 
     /** Repousse l'expiration d'un contact inactif. */
     fun postponeExpiry(contact: String) = act({ it.postponeExpiry(contact) }) {
@@ -1065,12 +1121,13 @@ class AppModel(
         try {
             it.leaveGroup(group)
         } finally {
+            it.setPreference(PREF_READ + group, null)
             it.setPreference(PREF_GROUP_NAME + group, null)
         }
     }) {
         // Les messages du groupe quitté ne restent pas en mémoire.
         clearGroup()
-        screen = Screen.Groups
+        screen = Screen.Chats
     }
 
     /** Demande (ou annule) la vue unique pour la prochaine photo ou le prochain message vocal. */
@@ -1102,7 +1159,6 @@ class AppModel(
                     val data = when (from) {
                         is Screen.Group -> b.openGroupOnce(from.group, messageId)
                         is Screen.Conversation -> b.openOnce(from.contact, messageId)
-                        else -> return@withContext null
                     }
                     try {
                         when (kind) {
@@ -1179,7 +1235,7 @@ class AppModel(
     fun deleteArchive(archive: String) = act({ it.deleteArchive(archive) }) {
         if ((screen as? Screen.Archive)?.archive == archive) {
             history = emptyList()
-            screen = Screen.Contacts
+            screen = Screen.Chats
         }
     }
 
@@ -1585,15 +1641,18 @@ class AppModel(
                     notice = t(R.string.notice_identity_changed)
                 is MessengerEvent.InactivityWarning ->
                     notice = t(R.string.notice_inactivity_warning)
-                is MessengerEvent.ContactExpired -> notice = t(R.string.notice_contact_expired)
+                is MessengerEvent.ContactExpired -> {
+                    notice = t(R.string.notice_contact_expired)
+                    forgetPreference(b, PREF_READ + event.contact)
+                }
                 is MessengerEvent.QueueLost ->
                     notice = t(R.string.notice_queue_lost)
                 is MessengerEvent.GroupKeyReceived -> notice = t(R.string.notice_group_key_received)
                 is MessengerEvent.GroupJoined -> notice = t(R.string.notice_group_joined)
                 is MessengerEvent.GroupRemoved -> {
                     notice = t(R.string.notice_group_removed)
-                    runCatching { withContext(io) { b.setPreference(PREF_GROUP_NAME + event.group, null) } }
-                        .onFailure { if (it is CancellationException) throw it }
+                    forgetPreference(b, PREF_GROUP_NAME + event.group)
+                    forgetPreference(b, PREF_READ + event.group)
                 }
                 is MessengerEvent.QueueRestored ->
                     notice = t(R.string.notice_queue_restored)
@@ -1601,6 +1660,7 @@ class AppModel(
                 else -> Unit
             }
         }
+        markStale(events)
         if (events.isNotEmpty()) {
             // Une file a pu changer (rétablissement, renouvellement demandé par un contact, rotation).
             syncCourier(b)
@@ -1610,13 +1670,21 @@ class AppModel(
         }
     }
 
+    private suspend fun forgetPreference(b: Backend, name: String) {
+        runCatching { withContext(io) { b.setPreference(name, null) } }
+            .onFailure { if (it is CancellationException) throw it }
+    }
+
     /**
      * Un message éphémère quitte l'écran à son échéance même si rien d'autre n'arrive : l'historique
      * affiché est relu à chaque relève, réussie ou non, tant qu'il contient un message à échéance.
      */
     private suspend fun dropExpired(b: Backend) {
         val shown = history + groupHistory.map { it.message }
-        if (shown.any { it.expiresAt != null }) refresh(b)
+        val now = System.currentTimeMillis() / 1000
+        // Les aperçus de la liste aussi : le début d'un message échu n'y reste pas.
+        val previews = summaries.values.any { (it.nextExpiry ?: Long.MAX_VALUE) <= now }
+        if (previews || shown.any { it.expiresAt != null }) refresh(b)
     }
 
     private fun startLoops(b: Backend) {
@@ -1699,6 +1767,13 @@ class AppModel(
         else -> null
     }
 
+    /** Groupe dont les messages ou les réglages sont à l'écran. */
+    private fun shownGroup(): String? = when (val s = screen) {
+        is Screen.Group -> s.group
+        is Screen.GroupSettings -> s.group
+        else -> null
+    }
+
     private suspend fun refresh(b: Backend) {
         val current = shownHistory()
         val loaded = try {
@@ -1733,6 +1808,123 @@ class AppModel(
             dropGone(history)
         }
         refreshGroups(b)
+        refreshSummaries(b)
+        if (search.isNotEmpty()) searchHistories(b)
+    }
+
+    // --- Liste des discussions : aperçus, non lus, recherche (en mémoire, coffre ouvert seulement) ---
+
+    /** Résumé de chaque conversation et de chaque groupe (identifiant → résumé). */
+    var summaries by mutableStateOf<Map<String, ChatSummary>>(emptyMap())
+        private set
+
+    var filter by mutableStateOf(ChatFilter.ALL)
+        private set
+
+    /** Recherche en cours : gardée en mémoire seulement, effacée au changement d'écran et au verrouillage. */
+    var search by mutableStateOf("")
+        private set
+
+    /** Conversations dont un message contient la recherche (identifiant → extrait). */
+    var searchHits by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    private var searching: Job? = null
+
+    /** Conversations dont le résumé est à refaire ; [allStale] : toutes. */
+    private val stale = mutableSetOf<String>()
+    private var allStale = true
+
+    fun selectFilter(value: ChatFilter) {
+        touch()
+        filter = value
+    }
+
+    /** Texte tapé dans la recherche : noms tout de suite, messages après une courte pause. */
+    fun searchFor(text: String) {
+        val b = backend ?: return
+        touch()
+        search = text.trim().take(MAX_SEARCH)
+        searchHits = emptyMap()
+        searching?.cancel()
+        if (search.isEmpty()) return
+        searching = scope.launch {
+            delay(SEARCH_DELAY_MS)
+            searchHistories(b)
+        }
+    }
+
+    private fun clearSearch() {
+        searching?.cancel()
+        search = ""
+        searchHits = emptyMap()
+    }
+
+    /** Historiques lus un par un : aucun index, rien d'écrit. */
+    private suspend fun searchHistories(b: Backend) {
+        val query = search
+        val people = contacts.map { it.id }
+        val rooms = groups.map { it.id }
+        val hits = runCatching {
+            withContext(io) {
+                buildMap {
+                    for (id in people) ChatList.find(b.history(id), query)?.let { put(id, it) }
+                    for (id in rooms) ChatList.find(b.groupHistory(id).map { it.message }, query)?.let { put(id, it) }
+                }
+            }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return
+        if (backend === b && search == query) searchHits = hits
+    }
+
+    /**
+     * Refait les résumés qui ont pu changer, et retient « lu jusqu'ici » pour la conversation affichée au
+     * premier plan. Ce repère est une préférence du coffre (SQLCipher), effacée avec la conversation.
+     */
+    private suspend fun refreshSummaries(b: Backend) {
+        val people = contacts.map { it.id }
+        val rooms = groups.map { it.id }
+        val now = System.currentTimeMillis() / 1000
+        val open = when (val s = screen) {
+            is Screen.Conversation -> s.contact
+            is Screen.Group -> s.group
+            else -> null
+        }
+        val read = open?.takeIf { backgroundSince == null }
+        val known = summaries
+        val todo = (people + rooms).filterTo(mutableSetOf()) { id ->
+            allStale || id in stale || id == open || known[id].let { it == null || (it.nextExpiry ?: Long.MAX_VALUE) <= now }
+        }
+        stale.clear()
+        allStale = false
+        val fresh = runCatching {
+            withContext(io) {
+                todo.associateWith { id ->
+                    val messages = if (id in people) b.history(id) else b.groupHistory(id).map { it.message }
+                    val saved = b.preference(PREF_READ + id)
+                    val marker = if (id == read) ChatList.marker(messages) ?: saved else saved
+                    if (marker != saved) b.setPreference(PREF_READ + id, marker)
+                    ChatList.summarize(messages, marker)
+                }
+            }
+        }.onFailure {
+            stale += todo
+            if (it is CancellationException) throw it
+        }.getOrNull() ?: return
+        if (backend !== b) return
+        summaries = (known + fresh).filterKeys { it in people || it in rooms }
+    }
+
+    /** Note les conversations touchées par ce que la relève a rapporté. */
+    private fun markStale(events: List<MessengerEvent>) {
+        for (event in events) {
+            when (event) {
+                is MessengerEvent.Message -> stale += event.contact
+                is MessengerEvent.MessageEdited -> stale += event.contact
+                is MessengerEvent.MessageDeleted -> stale += event.contact
+                is MessengerEvent.GroupMessage -> stale += event.group
+                else -> allStale = true
+            }
+        }
     }
 
     /** Une photo ouverte ou un vocal en lecture disparaît avec son message. */
@@ -1750,7 +1942,7 @@ class AppModel(
     )
 
     private suspend fun refreshGroups(b: Backend) {
-        val shown = (screen as? Screen.Group)?.group
+        val shown = shownGroup()
         val loaded = try {
             withContext(io) {
                 val ids = b.groups()
@@ -1769,12 +1961,12 @@ class AppModel(
         }
         if (backend !== b) return
         groups = loaded.first
-        if (shown == null || (screen as? Screen.Group)?.group != shown) return
+        if (shown == null || shownGroup() != shown) return
         val detail = loaded.second
         if (detail == null) {
             // Retiré du groupe (ou groupe quitté) pendant qu'il était affiché.
             clearGroup()
-            screen = Screen.Groups
+            screen = Screen.Chats
         } else {
             groupMembers = detail.members
             groupHistory = detail.history
@@ -1854,6 +2046,10 @@ class AppModel(
         private const val PREF_RELAY = "relay"
         private const val PREF_THREATS_READ = "local_threats_read"
         private const val PREF_GROUP_NAME = "group_name_"
+        /** Suivi de l'identifiant du contact ou du groupe : dernier message lu. */
+        private const val PREF_READ = "read_"
+        private const val MAX_SEARCH = 100
+        const val SEARCH_DELAY_MS = 250L
         private const val PREF_GROUP_ALIAS = "group_alias"
 
         /** Longueur maximale d'un nom de groupe ou d'un nom affiché dans un groupe. */

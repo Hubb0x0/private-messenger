@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import android.widget.EditText
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -29,50 +29,48 @@ class EnglishTest {
 
     private val model get() = (rule.activity.application as TestApplication).model
 
-    private fun field(tag: String): EditText {
-        rule.waitForIdle()
-        return requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
-    }
-
-    private fun type(tag: String, text: String) {
-        rule.runOnUiThread { field(tag).setText(text) }
-    }
-
-    private fun click(tag: String) {
-        rule.onNodeWithTag(tag).apply { runCatching { performScrollTo() } }.performClick()
-        rule.waitForIdle()
-    }
+    private val nav by lazy { Nav(rule) { model } }
+    private fun field(tag: String) = nav.field(tag)
+    private fun type(tag: String, text: String) = nav.type(tag, text)
+    private fun click(tag: String) = nav.click(tag)
 
     @Test
     fun the_first_screen_and_the_screens_after_account_creation_are_in_english() {
         // Premier écran : titre, explication, champs et bouton.
         rule.onNodeWithText("Private Messenger").assertExists()
         rule.onNodeWithText("No phone number, no email", substring = true).assertExists()
+        click("welcome-next")
+        rule.onNodeWithText("How a message travels").assertExists()
+        click("relay-intro-next")
         assertEquals("Passphrase (at least 12 characters)", field("passphrase").hint.toString())
         assertEquals("Confirm the passphrase", field("confirm").hint.toString())
-        assertEquals("Relay (.onion:port address)", field("relay").hint.toString())
-        rule.onNodeWithTag("create").assertTextEquals("Create my identity")
 
         // Erreur produite par le modèle (hors de Compose) : elle vient des mêmes ressources.
-        click("create")
+        click("passphrase-next")
         rule.onNodeWithTag("error").assertTextEquals("The passphrase must be at least 12 characters long.")
 
         type("passphrase", PASS)
         type("confirm", PASS)
+        click("passphrase-next")
+        assertEquals("Relay (.onion:port address)", field("relay").hint.toString())
+        rule.onNodeWithTag("create").assertTextEquals("Create my identity")
         type("relay", RELAY)
         click("create")
         assertTrue(model.unlocked)
 
-        // Après la création du compte : explication du rythme du facteur, puis la liste des contacts.
+        // Après la création du compte : explication du rythme du facteur, puis le tutoriel et les onglets.
         rule.onNodeWithText("Welcome: the courier").assertExists()
         rule.onNodeWithTag("rhythm-explanation").assertTextContains("The courier is a separate part of the app", substring = true)
         rule.onNodeWithTag("mode-DISCREET").assertTextContains("Discreet (default)")
         rule.onNodeWithTag("mode-BALANCED").assertTextContains("Balanced")
         rule.onNodeWithTag("mode-FAST").assertTextContains("Fast")
         click("rhythm-done")
-        rule.onNodeWithText("Contacts").assertExists()
-        rule.onNodeWithTag("poll").assertTextEquals("Collect")
-        rule.onNodeWithTag("lock").assertTextEquals("Lock")
+        rule.onNodeWithText("Your first contact").assertExists()
+        click("tutorial-skip")
+        rule.onNode(hasText("Chats") and isHeading()).assertExists()
+        rule.onNodeWithTag("poll").assertContentDescriptionEquals("Collect")
+        rule.onNodeWithTag("lock").assertContentDescriptionEquals("Lock")
+        click("tab-contacts")
         rule.onNodeWithTag("invite").assertTextEquals("Invite")
         rule.onNodeWithTag("accept").assertTextEquals("Accept an invitation")
 

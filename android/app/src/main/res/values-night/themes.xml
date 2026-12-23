@@ -3,8 +3,8 @@
 <!-- Thème sombre des vues natives (champs de saisie, barres du système) : mêmes couleurs que ui/Theme.kt. -->
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#D0BCFF</item>
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#7CCBD8</item>
+        <item name="android:windowBackground">@color/ground</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>

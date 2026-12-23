@@ -2012,3 +2012,35 @@ Risques sécurité : une adresse de relais scannée est montrée avant usage. Pr
 - `pm-ffi` est testé avec sa fonction `in-process-relay`, comme dans `cargo test --all` ; lancé seul sans
   elle, un de ses fichiers de test ne compile pas (déjà vrai avant).
 - Vérifié en local, CI et émulateur à faire.
+
+## Nouveau design (branche `claude/design`)
+Statut : vérifié en local, CI, émulateur et téléphone à faire
+Plan :
+- **Existe déjà** : toutes les fonctions (contacts, conversations, groupes, réglages), le champ incognito, le
+  blocage des captures, les confirmations, le lecteur de QR isolé, les textes en deux langues.
+- **Manque** : écran d'accueil et explication du relais, tutoriel du premier contact, onglets, liste des
+  discussions (aperçu, heure, non lus, recherche, filtres), réglages d'une conversation et d'un groupe sur leur
+  propre écran, réglages rangés par thème, listes vides, bulles avec l'heure, icônes, palette.
+- **Non connu de l'application** : ni « attend de partir » ni « déposé sur le relais » pour un message donné. Ni
+  horloge ni coche ne sont donc affichées ; rien n'est inventé.
+- **Proposition** : interface seulement (Kotlin et ressources), aucune dépendance, permission ni connexion en plus.
+  Non lus : un repère « dernier message lu » par conversation, dans le coffre SQLCipher. Recherche : parcours de
+  l'historique en mémoire, coffre ouvert, sans index.
+Risques sécurité : phrase de passe entre deux étapes (elle reste dans le champ natif, jamais dans l'état Compose) ;
+aperçus et recherche effacés au verrouillage et à l'échéance d'un message éphémère ; repère de lecture effacé avec le
+contact ou le groupe ; alerte de changement de clé et avertissements toujours visibles.
+Tests prévus : `DesignTest` (navigation, non lus, recherche, bouton Envoyer, alerte de clé, numéro entier, QR noir sur
+blanc, contrastes, police à 200 %, petit écran, tablette), `ScreensTest` (images de chaque écran).
+
+Fait : tout ce qui est prévu ci-dessus. En plus, vu sur les images et corrigé avec un test : saisie poussée hors de l'écran à
+200 % ; avertissement de batterie périmé au retour dans l'app ; coche affichée pour un contact non vérifié et sur l'alerte de
+clé changée ; indications de champs coupées.
+
+Vérifications (2026-12-23) :
+- Rust (aucune ligne changée) : build 0 avertissement, clippy, fmt, semgrep, `cargo audit`, `cargo deny` ; 587 tests, 0 échec,
+  0 ignoré.
+- Android : 160 tests, dont `DesignTest` (15) et `ScreensTest` (56 images × 5 configurations) ; lint et audit de l'APK de release.
+- Dix-sept défauts volontaires : seize font échouer un test. Le dix-septième (cadre sombre autour du QR) ne gêne pas la
+  lecture : la marge blanche fait partie de l'image.
+- Compilés, non joués : les étapes d'émulateur (`Steps.kt`).
+- Non vérifié sur un vrai appareil : lecture par TalkBack, clavier, caméra, encoches et navigation par gestes, fluidité.

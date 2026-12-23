@@ -217,6 +217,15 @@ class Steps {
 
     // --- Coffre, phrase de passe, verrouillage ---
 
+    /** Accueil, explication du relais, puis phrase de passe et sa confirmation. */
+    private fun startOnboarding(confirm: String) {
+        click("welcome-next")
+        click("relay-intro-next")
+        type("passphrase", PASS)
+        type("confirm", confirm)
+        click("passphrase-next")
+    }
+
     /**
      * Android 14 et antérieurs, téléphone sans verrouillage d'écran : le keystore refuse la clé « utilisable
      * seulement téléphone déverrouillé ». L'application doit le dire clairement et ne rien créer (elle ne
@@ -227,8 +236,7 @@ class Steps {
         val keyguard = rule.activity.getSystemService(android.app.KeyguardManager::class.java)
         assertFalse("étape prévue pour un appareil sans verrouillage d'écran", keyguard.isDeviceSecure)
         assertEquals(Screen.Onboarding, model.screen)
-        type("passphrase", PASS)
-        type("confirm", PASS)
+        startOnboarding(PASS)
         type("relay", arg("relay"))
         click("create")
         waitFor("refus sans verrouillage d'écran", SLOW) { !model.busy && (model.error != null || model.unlocked) }
@@ -242,15 +250,13 @@ class Steps {
     fun createVault() {
         assertEquals(Screen.Onboarding, model.screen)
         // Une confirmation différente est refusée et rien n'est créé.
-        type("passphrase", PASS)
-        type("confirm", PASS + "x")
-        type("relay", arg("relay"))
-        click("create")
+        startOnboarding(PASS + "x")
         waitFor("refus d'une confirmation différente", 30_000) { model.error != null }
         assertFalse(model.unlocked)
 
         type("passphrase", PASS)
         type("confirm", PASS)
+        click("passphrase-next")
         type("relay", arg("relay"))
         click("create")
         waitDone("création du coffre", SLOW) { model.unlocked }
@@ -258,9 +264,17 @@ class Steps {
         click("mode-" + arg("mode"))
         waitFor("rythme enregistré", SLOW) { model.settings.mode == CourierMode.valueOf(arg("mode")) && !model.busy }
         click("rhythm-done")
-        waitFor("liste des contacts", 30_000) { model.screen == Screen.Contacts }
+        // L'exemption de batterie n'est demandée que si elle manque ; le tutoriel se passe.
+        waitFor("suite du premier lancement", 30_000) { model.screen == Screen.Battery || model.screen is Screen.Tutorial }
+        if (model.screen == Screen.Battery) {
+            waitFor("choix de l'exemption", 30_000) { shown("battery-done") || shown("battery-later") }
+            click(if (shown("battery-done")) "battery-done" else "battery-later")
+        }
+        click("tutorial-skip")
+        waitFor("liste des discussions", 30_000) { model.screen == Screen.Chats }
 
         click("settings")
+        click("section-relays")
         type("relay-add", arg("relay2"))
         click("relay-add-button")
         waitFor("second relais enregistré", SLOW) { model.settings.relays.size == 2 }
@@ -281,7 +295,7 @@ class Steps {
         assertFalse(model.unlocked)
 
         open()
-        assertEquals(Screen.Contacts, model.screen)
+        assertEquals(Screen.Chats, model.screen)
         click("lock")
         waitFor("verrouillage", 30_000) { !model.unlocked && model.screen == Screen.Unlock }
         assertTrue(model.contacts.isEmpty())
@@ -295,6 +309,7 @@ class Steps {
     @Test
     fun invite() {
         open()
+        click("tab-contacts")
         click("invite")
         waitFor("invitation créée (Tor, relais, preuve de travail)", NETWORK, present = true) {
             model.screen is Screen.Invite || model.error != null
@@ -310,6 +325,7 @@ class Steps {
     fun accept() {
         open()
         val before = model.contacts.size
+        click("tab-contacts")
         click("accept")
         type("contact-name", arg("name"))
         // QR réel impossible sur émulateur : le texte décodé est saisi directement (limite documentée).
@@ -522,6 +538,7 @@ class Steps {
     fun renewQueues() {
         open()
         click("settings")
+        click("section-queues")
         ui { model.dismissNotice() }
         click("renew-queues")
         waitFor("files renouvelées (Tor)", NETWORK, present = true) { (model.notice != null && !model.busy) || model.error != null }

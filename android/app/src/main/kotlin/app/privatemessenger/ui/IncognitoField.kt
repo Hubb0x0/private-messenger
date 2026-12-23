@@ -1,16 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger.ui
 
+import android.graphics.Typeface
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.CharBuffer
 
@@ -31,6 +52,29 @@ class FieldHandle {
     fun set(text: String) {
         view?.setText(text)
         view?.setSelection(text.length)
+    }
+
+    /** Longueur du texte en octets UTF-8, sans l'extraire du champ. */
+    fun utf8Length(): Int {
+        val text = view?.text ?: return 0
+        var bytes = 0
+        for (c in text) {
+            bytes += when {
+                c.code < 0x80 -> 1
+                c.code < 0x800 -> 2
+                // Deux moitiés d'une paire : quatre octets en tout.
+                c.isSurrogate() -> 2
+                else -> 3
+            }
+        }
+        return bytes
+    }
+
+    /** Vrai si les deux champs contiennent le même texte, sans l'extraire. */
+    fun sameAs(other: FieldHandle): Boolean {
+        val a = view?.text ?: return false
+        val b = other.view?.text ?: return false
+        return a.length == b.length && a.indices.count { a[it] != b[it] } == 0
     }
 
     /** Vide le champ. */
@@ -68,12 +112,36 @@ fun IncognitoField(
     password: Boolean = false,
     multiLine: Boolean = false,
     initial: String = "",
+    /** Faux : le champ garde son texte mais n'est ni affiché, ni lu par TalkBack, ni atteignable. */
+    visible: Boolean = true,
+    /** Appelé à chaque frappe avec le contenu du champ. Jamais utilisé pour une phrase de passe. */
+    onChange: ((CharSequence) -> Unit)? = null,
 ) {
     val first = remember { initial }
     // Le champ est natif : sans ces couleurs, il suivrait le thème Android et non celui de l'interface.
     val colors = MaterialTheme.colorScheme
+    val changed by rememberUpdatedState(onChange)
+    val shape = RoundedCornerShape(if (multiLine) 22.dp else 14.dp)
+    // Largeur du texte dans le champ, marges déduites ; 0 tant qu'il n'est pas placé.
+    var room by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val cut = remember(hint, room, density) {
+        room > 0 && measurer.measure(hint, TextStyle(fontSize = 16.sp), maxLines = 1, softWrap = false).size.width > room
+    }
+    if (visible && !multiLine && cut) {
+        // L'indication ne tient pas dans le champ : elle est écrite en entier au-dessus.
+        Text(hint, Modifier.clearAndSetSemantics { testTag = "$tag-label" }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
     AndroidView(
-        modifier = modifier.fillMaxWidth(),
+        modifier = if (visible) {
+            modifier.fillMaxWidth()
+                .onSizeChanged { room = it.width - with(density) { 32.dp.roundToPx() } }
+                .background(colors.surfaceVariant, shape)
+                .border(1.dp, colors.outline, shape)
+        } else {
+            Modifier.size(0.dp)
+        },
         factory = { context ->
             EditText(context).apply {
                 this.tag = tag
@@ -86,12 +154,30 @@ fun IncognitoField(
                 imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 isSaveEnabled = false
+                // Un champ de mot de passe serait sinon en chasse fixe, indication comprise.
+                typeface = Typeface.DEFAULT
                 if (!password) maxLines = if (multiLine) 5 else 1
+                // Le fond et le contour sont ceux de l'interface, pas ceux du thème Android.
+                background = null
+                val density = resources.displayMetrics.density
+                minHeight = (48 * density).toInt()
+                setPadding((16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 setText(first)
+                if (onChange != null) {
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun afterTextChanged(s: Editable?) {
+                            changed?.invoke(s ?: "")
+                        }
+                    })
+                }
                 handle.view = this
             }
         },
         update = { field ->
+            field.visibility = if (visible) View.VISIBLE else View.GONE
             field.setTextColor(colors.onSurface.toArgb())
             field.setHintTextColor(colors.onSurfaceVariant.toArgb())
             field.highlightColor = colors.primary.copy(alpha = SELECTION_ALPHA).toArgb()

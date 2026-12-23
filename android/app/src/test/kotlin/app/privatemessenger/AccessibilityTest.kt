@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
-import android.widget.EditText
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -10,11 +9,11 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -37,30 +36,12 @@ class AccessibilityTest {
     private val app get() = rule.activity.application as TestApplication
     private val model get() = app.model
 
-    private fun field(tag: String): EditText {
-        rule.waitForIdle()
-        val inDialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
-            ?.takeIf { it.isShowing }?.window?.decorView?.findViewWithTag<EditText>(tag)
-        return inDialog
-            ?: requireNotNull(rule.activity.window.decorView.findViewWithTag(tag)) { "champ $tag absent" }
-    }
+    private val nav by lazy { Nav(rule) { model } }
+    private fun field(tag: String) = nav.field(tag)
+    private fun type(tag: String, text: String) = nav.type(tag, text)
+    private fun click(tag: String) = nav.click(tag)
 
-    private fun type(tag: String, text: String) {
-        rule.runOnUiThread { field(tag).setText(text) }
-    }
-
-    private fun click(tag: String) {
-        rule.onNodeWithTag(tag).apply { runCatching { performScrollTo() } }.performClick()
-        rule.waitForIdle()
-    }
-
-    private fun onboard(finish: Boolean = true) {
-        type("passphrase", PASS)
-        type("confirm", PASS)
-        type("relay", RELAY)
-        click("create")
-        if (finish) click("rhythm-done")
-    }
+    private fun onboard(finish: Boolean = true) = nav.onboard(PASS, RELAY, finish = finish)
 
     private fun addContact() {
         click("accept")
@@ -75,6 +56,8 @@ class AccessibilityTest {
         onboard()
         addContact()
         rule.onNodeWithTag("menu").assertContentDescriptionEquals("Menu de la conversation")
+        rule.onNodeWithTag("safety").assertContentDescriptionEquals("Numéro de sécurité")
+        rule.onNodeWithTag("attach").assertContentDescriptionEquals("Joindre")
         rule.onNodeWithTag("voice-record").assertContentDescriptionEquals("Enregistrer un message vocal")
         // Le symbole lui-même n'est pas lu.
         rule.onNodeWithText("⋮").assertDoesNotExist()
@@ -93,8 +76,10 @@ class AccessibilityTest {
     @Test
     fun screen_titles_are_headings_and_messages_are_announced() {
         rule.onNodeWithText("Messagerie privée").assert(isHeading())
+        click("welcome-next")
+        click("relay-intro-next")
         // Une erreur est une zone « vivante » : le lecteur d'écran la lit dès qu'elle apparaît.
-        click("create")
+        click("passphrase-next")
         rule.onNodeWithTag("error").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite),
         )
@@ -104,12 +89,24 @@ class AccessibilityTest {
         rule.onNodeWithTag("mode-DISCREET")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsSelected()
-        click("rhythm-done")
-        rule.onNodeWithText("Contacts").assert(isHeading())
+        nav.finishFirstLaunch()
+        // Le titre de l'écran est un titre ; l'onglet du même nom est un onglet, annoncé avec son état.
+        rule.onNode(hasText("Discussions") and isHeading()).assertExists()
+        rule.onNodeWithTag("tab-chats")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertIsSelected()
+        click("tab-contacts")
+        rule.onNode(hasText("Contacts") and isHeading()).assertExists()
     }
 
     @Test
     fun the_first_screen_explains_what_a_relay_is() {
+        click("welcome-next")
+        for (drawing in 1..3) rule.onNodeWithTag("relay-drawing-$drawing").performScrollTo().assertIsDisplayed()
+        click("relay-intro-next")
+        type("passphrase", PASS)
+        type("confirm", PASS)
+        click("passphrase-next")
         rule.onNodeWithText("Un relais est un serveur", substring = true).assertExists()
     }
 
@@ -119,12 +116,15 @@ class AccessibilityTest {
         assertEquals(2f, rule.activity.resources.configuration.fontScale, 0f)
         onboard()
         assertTrue(model.unlocked)
-        rule.onNodeWithText("Contacts").assertIsDisplayed()
-        for (tag in listOf("poll", "groups", "settings", "lock", "invite", "accept")) {
-            rule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        rule.onNode(hasText("Discussions") and isHeading()).assertIsDisplayed()
+        for (tag in listOf("poll", "lock", "new", "tab-chats", "tab-contacts", "settings")) {
+            rule.onNodeWithTag(tag).assertIsDisplayed()
         }
+        rule.onNodeWithTag("groups").performScrollTo().assertIsDisplayed()
+        click("tab-contacts")
+        for (tag in listOf("invite", "accept")) rule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
         click("settings")
-        rule.onNodeWithText("Réglages").assertIsDisplayed()
+        rule.onNode(hasText("Réglages") and isHeading()).assertIsDisplayed()
     }
 
     private companion object {

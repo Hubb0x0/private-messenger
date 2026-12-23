@@ -4,7 +4,7 @@
 
     <!-- Général -->
     <string name="app_name">Private Messenger</string>
-    <string name="common_back">‹ Back</string>
+    <string name="common_back">Back</string>
     <string name="common_continue">Continue</string>
     <string name="common_cancel">Cancel</string>
     <string name="common_send">Send</string>
@@ -38,7 +38,6 @@
     <string name="contacts_title">Contacts</string>
     <string name="contacts_collect">Collect</string>
     <string name="contacts_groups">Groups</string>
-    <string name="contacts_settings">Settings</string>
     <string name="contacts_lock">Lock</string>
     <string name="contacts_patch_warning">The system security patch is more than %1$d days old. Update the device (GrapheneOS recommended).</string>
     <string name="contacts_courier_starting">Courier: starting…</string>
@@ -48,7 +47,7 @@
     <string name="contacts_accept_invitation">Accept an invitation</string>
     <string name="contacts_pending">Invitations awaiting a reply: %1$d</string>
     <string name="contacts_state_pending">pending</string>
-    <string name="contacts_state_key_changed">⚠ key changed</string>
+    <string name="contacts_state_key_changed">key changed</string>
     <string name="contacts_state_verified">verified</string>
     <string name="contacts_state_unverified">not verified</string>
     <string name="contacts_state_ephemeral">disappearing %1$s</string>
@@ -75,9 +74,6 @@
 
     <!-- Conversation -->
     <string name="conversation_title_default">Conversation</string>
-    <string name="conversation_safety">Safety</string>
-    <string name="conversation_ephemeral_off">Disappearing messages: no</string>
-    <string name="conversation_ephemeral_choice">Disappearing: %1$s</string>
     <string name="conversation_view_once_yes">View once: yes</string>
     <string name="conversation_view_once_no">View once: no</string>
     <string name="conversation_attach">Attach a file</string>
@@ -111,11 +107,11 @@
     <string name="conversation_delete_for_everyone">Delete for everyone</string>
     <string name="conversation_photo">Photo</string>
     <string name="conversation_voice_message">Voice message</string>
-    <string name="conversation_photo_open">🖼 Photo (%1$d KiB) — tap to show</string>
-    <string name="conversation_voice_unreadable">🎤 Unreadable voice message</string>
-    <string name="conversation_voice_stop">⏹ Stop</string>
-    <string name="conversation_voice_play">🎤 Voice message (≈ %1$d s) — tap to listen</string>
-    <string name="conversation_file">📎 %1$s (%2$d KiB)</string>
+    <string name="conversation_photo_open">Photo (%1$d KiB) — tap to show</string>
+    <string name="conversation_voice_unreadable">Unreadable voice message</string>
+    <string name="conversation_voice_stop">Stop</string>
+    <string name="conversation_voice_play">Voice message (≈ %1$d s) — tap to listen</string>
+    <string name="conversation_file">%1$s (%2$d KiB)</string>
     <string name="conversation_once_sent">%1$s (view once) — sent without a copy</string>
     <string name="conversation_once_close">Close (permanent)</string>
     <string name="conversation_once_playing">%1$s (view once) — playing</string>
@@ -125,12 +121,9 @@
     <!-- Groupes -->
     <string name="groups_less_discreet">Groups are less discreet than one-to-one conversations: a group text leaves right away, without waiting for the courier\'s rhythm; a photo or a voice message leaves little by little, over about one hour, and this can still be noticed. The relay sees neither the content nor the list of members, but it sees at what times a member writes.</string>
     <string name="groups_photo">Send a photo</string>
-    <string name="groups_ephemeral_off">My messages here: lasting</string>
-    <string name="groups_ephemeral_choice">My messages here: disappearing, %1$s</string>
     <string name="groups_ephemeral_on">Your messages in this group are erased after %1$s. Those of the others follow their own setting.</string>
     <string name="groups_media_slow">Sending is spread over about one hour, even with the app locked. The app does not know when it is finished.</string>
     <string name="groups_voice_limit">In a group: %1$d seconds at most, then the recording stops by itself.</string>
-    <string name="groups_title">Groups</string>
     <string name="groups_create">Create a group</string>
     <string name="groups_empty">No group. To be added to a contact\'s group, allow them from your conversation with them (⋮ menu).</string>
     <string name="groups_name_hint">Group name (visible only to you)</string>
@@ -149,7 +142,6 @@
     <string name="groups_admin_only">Only the administrator adds or removes members.</string>
     <string name="groups_you">You</string>
     <string name="groups_member_default">Member</string>
-    <string name="groups_message_header">%1$s · %2$s</string>
     <string name="groups_message_hint">Message to the group</string>
     <string name="groups_rename_title">Rename the group</string>
     <string name="groups_rename_hint">Name (visible only to you)</string>
@@ -159,9 +151,10 @@
 
     <!-- Numéro de sécurité -->
     <string name="safety_title">Safety number</string>
+    <string name="safety_button_verified">Safety number, contact verified</string>
     <string name="safety_explanation">Compare these digits with the ones shown on the device of %1$s, in person or over another channel, or scan their QR code.</string>
     <string name="safety_contact_default">the contact</string>
-    <string name="safety_key_changed">⚠ The key has changed since the last verification.</string>
+    <string name="safety_key_changed">The key has changed since the last verification.</string>
     <string name="safety_verified">Verified.</string>
     <string name="safety_unverified">Not verified.</string>
     <string name="safety_qr_read">Verification QR code read. Compare it with the key of %1$s?</string>
@@ -196,7 +189,6 @@
     <string name="settings_noise_text">The app sends fake messages at random times, impossible to tell apart from real ones: your real activity is hidden, at the cost of a little more battery.</string>
     <string name="settings_rhythm_title">Courier rhythm</string>
     <string name="settings_rhythm_state">%1$s. The courier drops off and collects your messages over Tor, even when locked, without ever being able to read them.</string>
-    <string name="settings_rhythm_open">Rhythm: explanation, cost and setting</string>
     <string name="settings_queues_title">Receiving queues</string>
     <string name="settings_renew_explanation">After the phone has been seized or lost: new queues are created, each at a different time (usually within the hour) and on another relay if possible. At the next unlock they are announced, encrypted, to each contact, who also replaces the queue where you write to them. The old ones are abandoned (destroyed after 3 days): whatever a third party may have copied from the courier is no longer of any use. Your group boxes are replaced in the same way.</string>
     <string name="settings_renew_button">Renew all my queues</string>
@@ -211,7 +203,6 @@
     <string name="settings_wake_on">On (wake-up relay: %1$s).</string>
     <string name="settings_wake_pending">Registration with the distributor in progress.</string>
     <string name="settings_wake_off">Off (default).</string>
-    <string name="settings_wake_open">Wake-ups: explanation and setting</string>
     <string name="notify_fast_title">Notification for Fast conversations</string>
     <string name="notify_fast_text">When the app is locked and a message may have arrived in a conversation set to “Fast”, the phone shows “Possible new message”, with no content and no name. Less discreet: someone who sees your screen knows one of these conversations is active. Off by default; other conversations never notify.</string>
     <string name="bridges_title">Tor bridges</string>
@@ -427,4 +418,98 @@
     <string name="relay_field_help">The relay keeps your encrypted messages until you collect them and cannot read them: paste its address or scan its QR code.</string>
     <string name="relay_scan">Scan the relay QR code</string>
     <string name="relay_scan_stop">Stop scanning</string>
+    <!-- Nouvelle interface -->
+    <string name="common_close">Close</string>
+    <string name="welcome_text">Private messages, with no online account and no tracking.</string>
+    <string name="welcome_no_number">No phone number, no email, no directory.</string>
+    <string name="welcome_encrypted">Every message is encrypted on your phone. Only your contact can read it.</string>
+    <string name="welcome_tor">Everything goes through the Tor network, which hides your Internet address.</string>
+    <string name="welcome_start">Get started</string>
+    <string name="relay_intro_title">How a message travels</string>
+    <string name="relay_intro_1">Your phone encrypts the message and hands it to a relay.</string>
+    <string name="relay_intro_2">The relay keeps it. It cannot read it and does not know your name.</string>
+    <string name="relay_intro_3">Your contact\'s phone collects it and decrypts it.</string>
+    <string name="passphrase_title">Your passphrase</string>
+    <string name="relay_title">Your relay</string>
+    <string name="unlock_text">Your messages are encrypted. Enter your passphrase to open them.</string>
+    <string name="battery_title">Battery exemption</string>
+    <string name="battery_text">Android stops apps while the phone sleeps. Without the exemption, your messages are only sent and received while the app is open. The exemption uses a little more battery.</string>
+    <string name="battery_granted">Exemption granted.</string>
+    <string name="battery_later">Continue without the exemption</string>
+    <string name="tutorial_title">Your first contact</string>
+    <string name="tutorial_page">Step %1$d of %2$d</string>
+    <string name="tutorial_skip">Skip</string>
+    <string name="tutorial_next">Next</string>
+    <string name="tutorial_done">Finish</string>
+    <string name="tutorial_code_title">Show or scan a code</string>
+    <string name="tutorial_code_text">One of you shows a code and the other scans it. It is best done in person.</string>
+    <string name="tutorial_show">Show my code</string>
+    <string name="tutorial_scan">Scan a code</string>
+    <string name="tutorial_compare_title">Compare the safety number</string>
+    <string name="tutorial_compare_text">Once connected, open the conversation and tap the shield. Both phones must show the same number, in full. You can also scan each other\'s code.</string>
+    <string name="tutorial_compare_warning">If the numbers differ, someone may be sitting between you: do not write anything confidential.</string>
+    <string name="tutorial_steps_title">Where are you now?</string>
+    <string name="tutorial_steps_text">Your contact\'s answer can take a while: it goes through Tor and a relay. You can close the app in the meantime.</string>
+    <string name="step_done">Done</string>
+    <string name="step_todo">To do</string>
+    <string name="step_code">Code exchanged</string>
+    <string name="step_code_text">Your code is ready, or you accepted the other person\'s.</string>
+    <string name="step_answer">Contact established</string>
+    <string name="step_answer_text">Both phones have answered each other. You can write.</string>
+    <string name="step_compare">Number compared</string>
+    <string name="step_compare_text">You have scanned your contact\'s safety code.</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_waiting">%1$d waiting for you</string>
+    <string name="unread_badge">Unread messages: %1$d</string>
+    <string name="chats_new">New chat</string>
+    <string name="chats_search_hint">Search a name or a message</string>
+    <string name="filter_all">All</string>
+    <string name="filter_unread">Unread</string>
+    <string name="chat_waiting">Waiting for an answer</string>
+    <string name="chat_nothing">No messages</string>
+    <string name="preview_timer">Message timer changed</string>
+    <string name="preview_once">%1$s, view once</string>
+    <string name="preview_you">You: %1$s</string>
+    <string name="empty_chats_title">No chats yet</string>
+    <string name="empty_chats_text">Exchange a code with someone you trust to start writing to them.</string>
+    <string name="empty_chats_start">Add my first contact</string>
+    <string name="empty_unread_title">All caught up</string>
+    <string name="empty_unread_text">No unread messages.</string>
+    <string name="empty_groups_title">No groups</string>
+    <string name="empty_search_title">No results</string>
+    <string name="empty_search_text">No name or message matches. The search only looks on this phone.</string>
+    <string name="empty_contacts_title">No contacts</string>
+    <string name="empty_contacts_text">Invite someone, or accept their invitation.</string>
+    <string name="empty_messages">No messages yet.</string>
+    <string name="key_changed_title">Sending blocked: the key has changed</string>
+    <string name="key_changed_check">Check the safety number</string>
+    <string name="message_menu">Actions for this message</string>
+    <string name="conversation_attach_menu">Attach</string>
+    <string name="groups_member_count">Members: %1$d</string>
+    <string name="groups_ephemeral_title">How long my messages last in this group</string>
+    <string name="day_today">Today</string>
+    <string name="day_yesterday">Yesterday</string>
+    <string name="invite_link_title">Invitation link</string>
+    <string name="accept_text">Give this contact a name, then scan their code or paste their link.</string>
+    <string name="chat_settings_safety">Compare numbers to verify this contact</string>
+    <string name="chat_settings_rename">This name stays on your phone</string>
+    <string name="chat_settings_ephemeral">Disappearing messages</string>
+    <string name="chat_settings_more">Other actions</string>
+    <string name="settings_security">Lock and security</string>
+    <string name="settings_security_text">Lock delay, inactive contacts</string>
+    <string name="settings_relays_one">To improve: add another relay</string>
+    <string name="settings_relays_count">Saved relays: %1$d</string>
+    <string name="settings_messages">Messages</string>
+    <string name="settings_messages_text">Disappearing messages, voice, notification</string>
+    <string name="settings_queues">Queues and traffic</string>
+    <string name="settings_queues_text">Renewal, decoy pauses, noise</string>
+    <string name="settings_backup">Backup</string>
+    <string name="settings_backup_text">Manual, encrypted, never sent</string>
+    <string name="settings_help">Help</string>
+    <string name="settings_help_text">See the tutorial and what a relay does again</string>
+    <string name="help_tutorial">See the first contact tutorial again</string>
+    <plurals name="unread_messages">
+        <item quantity="one">%d unread message</item>
+        <item quantity="other">%d unread messages</item>
+    </plurals>
 </resources>

@@ -4,7 +4,7 @@
 
     <!-- Général -->
     <string name="app_name">Messagerie privée</string>
-    <string name="common_back">‹ Retour</string>
+    <string name="common_back">Retour</string>
     <string name="common_continue">Continuer</string>
     <string name="common_cancel">Annuler</string>
     <string name="common_send">Envoyer</string>
@@ -38,7 +38,6 @@
     <string name="contacts_title">Contacts</string>
     <string name="contacts_collect">Relever</string>
     <string name="contacts_groups">Groupes</string>
-    <string name="contacts_settings">Réglages</string>
     <string name="contacts_lock">Verrouiller</string>
     <string name="contacts_patch_warning">Le correctif de sécurité du système date de plus de %1$d jours. Mettez l\'appareil à jour (GrapheneOS recommandé).</string>
     <string name="contacts_courier_starting">Facteur : démarrage…</string>
@@ -48,7 +47,7 @@
     <string name="contacts_accept_invitation">Accepter une invitation</string>
     <string name="contacts_pending">Invitations en attente de réponse : %1$d</string>
     <string name="contacts_state_pending">en attente</string>
-    <string name="contacts_state_key_changed">⚠ clé changée</string>
+    <string name="contacts_state_key_changed">clé changée</string>
     <string name="contacts_state_verified">vérifié</string>
     <string name="contacts_state_unverified">non vérifié</string>
     <string name="contacts_state_ephemeral">éphémère %1$s</string>
@@ -75,9 +74,6 @@
 
     <!-- Conversation -->
     <string name="conversation_title_default">Conversation</string>
-    <string name="conversation_safety">Sécurité</string>
-    <string name="conversation_ephemeral_off">Messages éphémères : non</string>
-    <string name="conversation_ephemeral_choice">Éphémères : %1$s</string>
     <string name="conversation_view_once_yes">Vue unique : oui</string>
     <string name="conversation_view_once_no">Vue unique : non</string>
     <string name="conversation_attach">Joindre un fichier</string>
@@ -111,11 +107,11 @@
     <string name="conversation_delete_for_everyone">Supprimer pour tous</string>
     <string name="conversation_photo">Photo</string>
     <string name="conversation_voice_message">Message vocal</string>
-    <string name="conversation_photo_open">🖼 Photo (%1$d Kio) — toucher pour afficher</string>
-    <string name="conversation_voice_unreadable">🎤 Message vocal illisible</string>
-    <string name="conversation_voice_stop">⏹ Arrêter</string>
-    <string name="conversation_voice_play">🎤 Message vocal (≈ %1$d s) — toucher pour écouter</string>
-    <string name="conversation_file">📎 %1$s (%2$d Kio)</string>
+    <string name="conversation_photo_open">Photo (%1$d Kio) — toucher pour afficher</string>
+    <string name="conversation_voice_unreadable">Message vocal illisible</string>
+    <string name="conversation_voice_stop">Arrêter</string>
+    <string name="conversation_voice_play">Message vocal (≈ %1$d s) — toucher pour écouter</string>
+    <string name="conversation_file">%1$s (%2$d Kio)</string>
     <string name="conversation_once_sent">%1$s à vue unique — envoi sans copie</string>
     <string name="conversation_once_close">Fermer (définitif)</string>
     <string name="conversation_once_playing">%1$s à vue unique — écoute en cours</string>
@@ -125,12 +121,9 @@
     <!-- Groupes -->
     <string name="groups_less_discreet">Les groupes sont moins discrets que les conversations à deux : un texte de groupe part tout de suite, sans attendre le rythme du facteur ; une photo ou un vocal part petit à petit, en une heure environ, et cela peut encore se remarquer. Le relais ne voit ni le contenu ni la liste des membres, mais il voit à quels moments un membre écrit.</string>
     <string name="groups_photo">Envoyer une photo</string>
-    <string name="groups_ephemeral_off">Mes messages ici : durables</string>
-    <string name="groups_ephemeral_choice">Mes messages ici : éphémères, %1$s</string>
     <string name="groups_ephemeral_on">Vos messages dans ce groupe s\'effacent après %1$s. Ceux des autres suivent leur propre réglage.</string>
     <string name="groups_media_slow">Envoi étalé sur une heure environ, même application verrouillée. L\'application ne sait pas quand il est terminé.</string>
     <string name="groups_voice_limit">Dans un groupe : %1$d secondes au plus, puis l\'enregistrement s\'arrête seul.</string>
-    <string name="groups_title">Groupes</string>
     <string name="groups_create">Créer un groupe</string>
     <string name="groups_empty">Aucun groupe. Pour être ajouté à celui d\'un contact, autorisez-le depuis votre conversation avec lui (menu ⋮).</string>
     <string name="groups_name_hint">Nom du groupe (visible de vous seul)</string>
@@ -149,7 +142,6 @@
     <string name="groups_admin_only">Seul l\'administrateur ajoute ou retire des membres.</string>
     <string name="groups_you">Vous</string>
     <string name="groups_member_default">Membre</string>
-    <string name="groups_message_header">%1$s · %2$s</string>
     <string name="groups_message_hint">Message au groupe</string>
     <string name="groups_rename_title">Renommer le groupe</string>
     <string name="groups_rename_hint">Nom (visible de vous seul)</string>
@@ -159,9 +151,10 @@
 
     <!-- Numéro de sécurité -->
     <string name="safety_title">Numéro de sécurité</string>
+    <string name="safety_button_verified">Numéro de sécurité, contact vérifié</string>
     <string name="safety_explanation">Comparez ces chiffres avec ceux affichés chez %1$s, en personne ou par un autre canal, ou scannez son QR code.</string>
     <string name="safety_contact_default">le contact</string>
-    <string name="safety_key_changed">⚠ La clé a changé depuis la dernière vérification.</string>
+    <string name="safety_key_changed">La clé a changé depuis la dernière vérification.</string>
     <string name="safety_verified">Vérifié.</string>
     <string name="safety_unverified">Non vérifié.</string>
     <string name="safety_qr_read">QR de vérification lu. Le comparer avec la clé de %1$s ?</string>
@@ -196,7 +189,6 @@
     <string name="settings_noise_text">L\'application envoie de faux messages à des moments aléatoires, impossibles à distinguer des vrais : votre activité réelle est masquée, au prix d\'un peu plus de batterie.</string>
     <string name="settings_rhythm_title">Rythme du facteur</string>
     <string name="settings_rhythm_state">%1$s. Le facteur dépose et relève vos messages par Tor, même verrouillé, sans jamais pouvoir les lire.</string>
-    <string name="settings_rhythm_open">Rythme : explication, coût et réglage</string>
     <string name="settings_queues_title">Files de réception</string>
     <string name="settings_renew_explanation">Après la saisie ou la perte du téléphone : de nouvelles files sont créées, chacune à un moment différent (en général dans l\'heure) et si possible sur un autre relais. Au déverrouillage suivant, elles sont annoncées, chiffrées, à chaque contact, qui remplace aussi la file où vous lui écrivez. Les anciennes sont abandonnées (détruites après 3 jours) : ce qu\'un tiers aurait copié du facteur ne sert plus à rien. Vos boîtes de groupe sont remplacées de la même façon.</string>
     <string name="settings_renew_button">Renouveler toutes mes files</string>
@@ -211,7 +203,6 @@
     <string name="settings_wake_on">Activés (relais de réveil : %1$s).</string>
     <string name="settings_wake_pending">Inscription en cours auprès du distributeur.</string>
     <string name="settings_wake_off">Désactivés (par défaut).</string>
-    <string name="settings_wake_open">Réveils : explication et réglage</string>
     <string name="notify_fast_title">Notification pour les conversations Rapides</string>
     <string name="notify_fast_text">Quand l\'application est verrouillée et qu\'un message arrive peut-être dans une conversation réglée sur « Rapide », le téléphone affiche « Nouveau message possible », sans aucun contenu ni nom. Moins discret : quelqu\'un qui voit votre écran sait qu\'une de ces conversations est active. Désactivé par défaut ; les autres conversations ne notifient jamais.</string>
     <string name="bridges_title">Ponts Tor</string>
@@ -427,4 +418,99 @@
     <string name="relay_field_help">Le relais garde vos messages chiffrés jusqu\'à votre passage, sans pouvoir les lire : collez son adresse ou scannez son QR code.</string>
     <string name="relay_scan">Scanner le QR du relais</string>
     <string name="relay_scan_stop">Arrêter le scan</string>
+    <!-- Nouvelle interface -->
+    <string name="common_close">Fermer</string>
+    <string name="welcome_text">Des messages privés, sans compte en ligne et sans pistage.</string>
+    <string name="welcome_no_number">Ni numéro de téléphone, ni e-mail, ni annuaire.</string>
+    <string name="welcome_encrypted">Chaque message est chiffré sur votre téléphone. Seul votre contact peut le lire.</string>
+    <string name="welcome_tor">Tout passe par le réseau Tor, qui cache votre adresse Internet.</string>
+    <string name="welcome_start">Commencer</string>
+    <string name="relay_intro_title">Comment voyage un message</string>
+    <string name="relay_intro_1">Votre téléphone chiffre le message et le confie à un relais.</string>
+    <string name="relay_intro_2">Le relais le garde sans pouvoir le lire, ni savoir votre nom.</string>
+    <string name="relay_intro_3">Le téléphone de votre contact vient le chercher et le déchiffre.</string>
+    <string name="passphrase_title">Votre phrase de passe</string>
+    <string name="relay_title">Votre relais</string>
+    <string name="unlock_text">Vos messages sont chiffrés. Saisissez votre phrase de passe pour les ouvrir.</string>
+    <string name="battery_title">Exemption de batterie</string>
+    <string name="battery_text">Android arrête les applications en veille. Sans exemption, vos messages ne partent et n\'arrivent que lorsque l\'application est ouverte. L\'exemption augmente un peu la consommation de batterie.</string>
+    <string name="battery_granted">Exemption accordée.</string>
+    <string name="battery_later">Continuer sans l\'exemption</string>
+    <string name="tutorial_title">Votre premier contact</string>
+    <string name="tutorial_page">Étape %1$d sur %2$d</string>
+    <string name="tutorial_skip">Passer</string>
+    <string name="tutorial_next">Suivant</string>
+    <string name="tutorial_done">Terminer</string>
+    <string name="tutorial_code_title">Montrez ou scannez un code</string>
+    <string name="tutorial_code_text">L\'un de vous montre son code, l\'autre le scanne. Le mieux est de le faire en personne.</string>
+    <string name="tutorial_show">Montrer mon code</string>
+    <string name="tutorial_scan">Scanner un code</string>
+    <string name="tutorial_compare_title">Comparez le numéro de sécurité</string>
+    <string name="tutorial_compare_text">Une fois en contact, ouvrez la conversation et touchez le bouclier. Vos deux téléphones doivent afficher le même numéro, en entier. Vous pouvez aussi scanner le code de l\'autre.</string>
+    <string name="tutorial_compare_warning">Si les numéros diffèrent, quelqu\'un s\'est peut-être glissé entre vous : n\'écrivez rien de confidentiel.</string>
+    <string name="tutorial_steps_title">Où en êtes-vous ?</string>
+    <string name="tutorial_steps_text">La réponse de votre contact peut prendre du temps : elle passe par Tor et par un relais. Vous pouvez fermer l\'application en attendant.</string>
+    <string name="step_done">Fait</string>
+    <string name="step_todo">À faire</string>
+    <string name="step_code">Code échangé</string>
+    <string name="step_code_text">Votre code est prêt, ou vous avez accepté celui de l\'autre.</string>
+    <string name="step_answer">Contact établi</string>
+    <string name="step_answer_text">Les deux téléphones se sont répondu. Vous pouvez écrire.</string>
+    <string name="step_compare">Numéro comparé</string>
+    <string name="step_compare_text">Vous avez scanné le code de sécurité de votre contact.</string>
+    <string name="tab_chats">Discussions</string>
+    <string name="tab_waiting">%1$d à traiter</string>
+    <string name="unread_badge">Messages non lus : %1$d</string>
+    <string name="chats_new">Nouvelle discussion</string>
+    <string name="chats_search_hint">Rechercher un nom ou un message</string>
+    <string name="filter_all">Toutes</string>
+    <string name="filter_unread">Non lues</string>
+    <string name="chat_waiting">En attente de sa réponse</string>
+    <string name="chat_nothing">Aucun message</string>
+    <string name="preview_timer">Durée des messages modifiée</string>
+    <string name="preview_once">%1$s à vue unique</string>
+    <string name="preview_you">Vous : %1$s</string>
+    <string name="empty_chats_title">Aucune discussion</string>
+    <string name="empty_chats_text">Échangez un code avec une personne de confiance pour commencer à lui écrire.</string>
+    <string name="empty_chats_start">Ajouter mon premier contact</string>
+    <string name="empty_unread_title">Tout est lu</string>
+    <string name="empty_unread_text">Aucun message non lu.</string>
+    <string name="empty_groups_title">Aucun groupe</string>
+    <string name="empty_search_title">Aucun résultat</string>
+    <string name="empty_search_text">Aucun nom ni message ne correspond. La recherche se fait seulement sur ce téléphone.</string>
+    <string name="empty_contacts_title">Aucun contact</string>
+    <string name="empty_contacts_text">Invitez quelqu\'un, ou acceptez son invitation.</string>
+    <string name="empty_messages">Aucun message pour l\'instant.</string>
+    <string name="key_changed_title">Envoi bloqué : la clé a changé</string>
+    <string name="key_changed_check">Vérifier le numéro de sécurité</string>
+    <string name="message_menu">Actions sur ce message</string>
+    <string name="conversation_attach_menu">Joindre</string>
+    <string name="groups_member_count">Membres : %1$d</string>
+    <string name="groups_ephemeral_title">Durée de mes messages dans ce groupe</string>
+    <string name="day_today">Aujourd\'hui</string>
+    <string name="day_yesterday">Hier</string>
+    <string name="invite_link_title">Lien d\'invitation</string>
+    <string name="accept_text">Donnez un nom à ce contact, puis scannez son code ou collez son lien.</string>
+    <string name="chat_settings_safety">Comparer les numéros pour vérifier ce contact</string>
+    <string name="chat_settings_rename">Ce nom reste sur votre téléphone</string>
+    <string name="chat_settings_ephemeral">Messages éphémères</string>
+    <string name="chat_settings_more">Autres actions</string>
+    <string name="settings_security">Verrouillage et sécurité</string>
+    <string name="settings_security_text">Délai de verrouillage, contacts inactifs</string>
+    <string name="settings_relays_one">À renforcer : ajoutez un autre relais</string>
+    <string name="settings_relays_count">Relais enregistrés : %1$d</string>
+    <string name="settings_messages">Messages</string>
+    <string name="settings_messages_text">Messages éphémères, vocaux, notification</string>
+    <string name="settings_queues">Files et trafic</string>
+    <string name="settings_queues_text">Renouvellement, fausses coupures, bruit</string>
+    <string name="settings_backup">Sauvegarde</string>
+    <string name="settings_backup_text">Manuelle, chiffrée, jamais envoyée</string>
+    <string name="settings_help">Aide</string>
+    <string name="settings_help_text">Revoir le tutoriel et le rôle du relais</string>
+    <string name="help_tutorial">Revoir le tutoriel du premier contact</string>
+    <plurals name="unread_messages">
+        <item quantity="one">%d message non lu</item>
+        <item quantity="many">%d messages non lus</item>
+        <item quantity="other">%d messages non lus</item>
+    </plurals>
 </resources>

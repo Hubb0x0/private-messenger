@@ -2385,3 +2385,23 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   un troisième type (adresse de relais) et refuse huit variantes proches.
 - **RT-21** : le propriétaire confirme que la moitié des places du relais reste réservée aux connexions sans preuve de
   travail (2026-12-23). C'est déjà le comportement du code.
+
+## Nouvelle interface (branche `claude/design`, 2026-12-23)
+
+- **Couleurs** du propriétaire, appliquées telles quelles. Seul écart d'usage : sur la bulle envoyée sombre, l'heure prend la
+  couleur du texte, car la couleur secondaire n'y atteint que 4,0:1.
+- **Modèle en image non reçu** : la disposition suit la description écrite du propriétaire, à comparer avec l'image.
+- **Ni horloge ni coche.** Ni le cœur ni le facteur ne disent, pour un message donné, s'il attend ou s'il est déposé. Le
+  rapporter toucherait au facteur et aux liaisons : c'est à décider à part. Rien n'est affiché à la place.
+- **Pas de bouton « voir la phrase de passe »** : option la plus prudente, et c'est le comportement d'avant.
+- **Phrase de passe entre deux étapes** : elle reste dans son champ natif, masqué ; elle ne passe pas par l'état Compose.
+- **Non lus** : préférence `read_<id>` dans le coffre. Elle contient l'identifiant d'un message, jamais de texte. À la fusion du
+  coffre leurre, l'ajouter à sa liste de préférences connues.
+- **Recherche sans index** : un index, même chiffré, garderait des mots de messages effacés. Le parcours est borné par
+  l'historique déjà gardé dans le coffre.
+- **Répondre dans un groupe** passe par l'appui long, comme à deux. Un appui long sur un média à vue unique ouvre le menu,
+  jamais le média.
+- **Tests adaptés, sans vérification retirée** : ils passent désormais par `Nav.kt`, qui touche les vrais boutons (onglets,
+  sections, trombone). Les étapes d'émulateur (`Steps.kt`) suivent le nouveau premier lancement ; elles compilent ici mais
+  n'ont pas été jouées.
+- **Aucune dépendance ajoutée** : icônes et dessins sont des tracés écrits pour l'application.
