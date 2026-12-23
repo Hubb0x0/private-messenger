@@ -19,6 +19,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use rand::TryRngCore;
 use rand::rngs::OsRng;
@@ -762,8 +763,13 @@ impl Store {
     }
 }
 
+/// Une seule ouverture à la fois dans le processus : la première initialise SQLCipher (réglages globaux), et
+/// deux premières ouvertures simultanées faisaient parfois échouer l'une d'elles (RT-34).
+static OPENING: Mutex<()> = Mutex::new(());
+
 /// Ouvre (ou crée) la base SQLCipher avec la clé brute, puis vérifie que la clé est la bonne.
 fn open_encrypted(path: &Path, key: &StorageKey) -> Result<Connection> {
+    let _one_at_a_time = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
     let conn = Connection::open(path)?;
     // SQLCipher journalise par défaut ses erreurs sur stderr (ou logcat / console système) : désactivé
     // (règle 5, aucun journal en production). Réglage global au processus, appliqué avant toute clé.
@@ -856,6 +862,27 @@ fn restrict_permissions(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RT-34 : deux ouvertures n'ont jamais lieu en même temps. Tant que l'une est en cours, l'autre attend ;
+    /// elle aboutit ensuite.
+    #[test]
+    fn rt34_vaults_are_opened_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let (tell, told) = std::sync::mpsc::channel();
+        let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+        let other = std::thread::spawn(move || {
+            let pass = Passphrase::new(b"phrase de passe").unwrap();
+            let device = DeviceSecret::from_bytes(&mut [7; 32]);
+            let kdf = KdfParams::new(256, 1, 1).unwrap();
+            tell.send(Store::create(&path, &pass, &device, kdf).is_ok())
+        });
+        let wait = std::time::Duration::from_secs(2);
+        assert!(told.recv_timeout(wait).is_err(), "ouverture simultanée");
+        drop(opening);
+        assert_eq!(told.recv(), Ok(true));
+        other.join().unwrap().unwrap();
+    }
 
     #[test]
     fn pragma_key_never_reallocates() {

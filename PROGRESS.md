@@ -1965,5 +1965,12 @@ Statut : vérifié en local, CI et émulateur à faire
 Fichiers touchés : `courier/src/courier.rs`, `courier/tests/courier.rs`, documentation. Aucune dépendance.
 Test vu en échec avant la correction (150 essais à la même milliseconde).
 Risques sécurité : aucun nouveau ; le mode Rapide montre déjà l'heure de chaque envoi.
-Note : les branches `claude/mod-coffre-leurre`, `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ;
-elles la recevront à la fusion.
+Note : `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ; elles la recevront à la fusion.
+
+## RT-34 — Coffres ouverts ensemble au démarrage
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `core/src/store.rs`, documentation. Aucune dépendance.
+Test du verrou vu en échec sans lui. Essai statistique : 5 et 6 processus en échec sur 2 400 avant, aucun après (cinq séries).
+Risques sécurité : aucun nouveau ; l'ancien échec était franc, sans lecture ni écriture en clair.
+Note : `claude/mod-coffre-leurre`, `claude/mod-obfs4`, `claude/mod-voix` et `claude/mod-mixnet` recevront la correction
+à la fusion.

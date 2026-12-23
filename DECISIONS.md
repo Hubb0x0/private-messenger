@@ -2346,3 +2346,10 @@ les écritures ; aucun point d'entrée de test n'est ajouté au code.
 Après un dépôt Rapide échoué, le facteur attend un délai aléatoire, 5 s en moyenne puis doublé jusqu'à 2 min, au lieu de
 recommencer aussitôt. Alternative écartée : un délai fixe, plus simple, mais qui donnerait au relais un rythme régulier
 reconnaissable et ne soulagerait pas une longue panne. Le compteur reste en mémoire : l'état enregistré ne change pas.
+
+## Ouverture des coffres : une à la fois (RT-34, 2026-12-23)
+
+Un verrou couvre toute l'ouverture d'une base, dérivation de la clé exclue. Alternatives écartées : ouvrir une base
+vide au démarrage (dépend de l'ordre des appels) et réessayer après un échec (cache la cause). Aucun ralentissement
+attendu : l'application n'ouvre qu'un coffre. L'essai statistique, qui se relançait dans 2 400 processus neufs, est
+remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12) et la règle n'a pas été assouplie.
