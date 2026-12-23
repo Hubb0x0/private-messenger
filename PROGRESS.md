@@ -2016,3 +2016,10 @@ Tests vus en échec avant la correction : six (signal, arrêt, places, secret, �
 Risques sécurité : voir « Reste » de RT-35.
 Vérifications locales (2026-12-23) : boucle complète verte ; tests du programme Go 10 sur 10 ; fuzzing `bridges` 331 s,
 15 056 680 exécutions, aucun plantage. Reconstruction Android faite sur `claude/integration`.
+
+## Fusion d'obfs4 préparée — branche `claude/integration`
+Statut : vérifié en local, CI et émulateur à faire
+Contenu : `claude/redteam` (`9bb2565`) et `claude/mod-obfs4` avec les corrections de sa relecture (`c9c0c47`, RT-35).
+Vérifications locales (2026-12-23) : boucle complète verte, tests Robolectric, APK de publication conforme à l'audit.
+**À ne pas fusionner dans `claude/redteam` avant la fin des essais** ; filtre d'appels système d'obfs4 à essayer sur un
+vrai téléphone.
