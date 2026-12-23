@@ -109,6 +109,14 @@ pub trait RelayLink {
         Ok(())
     }
 
+    /// Vrai si un message chiffré mais pas encore confié (lien coupé, facteur au stockage plein) doit rester
+    /// dans l'état et repartir plus tard : l'envoi est alors réussi, et rien n'est à refaire par
+    /// l'utilisateur (red team RT-38). Seul un lien qui enregistre vraiment l'état peut le promettre. Par
+    /// défaut : non, l'envoi échoue et rien n'est gardé.
+    fn keeps_unsent(&self) -> bool {
+        false
+    }
+
     /// Rend (et retire) les blobs pas encore déposés dans la file `send_id` : appelé quand le contact a
     /// remplacé cette file (`Handshake::Move`), pour les resceller pour la nouvelle. Par défaut : aucun
     /// (le lien dépose immédiatement). Le lien du facteur (`crate::courier::ChannelLink`) les reprend
@@ -270,9 +278,13 @@ pub enum Event {
 /// Pièces jointes inachevées gardées par contact ; au-delà, la plus ancienne est abandonnée.
 pub const MAX_INCOMING_ATTACHMENTS: usize = 2;
 
-/// Messages repris après un changement de file et gardés par contact jusqu'au dépôt (autant que la
-/// sortie d'une file du facteur, `pm_courier::courier::MAX_PENDING_PER_QUEUE`).
-pub const MAX_UNSENT: usize = 512;
+/// Messages chiffrés gardés par contact jusqu'à ce que le lien les prenne : ceux que l'utilisateur envoie
+/// (au plus [`MAX_WAITING`]), et ceux repris après un changement de file (au plus la sortie d'une file du
+/// facteur, `pm_courier::courier::MAX_PENDING_PER_QUEUE`).
+pub const MAX_UNSENT: usize = 1024;
+
+/// Messages gardés par contact au-delà desquels un nouvel envoi est refusé ([`Error::TooManyPending`]).
+pub const MAX_WAITING: usize = 512;
 
 /// Durée minimale réglable avant la destruction d'un contact inactif (jours).
 pub const MIN_INACTIVITY_DAYS: u32 = 14;

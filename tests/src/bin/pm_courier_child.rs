@@ -110,7 +110,13 @@ fn serve() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     while let Some((op, body)) = read_frame(&mut input)? {
         let reply = match op {
-            1 => courier.handle(&mut net, &body, clock),
+            1 => {
+                let answer = courier.handle(&mut net, &body, clock);
+                // Comme le service : la réponse ne part qu'une fois l'état écrit (RT-38).
+                let written = courier.save().is_ok();
+                courier.saved(written);
+                courier.settle(answer, written)
+            }
             2 => {
                 let n: [u8; 4] = body
                     .as_slice()

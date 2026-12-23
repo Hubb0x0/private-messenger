@@ -732,6 +732,21 @@ impl PrivateMessenger {
         out
     }
 
+    /// [`Self::run`] pour un envoi que l'opération a déjà enregistré avec son historique : une fois là, il
+    /// est réussi. Si le dernier enregistrement échoue (stockage plein), le coffre garde l'état d'avant la
+    /// remise au facteur : au pire le même chiffré repart, et le contact l'écarte (RT-38).
+    fn run_recorded<T>(&self, op: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
+        let mut inner = self.fresh()?;
+        let out = op(&mut inner);
+        let saved = inner.messenger.save(&inner.store);
+        let purged = inner.store.purge_expired(now());
+        if out.is_err() {
+            saved?;
+            purged?;
+        }
+        out
+    }
+
     fn create_vault(dir: &str, passphrase: &[u8], device_secret: &[u8]) -> Result<Store> {
         let (p, d) = secrets(passphrase, device_secret)?;
         Ok(Store::create(Path::new(dir), &p, &d, KdfParams::default())?)
@@ -840,6 +855,12 @@ impl RelayLink for Durable<'_> {
         Ok(())
     }
 
+    /// L'état est enregistré avant chaque envoi : un message qui ne peut pas encore partir reste dans le
+    /// coffre, et repart à la relève, à l'entretien ou à l'envoi suivant (RT-38).
+    fn keeps_unsent(&self) -> bool {
+        true
+    }
+
     fn take_pending(&mut self, send_id: &pm_proto::SendId) -> pm_core::Result<Vec<pm_proto::Blob>> {
         self.link.take_pending(send_id)
     }
@@ -883,22 +904,31 @@ impl Inner {
         Ok(out)
     }
 
-    /// Envoie un message à un contact et l'ajoute à l'historique.
+    /// Envoie un message à un contact et l'ajoute à l'historique : le message chiffré à déposer et la
+    /// ligne d'historique sont écrits ensemble, avant que quoi que ce soit ne parte. L'utilisateur ne voit
+    /// donc jamais « échec » pour un message qui partira, ce qui le ferait envoyer deux fois (RT-38).
     fn send_and_record(&mut self, contact: &ContactId, message: &AppMessage) -> Result<()> {
-        self.messenger.send(
-            &mut Durable::new(self.link.as_mut(), &self.store),
-            contact,
-            message,
-        )?;
+        let store = &self.store;
         let at = now();
-        self.store.save_message(&StoredMessage {
+        let line = StoredMessage {
             contact: contact.clone(),
             outgoing: true,
             at,
             expires_at: message.expires_at(at),
             message: message.clone(),
             attachment: None,
-        })?;
+        };
+        self.messenger.send_recorded(
+            &mut Durable::new(self.link.as_mut(), store),
+            contact,
+            message,
+            |state, _| {
+                store.atomically(|| {
+                    store.save_message(&line)?;
+                    state.save(store)
+                })
+            },
+        )?;
         Ok(())
     }
 
@@ -1230,6 +1260,12 @@ impl PrivateMessenger {
         self.run(|i| Ok(i.messenger.set_rotation(days)?))
     }
 
+    /// Vrai si des messages envoyés sont encore dans le coffre, faute d'avoir pu être confiés au facteur
+    /// (stockage plein, facteur arrêté). Ils repartent seuls : rien à renvoyer.
+    pub fn has_unsent(&self) -> Result<bool> {
+        Ok(self.lock()?.messenger.has_unsent())
+    }
+
     /// Relais de l'utilisateur (adresses).
     pub fn relays(&self) -> Result<Vec<String>> {
         Ok(self
@@ -1385,7 +1421,7 @@ impl PrivateMessenger {
     ) -> Result<String> {
         let c = contact_id(&contact)?;
         let reply = reply_to.as_deref().map(message_id).transpose()?;
-        self.run(|i| {
+        self.run_recorded(|i| {
             let reply = match reply {
                 Some(r) if i.quotable(&c, &r)? => Some(r),
                 _ => None,
@@ -1440,7 +1476,7 @@ impl PrivateMessenger {
         view_once: bool,
     ) -> Result<String> {
         let c = contact_id(&contact)?;
-        self.run(|i| {
+        self.run_recorded(|i| {
             let out = OutgoingAttachment {
                 kind: kind.into(),
                 mime: &mime,
@@ -1449,23 +1485,28 @@ impl PrivateMessenger {
                 reply_to: None,
                 view_once,
             };
-            let sent = i.messenger.send_attachment(
-                &mut Durable::new(i.link.as_mut(), &i.store),
+            let (store, at) = (&i.store, now());
+            let sent = i.messenger.send_attachment_recorded(
+                &mut Durable::new(i.link.as_mut(), store),
                 &c,
                 &out,
+                |state, _, sent| {
+                    store.atomically(|| {
+                        // Historique de l'expéditeur : le contenu envoyé, sauf pour une vue unique
+                        // (aucune copie).
+                        store.save_message(&StoredMessage {
+                            contact: c.clone(),
+                            outgoing: true,
+                            at,
+                            expires_at: sent.header.expires_at(at),
+                            attachment: (!view_once).then(|| sent.data.clone()),
+                            message: sent.header.clone(),
+                        })?;
+                        state.save(store)
+                    })
+                },
             )?;
-            let id = hex(sent.header.id().as_bytes());
-            let at = now();
-            // Historique de l'expéditeur : le contenu envoyé, sauf pour une vue unique (aucune copie).
-            i.store.save_message(&StoredMessage {
-                contact: c.clone(),
-                outgoing: true,
-                at,
-                expires_at: sent.header.expires_at(at),
-                attachment: (!view_once).then_some(sent.data),
-                message: sent.header,
-            })?;
-            Ok(id)
+            Ok(hex(sent.header.id().as_bytes()))
         })
     }
 
@@ -1928,7 +1969,7 @@ impl PrivateMessenger {
         view_once: bool,
     ) -> Result<String> {
         let g = group_id(&group)?;
-        self.run(|i| {
+        self.run_recorded(|i| {
             // Les boîtes des membres sont confiées au facteur juste avant l'envoi, pour trois jours.
             i.messenger.open_group_spread(&g, now())?;
             if let Some(mode) = i.mode {
@@ -1942,23 +1983,27 @@ impl PrivateMessenger {
                 reply_to: None,
                 view_once,
             };
-            let sent = i.messenger.send_group_attachment(
-                &mut Durable::new(i.link.as_mut(), &i.store),
+            let (store, at) = (&i.store, now());
+            let sent = i.messenger.send_group_attachment_recorded(
+                &mut Durable::new(i.link.as_mut(), store),
                 &g,
                 &out,
+                |state, _, sent| {
+                    store.atomically(|| {
+                        store.save_group_message(&StoredGroupMessage {
+                            group: g.clone(),
+                            outgoing: true,
+                            sender: String::new(),
+                            at,
+                            expires_at: sent.header.expires_at(at),
+                            attachment: (!view_once).then(|| sent.data.clone()),
+                            message: sent.header.clone(),
+                        })?;
+                        state.save(store)
+                    })
+                },
             )?;
-            let id = hex(sent.header.id().as_bytes());
-            let at = now();
-            i.store.save_group_message(&StoredGroupMessage {
-                group: g.clone(),
-                outgoing: true,
-                sender: String::new(),
-                at,
-                expires_at: sent.header.expires_at(at),
-                attachment: (!view_once).then_some(sent.data),
-                message: sent.header,
-            })?;
-            Ok(id)
+            Ok(hex(sent.header.id().as_bytes()))
         })
     }
 

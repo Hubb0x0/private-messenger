@@ -35,6 +35,9 @@ class FakeState {
     var inactivity: UInt? = null
     var defaultEphemeral = 0u
     var groupMediaFull = false
+
+    /** Des envois restent dans le coffre (service en arrière-plan au stockage plein). */
+    var unsent = false
     val groupMedia = mutableListOf<ByteArray>()
 
     /** Contenus à vue unique encore dans le « coffre » (identifiant du message → octets). */
@@ -394,6 +397,8 @@ class FakeBackend(private val s: FakeState) : Backend {
     }
 
     // Comme le cœur : un seul relais suffit à avertir (les conversations factices n'ont pas de relais).
+    override fun hasUnsent(): Boolean = open().unsent
+
     override fun relayWarning(): Boolean = open().relays.size < 2
 
     override fun setDecoyPauses(perDay: UByte) {

@@ -302,8 +302,11 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
 - `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
   `handle(requête, maintenant_ms)`, `tick` (un échange par appel), `next_in_ms`, `collect_now` (réveil),
   `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `state_saved(fait)` (écriture
-  réussie ou non : aucun message n'est acquitté sans cela, RT-37), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
+  réussie ou non : aucun message n'est acquitté sans cela, RT-37), `settle(réponse, écrit)` (réponse à rendre à
+  l'application : un message pas encore écrit n'est pas « pris », RT-38), `pending_len`, `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
   debug). Seul détenteur du client Tor (`pm-transport`).
+- `has_unsent()` : des messages envoyés sont encore dans le coffre, pas encore pris par le facteur (stockage plein, service
+  arrêté). L'application l'affiche sur les discussions et dans la conversation, et demande de ne pas les renvoyer (RT-38).
 - `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
   (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
 - Contacts : `invite(relais)` → lien `pm://invite/…` (aussi contenu du QR) ; `accept(lien, mon_relais,

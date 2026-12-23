@@ -2418,3 +2418,31 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
 - **Tests adaptés, sans rien affaiblir** : le numéro de sécurité est contrôlé case par case (douze, dans l'ordre, entières) au lieu
   d'un seul texte ; `ThemeTest` contrôle le nom écrit au-dessus quand celui du champ est transparent ; l'avis « photo lente » d'un groupe
   est atteint en faisant défiler, la carte de photo étant plus haute ; le titre anglais du tutoriel est celui de la page.
+
+## Message envoyé perdu, RT-38 (branche `claude/corrections-envoi`, 2026-12-23)
+
+- **Qui garde quoi** : l'application garde le message chiffré jusqu'à la réponse « pris », que le facteur ne donne qu'après
+  avoir écrit. Écarté : un accusé d'écriture séparé, qui aurait changé le format entre l'application et le facteur.
+- **Protocole réseau, format IPC (6) et état du facteur (6) inchangés.** État dans le coffre : version 14 ; la 13 reste lue.
+  Revenir à une version antérieure de l'application n'est plus possible après la première écriture.
+- **Le facteur rend le message au lieu d'en garder une copie incertaine** : après un échec d'écriture, il l'oublie. Il n'a donc
+  pas deux propriétaires. Exception : un message Rapide déjà déposé reste « pris ».
+- **Limites** : 512 envois en attente au plus dans l'application (`MAX_WAITING`), puis erreur « trop de messages en attente ». La
+  borne de l'état (`MAX_UNSENT`) passe de 512 à 1 024 pour qu'un changement de file ne jette rien. Quatre photos ou vocaux de
+  groupe gardés au plus par groupe (`MAX_KEPT_MEDIA`).
+- **Ordre** : tant qu'un message attend pour un contact, les suivants passent derrière lui.
+- **Un avis, pas un signe par message** : l'horloge et la coche sont à l'étude (docs/studies/HORLOGE_COCHE.md).
+- **Aucune dépendance ajoutée.** `ffi/tests/data/vault-v13` est un coffre d'essai créé par l'ancien code, sans donnée réelle.
+
+### Cible de fuzzing `snapshot` corrigée (2026-12-23)
+
+- **Le test était faux** : il exigeait que toute entrée soit refusée. Le fuzzer a construit un état vide avec son empreinte
+  SHA-256 exacte (110 octets), ce qui est un état valide : l'empreinte détecte les dégâts, ce n'est ni un secret ni une
+  signature. L'authenticité du coffre vient de SQLCipher. Aucun défaut dans l'application.
+- **Il était surtout trop faible** : presque toute entrée s'arrêtait à l'empreinte, donc la lecture de l'état n'était presque pas
+  éprouvée. La cible part maintenant d'un état réel avec une photo gardée, change un endroit, recalcule l'empreinte, et exige
+  que tout état accepté se réécrive et se relise.
+- **Dépendances de l'outil de fuzzing seulement** (rien dans l'application) : `pm-relay` (ce dépôt) et `sha2` 0.11 (déjà utilisée par
+  `pm-core`, MIT/Apache-2.0).
+- **`Messenger::fuzzing_snapshot`** : rend l'état à cette cible ; compilée seulement avec `cfg(fuzzing)`, donc absente de l'application.
+  `Cargo.toml` déclare cette condition ; toute autre condition inconnue devient une erreur (avant : un avertissement).

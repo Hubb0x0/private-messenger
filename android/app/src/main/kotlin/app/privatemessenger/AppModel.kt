@@ -255,6 +255,13 @@ class AppModel(
         private set
     var online by mutableStateOf<Boolean?>(null)
         private set
+
+    /**
+     * Des messages envoyés sont encore dans le coffre : le service en arrière-plan n'a pas pu les enregistrer
+     * (stockage plein, service arrêté). Ils repartent seuls (RT-38).
+     */
+    var keptHere by mutableStateOf(false)
+        private set
     var settings by mutableStateOf(Settings())
         private set
 
@@ -566,6 +573,7 @@ class AppModel(
         safety = null
         pending = 0
         online = null
+        keptHere = false
         notice = null
         error = null
         screen = Screen.Unlock
@@ -1615,6 +1623,7 @@ class AppModel(
         } catch (e: Exception) {
             if (backend === b) {
                 online = false
+                checkKept(b)
                 dropExpired(b)
             }
             return
@@ -1666,8 +1675,16 @@ class AppModel(
             syncCourier(b)
             refresh(b)
         } else {
+            checkKept(b)
             dropExpired(b)
         }
+    }
+
+    private suspend fun checkKept(b: Backend) {
+        runCatching { withContext(io) { b.hasUnsent() } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?.let { if (backend === b) keptHere = it }
     }
 
     private suspend fun forgetPreference(b: Backend, name: String) {
@@ -1802,6 +1819,7 @@ class AppModel(
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let { if (backend === b) archives = it }
+        checkKept(b)
         syncEpoch(b)
         if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()

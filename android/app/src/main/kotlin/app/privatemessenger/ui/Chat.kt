@@ -110,6 +110,7 @@ internal fun ConversationScreen(model: AppModel, contactId: String) {
                 Modifier.heightIn(max = most).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                KeptBanner(model)
                 if (contact?.fast == true) {
                     // Marque permanente : visible tant que la conversation est en Rapide.
                     Text(
@@ -221,6 +222,7 @@ internal fun GroupScreen(model: AppModel, groupId: String) {
                 slowMedia = true,
                 head = {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        KeptBanner(model)
                         if (model.groupEphemeral != 0u) {
                             Notice(
                                 stringResource(R.string.groups_ephemeral_on, duration(model.groupEphemeral.toLong())),

@@ -23,8 +23,14 @@ const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
 /// époque, red team RT-12 ; 4 : facteur ; 5 : messages repris après un changement de file, RT-19 ;
 /// 6 : files de réserve, liste de relais, pauses leurres, RT-17 ; 7 : durée éphémère par défaut et
 /// proposition encore ouverte par contact ; 8 : étape de poignée de main en attente de confirmation ;
-/// 9 : boîtes de groupe déplacées ; 10 : rythme Rapide par conversation).
-pub(crate) const VERSION: u8 = 13;
+/// 9 : boîtes de groupe déplacées ; 10 : rythme Rapide par conversation ; 14 : médias de groupe gardés
+/// jusqu'à ce que le facteur les ait pris, RT-38).
+pub(crate) const VERSION: u8 = 14;
+/// Plus ancienne version encore lue : les coffres déjà créés s'ouvrent, puis passent à [`VERSION`] au
+/// premier enregistrement.
+const OLDEST_VERSION: u8 = 13;
+/// Version à partir de laquelle les médias de groupe gardés sont écrits.
+pub(crate) const KEPT_MEDIA_VERSION: u8 = 14;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 
@@ -95,7 +101,7 @@ impl Writer {
 }
 
 /// Lecture stricte d'un instantané.
-pub(crate) struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(&'a [u8], u8);
 
 impl<'a> Reader<'a> {
     /// Vérifie l'en-tête.
@@ -103,8 +109,12 @@ impl<'a> Reader<'a> {
         if bytes.len() > MAX_SNAPSHOT_LEN {
             return Err(Error::Corrupted);
         }
-        let mut r = Self(bytes);
-        if r.take(MAGIC.len())? != MAGIC || r.u8()? != VERSION {
+        let mut r = Self(bytes, VERSION);
+        if r.take(MAGIC.len())? != MAGIC {
+            return Err(Error::Corrupted);
+        }
+        r.1 = r.u8()?;
+        if !(OLDEST_VERSION..=VERSION).contains(&r.1) {
             return Err(Error::Corrupted);
         }
         let digest = r.take(DIGEST_LEN)?;
@@ -112,6 +122,11 @@ impl<'a> Reader<'a> {
             return Err(Error::Corrupted);
         }
         Ok(r)
+    }
+
+    /// Version du format lu.
+    pub(crate) fn version(&self) -> u8 {
+        self.1
     }
 
     pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {

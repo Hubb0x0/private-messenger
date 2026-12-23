@@ -36,6 +36,12 @@ interface CourierEngine {
     /** L'état rendu par le dernier [takeState] est écrit, ou non (il sera alors rendu de nouveau). */
     fun stateSaved(done: Boolean) = Unit
 
+    /**
+     * Tranche la réponse de la dernière demande : un message confié mais pas [written] est rendu à
+     * l'application, qui en garde la copie (RT-38).
+     */
+    fun settle(answer: ByteArray, written: Boolean): ByteArray
+
     /** Rythme « Rapide » (sans factices) : seul cas où une notification sans contenu est permise (A1). */
     fun fast(): Boolean
 
@@ -64,10 +70,11 @@ interface CourierEngine {
 /**
  * Écrit l'état du facteur et dit au moteur si l'écriture a réussi : un message n'est acquitté auprès du
  * relais qu'une fois l'état qui le contient sur le stockage. Écriture manquée (stockage plein, keystore) :
- * rien n'est acquitté, et l'état est redemandé au passage suivant (RT-37).
+ * rien n'est acquitté, et l'état est redemandé au passage suivant (RT-37). Renvoie `true` si le stockage
+ * est à jour.
  */
-fun persistState(engine: CourierEngine, write: (ByteArray) -> Boolean) {
-    val bytes = engine.takeState() ?: return
+fun persistState(engine: CourierEngine, write: (ByteArray) -> Boolean): Boolean {
+    val bytes = engine.takeState() ?: return true
     var done = false
     try {
         done = write(bytes)
@@ -75,6 +82,16 @@ fun persistState(engine: CourierEngine, write: (ByteArray) -> Boolean) {
         bytes.fill(0)
         engine.stateSaved(done)
     }
+    return done
+}
+
+/**
+ * Traite une demande de l'application : l'état est écrit **avant** la réponse, qui dit la vérité. Un message
+ * envoyé n'est « pris » qu'une fois sur le stockage (RT-38).
+ */
+fun serve(engine: CourierEngine, request: ByteArray, nowMs: Long, persist: () -> Boolean): ByteArray {
+    val answer = engine.handle(request, nowMs)
+    return engine.settle(answer, persist())
 }
 
 /**

@@ -82,6 +82,7 @@
     <string name="conversation_postpone_expiry">Repousser l\'expiration</string>
     <string name="conversation_delete_contact">Supprimer le contact</string>
     <string name="conversation_key_changed">La clé de ce contact a changé. Les envois sont bloqués : comparez le numéro de sécurité.</string>
+    <string name="kept_here">Des messages envoyés attendent encore dans l\'application : le service en arrière-plan n\'a pas pu les enregistrer. Vérifiez la place libre sur le téléphone. Ils partiront tout seuls quand vous ouvrirez l\'application : ne les renvoyez pas.</string>
     <string name="conversation_waiting">En attente de la réponse du contact.</string>
     <string name="conversation_attachment_filename">piece-jointe</string>
     <string name="conversation_editing">Modification d\'un message</string>

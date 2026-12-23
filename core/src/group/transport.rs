@@ -562,6 +562,7 @@ impl Messenger {
         now: u64,
         ready: &[pm_courier::SpareIds],
     ) {
+        self.flush_all_kept_media(link);
         let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
         for id in ids {
             self.adopt_group_spare(link, &id, ready, now);
@@ -601,6 +602,7 @@ impl Messenger {
         now: u64,
         events: &mut Vec<Event>,
     ) -> Result<()> {
+        self.flush_all_kept_media(link);
         let provider = &self.groups.provider;
         // Relecture indépendante, G3 : relais injoignables pendant cette relève. Après un échec de
         // réseau, les autres dépôts en attente pour ce relais attendent la relève suivante, au lieu de

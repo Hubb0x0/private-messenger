@@ -71,6 +71,13 @@ impl Messenger {
         w.finish()
     }
 
+    /// État en clair pour la cible de fuzzing `snapshot`. N'existe que sous `cargo fuzz` (`cfg(fuzzing)`),
+    /// jamais dans l'application.
+    #[cfg(fuzzing)]
+    pub fn fuzzing_snapshot(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        self.snapshot()
+    }
+
     /// Recharge l'état enregistré dans le coffre, ou une messagerie neuve si aucun état n'y est encore.
     pub fn load(store: &Store) -> Result<Self> {
         let identity = store.identity()?;

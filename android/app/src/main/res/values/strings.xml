@@ -82,6 +82,7 @@
     <string name="conversation_postpone_expiry">Postpone expiry</string>
     <string name="conversation_delete_contact">Delete the contact</string>
     <string name="conversation_key_changed">This contact\'s key has changed. Sending is blocked: compare the safety number.</string>
+    <string name="kept_here">Some sent messages are still waiting inside the app: the background service could not save them. Check the free space on your phone. They will leave on their own while the app is open: do not send them again.</string>
     <string name="conversation_waiting">Waiting for the contact\'s reply.</string>
     <string name="conversation_attachment_filename">attachment</string>
     <string name="conversation_editing">Editing a message</string>

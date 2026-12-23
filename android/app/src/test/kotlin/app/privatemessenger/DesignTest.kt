@@ -99,6 +99,25 @@ class DesignTest {
         heading("Discussions")
     }
 
+    /** RT-38 : dit partout où l'on pourrait renvoyer le message, et disparaît dès qu'il est confié. */
+    @Test
+    fun messages_kept_in_the_app_are_announced_until_they_leave() {
+        nav.onboard(PASS, RELAY)
+        val id = contact("Alice")
+        assertFalse(nav.present("kept-here"))
+        state.unsent = true
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("kept-here").assertExists()
+        rule.runOnUiThread { model.show(Screen.Conversation(id)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("kept-here").assertIsDisplayed()
+        state.unsent = false
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        assertFalse(nav.present("kept-here"))
+    }
+
     @Test
     fun the_first_contact_tutorial_can_be_skipped_and_seen_again_from_the_help() {
         nav.onboard(PASS, RELAY, finish = false)

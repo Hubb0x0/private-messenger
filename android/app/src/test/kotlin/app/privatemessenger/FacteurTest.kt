@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.privatemessenger.facteur.BootReceiver
 import app.privatemessenger.facteur.CourierEngine
 import app.privatemessenger.facteur.persistState
+import app.privatemessenger.facteur.serve
 import app.privatemessenger.facteur.replaceFile
 import app.privatemessenger.facteur.FacteurBinder
 import app.privatemessenger.facteur.FacteurService
@@ -222,6 +223,7 @@ class FacteurTest {
             override fun tick(nowMs: Long) = Tick(null, 0)
             override fun nextInMs(nowMs: Long): Long? = null
             override fun collectNow() = Tick(null, 0)
+            override fun settle(answer: ByteArray, written: Boolean) = answer
             override fun takeState(): ByteArray? = null
             override fun fast() = false
             override fun expectedPerHour() = 0L
@@ -308,6 +310,7 @@ class FacteurTest {
             override fun tick(nowMs: Long) = Tick(null, 0)
             override fun nextInMs(nowMs: Long): Long? = null
             override fun collectNow() = Tick(null, 0)
+            override fun settle(answer: ByteArray, written: Boolean) = answer
             override fun takeState(): ByteArray = byteArrayOf(1, 2, 3).also { states += it }
             override fun stateSaved(done: Boolean) {
                 told += done
@@ -328,6 +331,44 @@ class FacteurTest {
         runCatching { persistState(engine) { error("keystore") } }
         assertEquals(listOf(true, false, false), told)
         assertTrue("copies effacées", states.all { s -> s.all { it == 0.toByte() } })
+    }
+
+    /** RT-38 : la réponse ne part qu'une fois l'écriture tentée, et le moteur sait si elle a réussi. */
+    @Test
+    fun rt38_the_answer_waits_for_the_storage_and_says_what_happened() {
+        val steps = mutableListOf<String>()
+        val engine = object : CourierEngine {
+            override fun handle(request: ByteArray, nowMs: Long) = request.also { steps += "traite" }
+            override fun tick(nowMs: Long) = Tick(null, 0)
+            override fun nextInMs(nowMs: Long): Long? = null
+            override fun collectNow() = Tick(null, 0)
+            override fun takeState(): ByteArray? = state
+            var state: ByteArray? = byteArrayOf(1)
+            override fun stateSaved(done: Boolean) {
+                steps += "dit $done"
+            }
+            override fun settle(answer: ByteArray, written: Boolean): ByteArray {
+                steps += "tranche $written"
+                return if (written) answer else byteArrayOf(0)
+            }
+            override fun fast() = false
+            override fun expectedPerHour() = 0L
+        }
+        val ask = { done: Boolean ->
+            serve(engine, byteArrayOf(7), 0) {
+                persistState(engine) {
+                    steps += "écrit"
+                    done
+                }
+            }
+        }
+        assertArrayEquals(byteArrayOf(7), ask(true))
+        assertArrayEquals(byteArrayOf(0), ask(false))
+        // Rien à écrire : le stockage est déjà à jour.
+        engine.state = null
+        assertArrayEquals(byteArrayOf(7), ask(false))
+        val expected = "traite,écrit,dit true,tranche true,traite,écrit,dit false,tranche false,traite,tranche true"
+        assertEquals(expected, steps.joinToString(","))
     }
 
     @Test

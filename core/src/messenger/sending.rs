@@ -2,17 +2,20 @@
 //! messages non envoyés.
 
 use pm_proto::Command;
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::media::{self, MediaKind};
 use crate::message::{AppMessage, AttachmentInfo, AttachmentKind, Body, CHUNK_LEN, MessageId};
-use crate::queue::seal_blob;
+use crate::queue::{MAX_BLOB_PAYLOAD, seal_blob};
 use crate::session::ContactId;
 use crate::voice;
 
 use super::relay_ops::expect_ok;
 use super::state::Stage;
-use super::{Messenger, OutgoingAttachment, RelayLink, SentAttachment, attachment_deposits};
+use super::{
+    MAX_WAITING, Messenger, OutgoingAttachment, RelayLink, SentAttachment, attachment_deposits,
+};
 
 /// Prépare une pièce jointe : métadonnées retirées, genre vérifié, puis en-tête et blocs, tous construits
 /// et validés avant le premier envoi. Commun aux conversations et aux groupes.
@@ -80,6 +83,20 @@ impl Messenger {
         contact: &ContactId,
         message: &AppMessage,
     ) -> Result<()> {
+        self.send_recorded(link, contact, message, |m, link| link.checkpoint(m))
+    }
+
+    /// [`Self::send`], où `record` remplace le point de reprise ([`RelayLink::checkpoint`]) : l'appelant y
+    /// enregistre **ensemble** l'état, qui contient le message chiffré, et son historique. Une erreur de
+    /// `record` annule l'envoi : rien ne part. Ensuite, avec un lien qui garde les messages
+    /// ([`RelayLink::keeps_unsent`]), l'envoi est réussi même si rien ne peut encore partir (RT-38).
+    pub fn send_recorded(
+        &mut self,
+        link: &mut dyn RelayLink,
+        contact: &ContactId,
+        message: &AppMessage,
+        record: impl FnOnce(&Self, &mut dyn RelayLink) -> Result<()>,
+    ) -> Result<()> {
         let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
@@ -90,7 +107,7 @@ impl Messenger {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
-        self.send_plain(link, contact, &plain)
+        self.send_all(link, contact, &[plain], record)
     }
 
     /// Conversation tout juste établie : applique la durée par défaut et la propose au contact. Au
@@ -163,6 +180,19 @@ impl Messenger {
         contact: &ContactId,
         out: &OutgoingAttachment<'_>,
     ) -> Result<SentAttachment> {
+        self.send_attachment_recorded(link, contact, out, |m, link, _| link.checkpoint(m))
+    }
+
+    /// [`Self::send_attachment`], avec un enregistrement par l'appelant comme dans
+    /// [`Self::send_recorded`]. Tous les morceaux entrent dans l'état en une fois : une photo est gardée
+    /// en entier ou pas du tout.
+    pub fn send_attachment_recorded(
+        &mut self,
+        link: &mut dyn RelayLink,
+        contact: &ContactId,
+        out: &OutgoingAttachment<'_>,
+        record: impl FnOnce(&Self, &mut dyn RelayLink, &SentAttachment) -> Result<()>,
+    ) -> Result<SentAttachment> {
         let c = self.contacts.get(contact).ok_or(Error::NotFound)?;
         if c.stage != Stage::Ready {
             return Err(Error::NotReady);
@@ -174,9 +204,11 @@ impl Messenger {
         while parts.len() < target {
             parts.push(AppMessage::new(MessageId::random()?, None, 0, Body::Noise)?);
         }
-        for part in &parts {
-            self.send(link, contact, part)?;
-        }
+        let plains = parts
+            .iter()
+            .map(AppMessage::encode)
+            .collect::<Result<Vec<_>>>()?;
+        self.send_all(link, contact, &plains, |m, link| record(m, link, &sent))?;
         Ok(sent)
     }
 
@@ -206,26 +238,73 @@ impl Messenger {
         contact: &ContactId,
         plain: &[u8],
     ) -> Result<()> {
-        // Les messages repris après un changement de file passent avant (ordre conservé au mieux).
-        self.flush_unsent(link, contact);
-        let wire = self.client.encrypt(contact, plain)?;
-        link.checkpoint(self)?;
-        let send = self
-            .contacts
-            .get(contact)
-            .and_then(|c| c.send.as_ref())
-            .ok_or(Error::NotReady)?;
-        let blob = seal_blob(&send.key, &send.send_id, &wire)?;
-        expect_ok(link.request(
-            &send.relay,
-            Command::Send {
-                send_id: send.send_id,
-                blob,
-            },
-            Some(send.auth.key()),
-        ))?;
-        self.wake_contact(link, contact);
+        self.send_all(link, contact, &[plain], |m, link| link.checkpoint(m))
+    }
+
+    /// Chiffre des messages, les ajoute à ceux à déposer, enregistre l'état (`record`), puis les confie au
+    /// lien. Chacun reste dans l'état jusqu'à ce que le lien l'ait pris : le facteur ne répond « pris »
+    /// qu'une fois le message sur le stockage (RT-38). Un message confié deux fois (réponse perdue, arrêt
+    /// brutal) est le même chiffré : libsignal écarte le second chez le contact.
+    fn send_all(
+        &mut self,
+        link: &mut dyn RelayLink,
+        contact: &ContactId,
+        plains: &[impl AsRef<[u8]>],
+        record: impl FnOnce(&Self, &mut dyn RelayLink) -> Result<()>,
+    ) -> Result<()> {
+        let too_many = |m: &Self| {
+            m.contacts
+                .get(contact)
+                .is_some_and(|c| c.upkeep.unsent.len().saturating_add(plains.len()) > MAX_WAITING)
+        };
+        if too_many(self) {
+            self.flush_unsent(link, contact);
+            if too_many(self) {
+                return Err(Error::TooManyPending);
+            }
+        }
+        if self.contacts.get(contact).is_none_or(|c| c.send.is_none()) {
+            return Err(Error::NotReady);
+        }
+        let mut wires = Vec::with_capacity(plains.len());
+        for plain in plains {
+            let wire = Zeroizing::new(self.client.encrypt(contact, plain.as_ref())?);
+            if wire.len() > MAX_BLOB_PAYLOAD {
+                return Err(Error::Malformed);
+            }
+            wires.push(wire);
+        }
+        // Les messages déjà gardés passent avant (ordre conservé au mieux).
+        if let Some(c) = self.contacts.get_mut(contact) {
+            c.upkeep.unsent.append(&mut wires);
+        }
+        if let Err(e) = record(self, link) {
+            self.forget_last_unsent(contact, plains.len());
+            return Err(e);
+        }
+        match self.try_flush_unsent(link, contact) {
+            Ok(()) => self.wake_contact(link, contact),
+            Err(_) if link.keeps_unsent() => {}
+            Err(e) => {
+                self.forget_last_unsent(contact, plains.len());
+                return Err(e);
+            }
+        }
         Ok(())
+    }
+
+    /// Retire les `n` derniers messages à déposer (ou moins, si certains sont déjà partis).
+    fn forget_last_unsent(&mut self, contact: &ContactId, n: usize) {
+        if let Some(c) = self.contacts.get_mut(contact) {
+            let keep = c.upkeep.unsent.len().saturating_sub(n);
+            c.upkeep.unsent.truncate(keep);
+        }
+    }
+
+    /// Vrai si des messages sont encore gardés ici, faute d'avoir pu être confiés au facteur (stockage
+    /// plein, facteur arrêté) ou déposés après un changement de file.
+    pub fn has_unsent(&self) -> bool {
+        self.contacts.values().any(|c| !c.upkeep.unsent.is_empty()) || self.groups.has_kept_media()
     }
 
     /// Demande au relais de réveil du contact de le réveiller (s'il a partagé une adresse). Au mieux :

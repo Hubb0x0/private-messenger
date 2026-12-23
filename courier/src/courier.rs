@@ -213,6 +213,11 @@ pub struct Tick {
 pub struct Courier {
     table: Table,
     outbox: HashMap<SendId, VecDeque<Blob>>,
+    /// Dernier blob accepté, tant que son écriture n'est pas tranchée ([`Courier::settle`], RT-38).
+    entrusted: Option<(SendId, Blob)>,
+    /// Blobs rendus au principal ([`Request::TakePending`]), gardés jusqu'à la table suivante : s'il est
+    /// arrêté avant de les avoir enregistrés, ils sont encore là. Jamais déposés d'ici (RT-38).
+    taken: HashMap<SendId, VecDeque<Blob>>,
     inbox: HashMap<RecvId, VecDeque<(BlobId, Blob)>>,
     lost: HashSet<RecvId>,
     /// Prochain créneau de chaque file (horloge monotone de l'appelant, en mémoire seulement).
@@ -285,6 +290,8 @@ impl Courier {
         Self {
             table: Table::default(),
             outbox: HashMap::new(),
+            entrusted: None,
+            taken: HashMap::new(),
             inbox: HashMap::new(),
             lost: HashSet::new(),
             due: HashMap::new(),
@@ -322,6 +329,20 @@ impl Courier {
     /// Nombre de blobs en attente de dépôt.
     pub fn pending_len(&self) -> usize {
         self.outbox.values().map(VecDeque::len).sum()
+    }
+
+    /// Blobs gardés pour une file : en attente de dépôt, ou rendus et pas encore oubliés.
+    fn held(&self, id: &SendId) -> usize {
+        let len = |m: &HashMap<SendId, VecDeque<Blob>>| m.get(id).map_or(0, VecDeque::len);
+        len(&self.outbox).saturating_add(len(&self.taken))
+    }
+
+    /// Blobs gardés en tout.
+    fn held_total(&self) -> usize {
+        self.taken
+            .values()
+            .map(VecDeque::len)
+            .fold(self.pending_len(), usize::saturating_add)
     }
 
     /// Relais et clé de relève d'une file : de la table, ou réserve créée.
@@ -511,6 +532,15 @@ impl Courier {
         }
         self.spare_pubs = table.spares.iter().map(|e| e.recipient_pub()).collect();
         self.table = table;
+        // Des blobs rendus dont la file est encore là : le principal ne les a pas enregistrés (sinon il
+        // aurait suivi le changement de file). Ils reprennent leur place, en tête.
+        for (id, mut q) in std::mem::take(&mut self.taken) {
+            if let Some(later) = self.outbox.remove(&id) {
+                q.extend(later);
+            }
+            self.outbox.insert(id, q);
+            switched.push(Slot::Send(id));
+        }
         let pubs = &self.spare_pubs;
         self.created.retain(|p, _| pubs.contains(p));
         let table = &self.table;
@@ -566,6 +596,9 @@ impl Courier {
                 self.schedule(s, now);
             }
             for s in switched {
+                if !self.slot_valid(&s) {
+                    continue;
+                }
                 self.pause_at.remove(&s);
                 self.schedule(s, now);
             }
@@ -588,6 +621,7 @@ impl Courier {
 
     /// Traite une demande décodée.
     pub fn apply(&mut self, net: &mut dyn Network, request: Request, now: u64) -> Reply {
+        self.entrusted = None;
         match request {
             Request::SetTable(table) => {
                 self.set_table(table, now);
@@ -597,15 +631,16 @@ impl Courier {
                 if self.table.send_entry(&send_id).is_none() {
                     return Reply::Refused;
                 }
-                let total = self.pending_len();
+                let total = self.held_total();
                 if self.table.is_spread(&send_id) && self.spread_len() >= MAX_SPREAD_TOTAL {
                     return Reply::Full;
                 }
-                let q = self.outbox.entry(send_id).or_default();
-                if q.len() >= MAX_PENDING_PER_QUEUE || total >= MAX_PENDING_TOTAL {
+                if self.held(&send_id) >= MAX_PENDING_PER_QUEUE || total >= MAX_PENDING_TOTAL {
                     return Reply::Full;
                 }
-                q.push_back(blob);
+                let q = self.outbox.entry(send_id).or_default();
+                q.push_back(blob.clone());
+                self.entrusted = Some((send_id, blob));
                 self.dirty = true;
                 let slot = Slot::Send(send_id);
                 if self.table.is_spread(&send_id) {
@@ -622,9 +657,9 @@ impl Courier {
                 if self.table.send_entry(&send_id).is_none() {
                     return Reply::Refused;
                 }
-                let held = self.outbox.get(&send_id).map_or(0, VecDeque::len);
+                let held = self.held(&send_id);
                 let left = |max: usize, used: usize| max.saturating_sub(used);
-                let mut total = left(MAX_PENDING_TOTAL, self.pending_len());
+                let mut total = left(MAX_PENDING_TOTAL, self.held_total());
                 if self.table.is_spread(&send_id) {
                     total = total.min(left(MAX_SPREAD_TOTAL, self.spread_len()));
                 }
@@ -673,7 +708,11 @@ impl Courier {
                         let Some(b) = q.pop_front() else { break };
                         taken.push(b);
                     }
-                    self.dirty |= !taken.is_empty();
+                }
+                if !taken.is_empty() {
+                    let kept = self.taken.entry(send_id).or_default();
+                    kept.extend(taken.iter().cloned());
+                    self.dirty = true;
                 }
                 Reply::Blobs(taken)
             }
@@ -701,6 +740,25 @@ impl Courier {
                 Reply::Ok
             }
         }
+    }
+
+    /// Tranche la dernière demande, une fois l'écriture de l'état tentée. L'état n'est pas sur le stockage
+    /// (`!written`) : un blob tout juste confié est rendu à celui qui l'a confié, qui en garde la copie ;
+    /// la réponse devient « réessayer plus tard » ([`Reply::Full`]). S'il a déjà été déposé entre-temps,
+    /// la réponse ne change pas (RT-38).
+    pub fn settle(&mut self, answer: Vec<u8>, written: bool) -> Vec<u8> {
+        let Some((id, blob)) = self.entrusted.take().filter(|_| !written) else {
+            return answer;
+        };
+        let Some(q) = self.outbox.get_mut(&id) else {
+            return answer;
+        };
+        let Some(at) = q.iter().rposition(|b| *b == blob) else {
+            return answer;
+        };
+        q.remove(at);
+        self.dirty = true;
+        Reply::Full.encode().unwrap_or_default()
     }
 
     /// Délai avant le prochain créneau ou la suite d'un créneau en cours (`None` : rien à faire).
@@ -1142,13 +1200,21 @@ impl Courier {
     fn write_state(&self, w: &mut Writer) -> Decoded<()> {
         self.table.write(w)?;
         // Ordre fixe (octets des identifiants) : l'état enregistré ne dépend que du contenu.
-        let mut outbox: Vec<_> = self.outbox.iter().filter(|(_, q)| !q.is_empty()).collect();
-        outbox.sort_by_key(|(id, _)| *id.as_bytes());
+        let mut outbox: Vec<&SendId> = self.outbox.keys().chain(self.taken.keys()).collect();
+        outbox.retain(|id| self.held(id) > 0);
+        outbox.sort_by_key(|id| *id.as_bytes());
+        outbox.dedup();
         w.u16(outbox.len())?;
-        for (id, q) in outbox {
+        for id in outbox {
             w.raw(id.as_bytes());
-            w.u16(q.len())?;
-            for b in q {
+            w.u16(self.held(id))?;
+            for b in self
+                .taken
+                .get(id)
+                .into_iter()
+                .chain(self.outbox.get(id))
+                .flatten()
+            {
                 w.raw(b.as_bytes());
             }
         }

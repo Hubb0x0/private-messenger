@@ -262,6 +262,7 @@ impl Messenger {
                 incoming: Vec::new(),
                 ephemeral,
                 spread_until: 0,
+                kept: Vec::new(),
             },
         );
         // Clé de l'époque 0 ; sans réseau, la relève suivante l'enregistrera.
@@ -431,6 +432,7 @@ impl Messenger {
                 incoming: Vec::new(),
                 ephemeral,
                 spread_until: 0,
+                kept: Vec::new(),
             },
         );
         if let Some(state) = self.groups.groups.get_mut(&id) {

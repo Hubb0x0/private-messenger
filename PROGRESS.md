@@ -2060,3 +2060,17 @@ tests de disposition, vus en échec avant le code. 56 images dans cinq formats r
 
 ## Étude « horloge et coche » (docs/studies/HORLOGE_COCHE.md)
 Statut : à valider par le propriétaire ; aucun code.
+
+## Message envoyé perdu, RT-38 (branche `claude/corrections-envoi`)
+Statut : FAIT (vérifié en local ; CI, émulateur et téléphone à faire)
+Plan :
+- **Existe déjà** : file d'envoi du cœur (`unsent`) avec reprise ; le facteur sait si son écriture a réussi (RT-37).
+- **Manque** : la réponse du facteur ne tient pas compte de l'écriture ; l'historique et la file d'envoi ne sont pas écrits
+  ensemble ; les photos de groupe n'ont pas de file d'envoi.
+- **Proposition** : enregistrer d'abord, confier ensuite, ne lâcher la copie qu'après l'écriture du facteur.
+Risques sécurité : réutiliser un numéro d'envoi libsignal (le message est chiffré une seule fois, puis représenté tel quel) ;
+doublon chez le contact ; file sans borne ; ancien coffre illisible.
+Tests prévus : facteur tué après un échec d'écriture (texte, photo, groupe), réponse perdue, file bornée, ancien coffre, avis.
+Résultat : 597 tests Rust et 168 tests Android passent, 0 avertissement, audit, deny et semgrep propres, APK conforme. Les essais
+échouent sans la correction. Fuzzing de 310 s sur l'état du coffre (83 756 essais, cible refaite : voir DECISIONS) et sur l'état du
+facteur (234 351 essais). Restes : docs/REDTEAM.md, RT-38.

@@ -68,6 +68,8 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
 
     override fun stateSaved(done: Boolean) = inner.stateSaved(done)
 
+    override fun settle(answer: ByteArray, written: Boolean): ByteArray = inner.settle(answer, written)
+
     override fun fast(): Boolean = inner.mode() == CourierMode.FAST
 
     override fun expectedPerHour(): Long = inner.expectedSlotsPerHour().toLong()
@@ -178,8 +180,7 @@ class FacteurService : Service() {
             Process.myUid(),
             object : FacteurBinder.Handler {
                 override fun call(request: ByteArray): ByteArray {
-                    val answer = engine.handle(request, now())
-                    persist()
+                    val answer = serve(engine, request, now(), ::persist)
                     signalLock.withLock { signal.signalAll() }
                     return answer
                 }
@@ -331,9 +332,7 @@ class FacteurService : Service() {
         }
     }
 
-    private fun persist() {
-        synchronized(writeLock) { persistState(engine, state::write) }
-    }
+    private fun persist(): Boolean = synchronized(writeLock) { persistState(engine, state::write) }
 
     private fun createChannels() {
         val manager = getSystemService(NotificationManager::class.java)

@@ -346,6 +346,13 @@ impl CourierService {
         Ok(courier.handle(net.as_mut(), &request, now_ms))
     }
 
+    /// Tranche la réponse de la dernière demande ([`CourierService::handle`]), une fois l'état écrit
+    /// (`written`) ou non : un message confié mais pas écrit est rendu à l'application, qui en garde la
+    /// copie, au lieu d'être accepté puis perdu si ce processus s'arrête (red team RT-38).
+    pub fn settle(&self, answer: Vec<u8>, written: bool) -> Result<Vec<u8>> {
+        Ok(self.lock()?.courier.settle(answer, written))
+    }
+
     /// Exécute au plus un créneau échu.
     pub fn tick(&self, now_ms: u64) -> Result<CourierTick> {
         let mut guard = self.lock()?;
@@ -405,6 +412,11 @@ impl CourierService {
     /// Créneaux attendus par heure pour la table et le rythme actuels (écran de debug).
     pub fn expected_slots_per_hour(&self) -> Result<u64> {
         Ok(self.lock()?.courier.expected_slots_per_hour())
+    }
+
+    /// Blobs confiés, en attente de dépôt.
+    pub fn pending_len(&self) -> Result<u32> {
+        Ok(u32::try_from(self.lock()?.courier.pending_len()).unwrap_or(u32::MAX))
     }
 
     /// Blobs relevés en attente du déverrouillage.

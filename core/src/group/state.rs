@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::messenger::{Event, Incoming, RecvQueue, Spare, valid_timer};
 use crate::session::{CONTACT_ID_LEN, ContactId};
-use crate::snapshot::{Reader as SnapReader, Writer};
+use crate::snapshot::{KEPT_MEDIA_VERSION, Reader as SnapReader, Writer};
 
 use super::attachments::media_allowed;
 use super::card::MemberCard;
@@ -24,8 +24,8 @@ use super::frames::{Reassembly, parse_frame};
 use super::membership::join_config;
 use super::transport::epoch_targets;
 use super::{
-    CIPHERSUITE, GroupId, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_GROUP_MEMBERS, MAX_GROUPS, MAX_OUTBOX,
-    MAX_PENDING_JOINS, MAX_PREVIOUS, SEED_LEN,
+    CIPHERSUITE, GROUP_MEDIA_DEPOSITS, GroupId, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_GROUP_MEMBERS,
+    MAX_GROUPS, MAX_KEPT_MEDIA, MAX_OUTBOX, MAX_PENDING_JOINS, MAX_PREVIOUS, SEED_LEN,
 };
 
 fn write_list(w: &mut Writer, list: &[Vec<u8>]) -> Result<()> {
@@ -99,6 +99,36 @@ fn read_boxes(r: &mut SnapReader<'_>) -> Result<Vec<(u32, MemberCard)>> {
     Ok(out)
 }
 
+/// Médias gardés : nombre, blocs et boîtes bornés.
+fn read_kept(r: &mut SnapReader<'_>) -> Result<Vec<KeptMedia>> {
+    let n = r.count()?;
+    if n > MAX_KEPT_MEDIA {
+        return Err(Error::Corrupted);
+    }
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let frames = read_list(r, GROUP_MEDIA_DEPOSITS)?;
+        if frames.len() != GROUP_MEDIA_DEPOSITS || frames.iter().any(|f| parse_frame(f).is_err()) {
+            return Err(Error::Corrupted);
+        }
+        let boxes = r.count()?;
+        if boxes > MAX_GROUP_MEMBERS {
+            return Err(Error::Corrupted);
+        }
+        let mut waiting = Vec::new();
+        for _ in 0..boxes {
+            let card = MemberCard::parse(r.bytes()?).map_err(|_| Error::Corrupted)?;
+            let next = r.u8()?;
+            if usize::from(next) >= GROUP_MEDIA_DEPOSITS {
+                return Err(Error::Corrupted);
+            }
+            waiting.push((card, next));
+        }
+        out.push(KeptMedia { frames, waiting });
+    }
+    Ok(out)
+}
+
 /// Dépôt en attente (réseau injoignable, boîte pleine, ou boîte pas encore passée à la nouvelle époque).
 pub(super) struct Outgoing {
     pub(super) card: MemberCard,
@@ -107,6 +137,14 @@ pub(super) struct Outgoing {
     pub(super) seed: Zeroizing<[u8; SEED_LEN]>,
     /// Essais refusés déjà faits.
     pub(super) tries: u8,
+}
+
+/// Photo ou vocal envoyé, gardé jusqu'à ce que le facteur ait pris tous ses blocs (RT-38).
+pub(super) struct KeptMedia {
+    /// Blocs déjà chiffrés (MLS), communs à tous les membres : toujours [`GROUP_MEDIA_DEPOSITS`].
+    pub(super) frames: Vec<Vec<u8>>,
+    /// Boîtes à servir, dans l'ordre, et nombre de blocs déjà pris pour chacune.
+    pub(super) waiting: Vec<(MemberCard, u8)>,
 }
 
 /// État local d'un groupe.
@@ -146,6 +184,8 @@ pub(super) struct GroupState {
     /// Tant que cet instant n'est pas passé, les boîtes des membres figurent dans la table du facteur
     /// (envoi étalé en cours) ; 0 : elles n'y figurent pas.
     pub(super) spread_until: u64,
+    /// Photos et vocaux pas encore confiés en entier au facteur, dans l'ordre d'envoi.
+    pub(super) kept: Vec<KeptMedia>,
 }
 
 /// Photo ou vocal reçu en partie.
@@ -328,6 +368,15 @@ impl Groups {
             }
             w.u32(st.ephemeral);
             w.u64(st.spread_until);
+            w.len(st.kept.len())?;
+            for m in &st.kept {
+                write_list(w, &m.frames)?;
+                w.len(m.waiting.len())?;
+                for (card, next) in &m.waiting {
+                    w.bytes(&card.encode()?)?;
+                    w.u8(*next);
+                }
+            }
         }
         w.len(self.pending.len())?;
         for p in &self.pending {
@@ -450,6 +499,11 @@ impl Groups {
                 return Err(Error::Corrupted);
             }
             let spread_until = r.u64()?;
+            let kept = if r.version() >= KEPT_MEDIA_VERSION {
+                read_kept(r)?
+            } else {
+                Vec::new()
+            };
             let state = GroupState {
                 mls,
                 signer,
@@ -467,6 +521,7 @@ impl Groups {
                 incoming,
                 ephemeral,
                 spread_until,
+                kept,
             };
             if out.groups.insert(id, state).is_some() {
                 return Err(Error::Corrupted);

@@ -16,10 +16,11 @@ use crate::messenger::{
 };
 use crate::queue::seal_blob;
 
+use super::card::member_cards;
 use super::frames::{noise_frame, split_frames};
-use super::state::{GroupIncoming, GroupState, Groups};
+use super::state::{GroupIncoming, GroupState, Groups, KeptMedia};
 use super::transport::{Target, epoch_targets, fan_out_frames};
-use super::{GROUP_MEDIA_DEPOSITS, GroupId, MAX_GROUP_MEDIA_LEN, SPREAD_SECS};
+use super::{GROUP_MEDIA_DEPOSITS, GroupId, MAX_GROUP_MEDIA_LEN, MAX_KEPT_MEDIA, SPREAD_SECS};
 
 /// Seuls une photo ou un message vocal, dans la limite de taille, entrent dans un groupe.
 pub(super) fn media_allowed(info: &AttachmentInfo) -> bool {
@@ -77,13 +78,19 @@ impl GroupState {
     pub(super) fn expire_media(&mut self, now: u64) {
         self.incoming
             .retain(|i| now < i.since.saturating_add(SPREAD_SECS));
-        if now >= self.spread_until {
+        // Un média gardé ici part encore : les boîtes restent confiées au facteur.
+        if now >= self.spread_until && self.kept.is_empty() {
             self.spread_until = 0;
         }
     }
 }
 
 impl Groups {
+    /// Vrai si un média est gardé ici, pas encore confié en entier au facteur.
+    pub(crate) fn has_kept_media(&self) -> bool {
+        self.groups.values().any(|s| !s.kept.is_empty())
+    }
+
     /// Boîtes des autres membres à confier au facteur, pour les groupes où un envoi étalé est en cours : la
     /// boîte actuelle de chacun et, s'il a déménagé, la précédente (il la relève encore).
     pub(crate) fn spread_entries(&self) -> Vec<pm_courier::SendEntry> {
@@ -176,6 +183,19 @@ impl Messenger {
         group: &GroupId,
         out: &OutgoingAttachment<'_>,
     ) -> Result<SentAttachment> {
+        self.send_group_attachment_recorded(link, group, out, |m, link, _| link.checkpoint(m))
+    }
+
+    /// [`Self::send_group_attachment`], avec un enregistrement par l'appelant (état et historique
+    /// ensemble) comme dans [`Messenger::send_recorded`]. Avec un lien qui garde les messages, le média
+    /// reste dans l'état jusqu'à ce que le facteur ait pris chacun de ses blocs (RT-38).
+    pub fn send_group_attachment_recorded(
+        &mut self,
+        link: &mut dyn RelayLink,
+        group: &GroupId,
+        out: &OutgoingAttachment<'_>,
+        record: impl FnOnce(&Self, &mut dyn RelayLink, &SentAttachment) -> Result<()>,
+    ) -> Result<SentAttachment> {
         let groups = &mut self.groups;
         let state = groups.groups.get_mut(group).ok_or(Error::NotFound)?;
         let (sent, parts) = prepare_attachment(out, state.ephemeral)?;
@@ -186,7 +206,7 @@ impl Messenger {
         let targets = epoch_targets(&state.mls, &groups.provider, &state.moved, &[own])?;
         let boxes: Vec<SendId> = targets.iter().map(|(card, _)| card.send_id).collect();
         let room = link.spread_room(&boxes)?;
-        if room.is_some_and(|n| n < GROUP_MEDIA_DEPOSITS) {
+        if room.is_some_and(|n| n < GROUP_MEDIA_DEPOSITS) || state.kept.len() >= MAX_KEPT_MEDIA {
             return Err(Error::TooManyPending);
         }
         let mut frames = Vec::with_capacity(GROUP_MEDIA_DEPOSITS);
@@ -204,19 +224,75 @@ impl Messenger {
             return Err(Error::Crypto);
         }
         frames.resize_with(GROUP_MEDIA_DEPOSITS, noise_frame);
-        // Clés de message avancées : état enregistré avant que quoi que ce soit ne parte (RT-11).
-        link.checkpoint(self)?;
         if room.is_none() {
+            record(self, link, &sent)?;
             let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
             fan_out_frames(link, &mut state.outbox, &state.previous, &targets, &frames)?;
             return Ok(sent);
         }
-        for (card, _) in &targets {
-            for frame in &frames {
-                let blob = seal_blob(&card.queue_key, &card.send_id, frame)?;
-                link.spread(&card.send_id, blob)?;
+        state.kept.push(KeptMedia {
+            frames,
+            waiting: targets.into_iter().map(|(card, _)| (card, 0)).collect(),
+        });
+        // Clés de message avancées : état enregistré avant que quoi que ce soit ne parte (RT-11).
+        let done = match record(self, link, &sent) {
+            Ok(()) => self.flush_kept_media(link, group),
+            Err(e) => {
+                self.forget_last_media(group);
+                return Err(e);
             }
+        };
+        if done.is_err() && !link.keeps_unsent() {
+            self.forget_last_media(group);
+            done?;
         }
         Ok(sent)
+    }
+
+    fn forget_last_media(&mut self, group: &GroupId) {
+        if let Some(state) = self.groups.groups.get_mut(group) {
+            state.kept.pop();
+        }
+    }
+
+    /// Confie au facteur les médias gardés de ce groupe, dans l'ordre ; s'arrête au premier refus sans rien
+    /// perdre. La boîte d'un membre parti entre-temps est oubliée.
+    fn flush_kept_media(&mut self, link: &mut dyn RelayLink, group: &GroupId) -> Result<()> {
+        let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
+        let own = state.mls.own_leaf_index();
+        let mut known: Vec<SendId> = member_cards(&state.mls, &state.moved, &[own])
+            .iter()
+            .map(|card| card.send_id)
+            .collect();
+        known.extend(state.former.iter().map(|(_, card)| card.send_id));
+        while let Some(media) = state.kept.first_mut() {
+            while let Some((card, next)) = media.waiting.first_mut() {
+                if known.contains(&card.send_id) {
+                    for frame in media.frames.iter().skip(usize::from(*next)) {
+                        let blob = seal_blob(&card.queue_key, &card.send_id, frame)?;
+                        link.spread(&card.send_id, blob)?;
+                        *next = next.saturating_add(1);
+                    }
+                }
+                media.waiting.remove(0);
+            }
+            state.kept.remove(0);
+        }
+        Ok(())
+    }
+
+    /// [`Self::flush_kept_media`] pour tous les groupes (relève, entretien).
+    pub(super) fn flush_all_kept_media(&mut self, link: &mut dyn RelayLink) {
+        let waiting = |s: &GroupState| !s.kept.is_empty();
+        let ids: Vec<GroupId> = self
+            .groups
+            .groups
+            .iter()
+            .filter(|(_, s)| waiting(s))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.flush_kept_media(link, &id);
+        }
     }
 }

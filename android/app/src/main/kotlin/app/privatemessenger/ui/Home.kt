@@ -173,6 +173,7 @@ internal fun ChatsScreen(model: AppModel) {
                         }
                         ThreatBanner(model)
                         BatteryBanner(model)
+                        KeptBanner(model)
                         val search = remember { FieldHandle() }
                         IncognitoField(search, stringResource(R.string.chats_search_hint), "search", icon = AppIcons.Search, round = true) {
                             model.searchFor(it.toString())
@@ -480,6 +481,12 @@ private fun IntroductionRow(model: AppModel, intro: IntroductionView) {
 }
 
 /** Rappel affiché partout où l'on écrit dans un groupe, tant que les textes de groupe partent immédiatement. */
+/** Envois pas encore confiés au service en arrière-plan : à ne pas renvoyer (RT-38). */
+@Composable
+internal fun KeptBanner(model: AppModel) {
+    if (model.keptHere) Notice(stringResource(R.string.kept_here), "kept-here", alert = true)
+}
+
 @Composable
 internal fun GroupsLessDiscreet() = Notice(stringResource(R.string.groups_less_discreet), "groups-less-discreet", alert = true)
 

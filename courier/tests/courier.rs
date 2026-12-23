@@ -2029,3 +2029,97 @@ fn rt37_a_confirmation_only_covers_what_the_state_held() {
     }
     assert_eq!(drain(&mut net, &q).len(), 1);
 }
+
+// --- RT-38 : l'envoi, stockage plein ---
+
+fn put(c: &mut Courier, net: &mut FakeNet, q: &Queue, b: u8, now: u64) -> Vec<u8> {
+    let request = Request::Enqueue {
+        send_id: q.send_id,
+        blob: blob(b),
+    };
+    c.handle(net, &request.encode().unwrap(), now)
+}
+
+/// Écriture manquée : le blob est rendu (« réessayer plus tard ») et n'est plus gardé ici ; ceux d'avant
+/// restent. Écriture réussie : la réponse ne change pas.
+#[test]
+fn rt38_a_blob_that_is_not_written_is_handed_back() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, table(Mode::Discreet, &[], &[&q]), 0);
+    let ok = put(&mut c, &mut net, &q, 1, 0);
+    assert_eq!(Reply::decode(&c.settle(ok, true)).unwrap(), Reply::Ok);
+    // Même contenu qu'un blob déjà accepté : seul le dernier est rendu.
+    let ok = put(&mut c, &mut net, &q, 1, 0);
+    assert_eq!(c.pending_len(), 2);
+    c.take_dirty();
+    assert_eq!(Reply::decode(&c.settle(ok, false)).unwrap(), Reply::Full);
+    assert_eq!(c.pending_len(), 1);
+    assert!(c.take_dirty(), "l'état à écrire a changé");
+    // Une seule fois : la réponse d'une autre demande n'est jamais touchée.
+    let empty = Reply::Empty.encode().unwrap();
+    assert_eq!(c.settle(empty.clone(), false), empty);
+    assert_eq!(c.pending_len(), 1);
+    put(&mut c, &mut net, &q, 2, 0);
+    let room = Request::Room { send_id: q.send_id };
+    let answer = c.handle(&mut net, &room.encode().unwrap(), 0);
+    assert_eq!(c.settle(answer.clone(), false), answer);
+    assert_eq!(c.pending_len(), 2);
+}
+
+/// Rapide : le blob est déjà parti quand l'écriture échoue. Le rendre le ferait envoyer deux fois.
+#[test]
+fn rt38_a_blob_already_deposited_is_not_handed_back() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let mut c = Courier::new();
+    set(&mut c, &mut net, table(Mode::Fast, &[], &[&q]), 0);
+    let ok = put(&mut c, &mut net, &q, 1, 0);
+    c.tick(&mut net, 0);
+    assert_eq!(c.pending_len(), 0);
+    assert_eq!(Reply::decode(&c.settle(ok, false)).unwrap(), Reply::Ok);
+}
+
+/// Changement de file : les blobs rendus au principal restent dans l'état jusqu'à la table suivante, sans
+/// jamais être déposés d'ici. S'il a été arrêté avant de les enregistrer, la table contient encore
+/// l'ancienne file et ils reprennent leur place ; sinon elle ne la contient plus et ils sont détruits.
+#[test]
+fn rt38_blobs_taken_back_survive_until_the_next_table() {
+    let mut net = FakeNet::new();
+    let (q, new) = (queue(&mut net, 1), queue(&mut net, 2));
+    for kill in [false, true] {
+        let mut c = Courier::new();
+        set(&mut c, &mut net, table(Mode::Fast, &[], &[&q]), 0);
+        for b in 1..=3 {
+            put(&mut c, &mut net, &q, b, 0);
+        }
+        let take = || Request::TakePending { send_id: q.send_id };
+        let all = vec![blob(1), blob(2), blob(3)];
+        assert_eq!(c.apply(&mut net, take(), 0), Reply::Blobs(all.clone()));
+        assert_eq!(c.pending_len(), 0);
+        net.seen.clear();
+        for hour in 0..3 {
+            c.tick(&mut net, hour * H);
+        }
+        assert!(net.seen.is_empty(), "rien n'est déposé : {:?}", net.seen);
+        // Les places restent comptées : l'état écrit reste relisible.
+        let room = c.apply(&mut net, Request::Room { send_id: q.send_id }, 0);
+        let left = u16::try_from(MAX_PENDING_PER_QUEUE - 3).unwrap();
+        assert!(matches!(room, Reply::Room { queue, .. } if queue == left));
+        put(&mut c, &mut net, &q, 4, 0);
+        if kill {
+            c = Courier::load(&c.save().unwrap(), 0).unwrap();
+            assert_eq!(c.pending_len(), 4);
+        }
+        // Même table : le principal n'a rien enregistré.
+        set(&mut c, &mut net, table(Mode::Fast, &[], &[&q]), 0);
+        assert_eq!(c.next_in_ms(0), Some(0), "ils repartent");
+        let again = [all, vec![blob(4)]].concat();
+        assert_eq!(c.apply(&mut net, take(), 0), Reply::Blobs(again));
+        // Nouvelle file : l'ancienne est oubliée, et les blobs avec elle.
+        set(&mut c, &mut net, table(Mode::Fast, &[], &[&new]), 0);
+        let state = Courier::load(&c.save().unwrap(), 0).unwrap();
+        assert_eq!(state.pending_len(), 0);
+    }
+}

@@ -92,6 +92,8 @@ const MAX_PREVIOUS: usize = PAST_SEED_EPOCHS * MAX_GROUP_MEMBERS;
 /// Dépôts d'une photo ou d'un message vocal dans la boîte de chaque membre : toujours ce nombre (en-tête,
 /// blocs, puis blocs factices), pour que le relais n'apprenne rien de la taille (RT-24).
 pub const GROUP_MEDIA_DEPOSITS: usize = 32;
+/// Médias gardés par groupe faute d'avoir pu être confiés au facteur ; au-delà, un nouvel envoi est refusé.
+const MAX_KEPT_MEDIA: usize = 4;
 /// Taille maximale d'une photo ou d'un message vocal de groupe, métadonnées retirées.
 pub const MAX_GROUP_MEDIA_LEN: usize = (GROUP_MEDIA_DEPOSITS - 1) * CHUNK_LEN;
 /// Durée pendant laquelle les boîtes des membres restent confiées au facteur après un envoi étalé, et

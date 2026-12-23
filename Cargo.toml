@@ -15,6 +15,8 @@ publish = false
 unsafe_code = "forbid"
 missing_docs = "deny"
 unused_must_use = "deny"
+# `cfg(fuzzing)` est posé par `cargo fuzz` ; toute autre condition inconnue reste une erreur.
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
 rust_2018_idioms = { level = "deny", priority = -1 }
 
 [workspace.lints.clippy]

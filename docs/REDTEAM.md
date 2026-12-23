@@ -45,6 +45,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-34 | Deux premières ouvertures de coffre simultanées dans un même processus : l'une échouait parfois | basse (aucune donnée exposée ; l'application n'ouvre qu'un coffre) | corrigé | `core/src/store.rs::rt34_vaults_are_opened_one_at_a_time` |
+| RT-38 | Stockage plein puis arrêt du facteur : un message affiché comme envoyé n'avait jamais été écrit, il ne partait pas | moyenne (perte d'un message envoyé) | corrigé | `ffi/tests/lost_send.rs::rt38_*` |
 | RT-37 | Stockage plein puis arrêt du facteur : un message acquitté auprès du relais n'avait jamais été écrit, il était perdu | moyenne (perte d'un message reçu) | corrigé | `courier/tests/courier.rs::rt37_a_message_is_never_acknowledged_before_it_is_written` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -717,6 +718,31 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
 
+### RT-38 — Stockage plein puis facteur tué : un message envoyé était perdu (moyenne, corrigé)
+
+- **Constat** : le facteur répondait « pris » avant d'avoir écrit le message. L'application l'affichait alors comme envoyé
+  et n'en gardait aucune copie à déposer. Stockage plein, puis facteur tué : le message ne partait jamais, sans rien dire.
+- **Correction** : l'application enregistre, en une seule écriture du coffre, l'historique et les messages chiffrés à
+  confier. Elle les confie ensuite. Le facteur ne répond « pris » qu'une fois son état écrit ; sinon il rend le message, et
+  l'application le garde et le représente à chaque passage. Les morceaux d'une photo sont enregistrés tous ensemble.
+- **Aucun doublon** : c'est le même message chiffré qui est représenté. Le contact ne peut le déchiffrer qu'une fois.
+- **Même défaut ailleurs, corrigé** : lors d'un changement de file, les messages repris au facteur n'étaient plus nulle part
+  jusqu'à la table suivante. Le facteur les garde jusque-là. Ceux au-delà de la limite ne sont plus jetés.
+- **Rien ne change sur le réseau** ni dans le format entre l'application et le facteur. Le format de l'état dans le coffre
+  passe de 13 à 14 ; un coffre d'avant s'ouvre, essayé avec un vrai fichier créé par l'ancien code.
+- **Avertissement** dans l'application tant qu'un message n'a pas pu être confié : « ne le renvoyez pas ».
+- **Tests** : `ffi/tests/lost_send.rs` (7), `courier/tests/courier.rs::rt38_*` (3),
+  `FacteurTest.rt38_the_answer_waits_for_the_storage_and_says_what_happened`,
+  `DesignTest.messages_kept_in_the_app_are_announced_until_they_leave`.
+- **Reste** :
+  - un **texte de groupe** ne passe pas par le facteur. Sans réseau, il est gardé pour plus tard **et** une erreur s'affiche :
+    l'utilisateur peut le renvoyer, et le groupe le reçoit deux fois. Plus ancien, non corrigé, à décider ;
+  - si le facteur meurt juste pendant qu'il rend les messages d'une file qui change, ceux qui y attendaient sont perdus (L4 de la
+    relecture indépendante) ;
+  - un message resté dans l'application repart seulement quand elle est ouverte ;
+  - si le stockage du coffre est plein lui aussi, l'envoi est refusé avec une erreur : rien n'est affiché comme envoyé ;
+  - non essayé sur un vrai téléphone au stockage plein.
+
 ### RT-37 — Stockage plein : un message acquitté sans avoir été écrit (moyenne, corrigé)
 
 (RT-35 et RT-36 : relectures d'obfs4 et du coffre leurre, sur leurs branches.)
@@ -729,9 +755,8 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
   rend le même message, déjà prévu depuis M1.
 - **Tests** : `rt37_a_message_is_never_acknowledged_before_it_is_written` (vu en échec),
   `rt37_a_confirmation_only_covers_what_the_state_held`, `rt37_the_courier_is_told_whether_its_state_reached_the_storage`.
-- **Reste** : l'envoi. Un message confié au facteur dont l'état ne peut pas être écrit part si le facteur continue, mais
-  se perd s'il est tué avant. La synchronisation du dossier après le renommage est faite au mieux. Non essayé sur un
-  vrai téléphone au stockage plein.
+- **Reste** : l'envoi, corrigé depuis (RT-38). La synchronisation du dossier après le renommage est faite au mieux. Non essayé
+  sur un vrai téléphone au stockage plein.
 
 ### RT-34 — Deux coffres ouverts ensemble au démarrage : l'un échoue parfois (basse, corrigé)
 
