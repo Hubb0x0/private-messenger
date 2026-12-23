@@ -280,6 +280,17 @@ Jamais exécuté sur appareil, et **jamais connecté à un vrai pont**. À véri
 3. Pont inexistant (adresse injoignable) : Tor ne démarre pas, **aucune** connexion directe n'apparaît
    dans la capture ; « Retirer les ponts » rétablit la connexion ordinaire.
 4. Redémarrage du téléphone avec des ponts enregistrés : la première connexion passe déjà par le pont.
+
+### Ponts obfs4
+
+Avec une vraie ligne obfs4 (par exemple demandée à `bridges.torproject.org` depuis un autre appareil) :
+
+1. La coller : l'écran affiche « Ponts en service : 1 » et Tor se connecte. `adb shell ps -A | grep pm_obfs4` montre un
+   processus de plus.
+2. Capture réseau : uniquement l'adresse du pont.
+3. `adb shell cat /proc/<pid>/status | grep -E "Seccomp|NoNewPrivs"` : `Seccomp: 2`, `NoNewPrivs: 1`.
+4. Retirer le pont : le processus disparaît. Forcer l'arrêt de l'application : il disparaît aussi.
+5. Tuer le seul processus `pm_obfs4` : aucune connexion directe n'apparaît.
 5. Ligne obfs4 collée : refus avec message clair, rien ne change.
 
 ## 15. Ancienne copie du coffre (tout coder en local, B6)

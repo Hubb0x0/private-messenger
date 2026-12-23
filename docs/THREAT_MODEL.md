@@ -516,9 +516,8 @@ Ce que la sauvegarde protège et ne protège pas :
   Un observateur qui se contente de comparer les adresses jointes à cette liste ne voit plus « Tor » ;
   un blocage par liste d'adresses est contourné.
 - **Ce que cela n'apporte pas** : le trafic vers un pont simple **n'est pas déguisé** ; une inspection
-  du trafic (forme de la poignée de main TLS de Tor, taille des cellules) le reconnaît. Seuls les
-  transports enfichables (obfs4…) y répondent ; ils ne sont pas pris en charge (décision du
-  propriétaire : étape 1 seulement).
+  du trafic (forme de la poignée de main TLS de Tor, taille des cellules) le reconnaît. Les ponts obfs4
+  y répondent en partie (section suivante).
 - **Le pont connaît l'adresse IP de l'utilisateur**, comme toute entrée de Tor ; il ne voit ni les
   relais de messagerie joints ni le contenu. Un pont tenu par l'adversaire sait donc que cette adresse
   utilise Tor, et quand.
@@ -535,6 +534,33 @@ Ce que la sauvegarde protège et ne protège pas :
 - **Non vérifié** : aucune connexion réelle par un pont n'a été faite (ni ici, ni sur émulateur, ni sur
   téléphone) ; seuls l'analyse des lignes, la construction du client Arti hors ligne et le parcours du
   réglage sont testés.
+
+## Ponts obfs4 (partie 2, module 2)
+
+Désactivés tant que l'utilisateur ne colle pas de ligne `obfs4`. Leur programme (`pm-obfs4`, écrit en Go) est livré
+dans l'APK ; Tor le lance dans un processus à part.
+
+- **Ce que cela apporte** : le trafic vers le pont ressemble à des octets aléatoires ; une inspection qui cherche la
+  forme de Tor ne la trouve plus. Un sondeur qui se connecte au pont sans connaître son `cert` n'obtient rien.
+- **Ce que cela n'apporte pas** : « aléatoire » est en soi une signature. Un réseau qui ne laisse passer que des
+  protocoles connus bloque obfs4. Le volume et l'heure du trafic restent visibles. Le pont connaît l'adresse IP.
+- **Ce qu'un attaquant y gagne** : un second programme qui lit des octets venus du réseau. S'il est compromis :
+
+| Il peut | Il ne peut pas |
+|---|---|
+| Voir le trafic Tor déjà chiffré, son volume et son rythme | Lire un message, une clé, le coffre ou l'état du facteur : aucun fichier ne s'ouvre |
+| Se connecter ailleurs en TCP, donc révéler l'IP à un complice | Lancer un programme, créer un processus, charger du code |
+| Cesser de fonctionner | Provoquer une connexion directe à Tor : le facteur n'en fait jamais avec des ponts |
+| | Lire la mémoire du facteur, le déboguer ou lui envoyer un signal |
+
+- **Comment** : filtre seccomp en liste d'autorisation, posé avant toute lecture du réseau ; `NO_NEW_PRIVS` ; mémoire
+  non lisible par les autres processus ; aucun descripteur hérité. S'il ne peut pas se protéger, il s'arrête.
+- **Ce qui reste** : même identifiant Android que l'application (Android ne donne d'identifiant isolé qu'à ses propres
+  services) : la séparation repose sur le filtre. Il écoute sur un port local : une autre application du téléphone
+  peut voir que ce port est ouvert, donc deviner l'usage d'un pont obfs4 ; elle ne peut pas s'en servir sans l'un des
+  jetons aléatoires des ponts.
+- **Non vérifié** : lancement et filtre sur un vrai téléphone ; vrai pont public. L'essai de bout en bout utilise le
+  vrai Tor (Arti), le vrai programme et un vrai serveur obfs4, tous sur cette machine.
 
 ## Retour à une ancienne copie du coffre (B6, RT-14)
 

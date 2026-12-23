@@ -574,12 +574,12 @@ class FakeCourier : CourierControl {
 
     override fun torReady() = torReady
 
-    /** Ponts reçus par le faux facteur ; un texte contenant « obfs4 » est refusé, comme le vrai. */
+    /** Ponts reçus par le faux facteur ; un texte contenant « snowflake » est refusé, comme le vrai. */
     val bridges = mutableListOf<String>()
     var bridgeCount = 0
 
     override fun setBridges(text: String): Int? {
-        if ("obfs4" in text) return null
+        if ("snowflake" in text) return null
         bridges += text
         bridgeCount = text.lines().count { it.isNotBlank() }
         return bridgeCount

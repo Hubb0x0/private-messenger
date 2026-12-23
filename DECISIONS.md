@@ -2374,3 +2374,37 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   ni dans le relais. Alternatives : écrire un encodeur (code de plus à vérifier) ; un paquet Python (installation plus lourde).
 - `scripts/pc-power.sh` lit l'alimentation et la veille, sans rien régler. Ce qui est illisible est annoncé, pas supposé bon.
 - L'APK d'essai est remis hors de Git, signé avec une clé de debug jetable : il ne sert qu'aux essais.
+
+## Ponts obfs4 (partie 2, module 2, 2026-12-22)
+
+- **Pas `lyrebird` lui-même** : son programme principal embarque Snowflake, donc WebRTC (règle 11), et des clients
+  de services en nuage. Nous écrivons un petit programme (`bridge-helper/`, environ 400 lignes) qui n'utilise que
+  son paquet obfs4. Aucune cryptographie de notre part : elle vient toute de ces bibliothèques.
+- **Pas la réécriture en Rust d'obfs4** : jeune et non auditée (étude P4_6).
+- **Règle D12** : le programme fait partie de l'APK et du build reproductible, son chemin est celui du dossier en
+  lecture seule d'Android ; rien n'est téléchargé. Il est lancé par Arti, pas par notre code. L'audit de l'APK refuse
+  tout autre exécutable, et celui-ci si son empreinte change. La règle semgrep nomme un fichier de test de plus
+  (`transport/tests/obfs4.rs`), jamais livré.
+- **Vérification de fuzzing corrigée (règle 6)** : `transport/fuzz/fuzz_targets/bridges.rs` exigeait que tout texte
+  contenant « obfs4 » demande le programme. Le fuzzing a trouvé un pont simple dont l'identité Ed25519 (texte base64)
+  contient ces cinq lettres : l'application le traite correctement, la vérification était fausse. Elle regarde maintenant
+  le mot qui désigne le transport, et l'entrée trouvée est un test permanent
+  (`a_plain_bridge_whose_identity_spells_obfs4_stays_a_plain_bridge`).
+- **Pas de mélange** de ponts simples et obfs4 : Tor pourrait choisir le simple, et le trafic ne serait plus déguisé.
+- **Pas de webtunnel ni de Snowflake** : le premier demande TLS et un nom de domaine (requête DNS hors de Tor), le
+  second WebRTC.
+- **Bibliothèques extraites à l'installation** (`useLegacyPackaging = true`) : seul moyen d'exécuter un programme livré.
+- **Go pur** (`CGO_ENABLED=0`) : le filtre seccomp ne doit pas dépendre des appels d'une bibliothèque C variable.
+
+| Dépendance | Version | Licence | Raison | Alternatives |
+|---|---|---|---|---|
+| Go (compilateur) | 1.26.10 | BSD-3-Clause | compile le programme | aucune : obfs4 maintenu n'existe qu'en Go |
+| `lyrebird` (paquets `transports/obfs4`, `common/socks5`…) | v0.0.0-20261217175654-0b5d00a0abb2 (0.10.2) | BSD-2/3-Clause ; parties issues d'autres auteurs, GPL-3 pour certaines, compatibles AGPL-3 | obfs4 maintenu par le projet Tor | réécriture Rust, non auditée |
+| `goptlib` | v1.6.0 | CC0 | dialogue avec Tor | l'écrire soi-même |
+| `filippo.io/edwards25519` | v1.2.0 | BSD-3-Clause | courbe d'obfs4 | aucune (indirecte) |
+| `gitlab.com/yawning/edwards25519-extra` | voir `go.sum` | BSD-3-Clause | Elligator2 d'obfs4 | aucune (indirecte) |
+| `dchest/siphash` | v1.2.3 | CC0 | longueurs masquées d'obfs4 | aucune (indirecte) |
+| `golang.org/x/crypto`, `x/sys` | v0.60.0, v0.50.0 | BSD-3-Clause | chiffrement d'obfs4, filtre seccomp | aucune |
+| `tor-ptmgr` et ses dépendances (option `pt-client` d'Arti) | voir `Cargo.lock` | MIT OU Apache-2.0 | lance et surveille le programme | écrire ce dialogue |
+
+`cargo audit` ne voit pas le Go : `govulncheck` et `go mod verify` font l'équivalent en CI.

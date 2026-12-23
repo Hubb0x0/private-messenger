@@ -10,10 +10,12 @@
 //!   privé de l'application.
 
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arti_client::config::{BoolOrAuto, BridgeConfigBuilder, TorClientConfigBuilder};
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{BoolOrAuto, BridgeConfigBuilder, CfgPath, TorClientConfigBuilder};
 use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
 use pm_proto::RelayAddress;
 use tor_rtcompat::PreferredRuntime;
@@ -24,35 +26,90 @@ use crate::{Connector, IsolationKey, Link, NetError, NetResult};
 pub const MAX_BRIDGES: usize = 8;
 /// Longueur maximale d'une ligne de pont (octets).
 pub const MAX_BRIDGE_LINE: usize = 512;
+/// Longueur du certificat d'un pont obfs4 : 52 octets en base64 sans remplissage.
+const OBFS4_CERT_LEN: usize = 70;
 /// Longueur maximale du texte des ponts (toutes lignes comprises).
 pub const MAX_BRIDGES_TEXT: usize = 4096;
 
-/// Ponts Tor **simples** (étape 1 de `docs/studies/P4_6_PONTS_TOR.md`) : des entrées de Tor absentes
-/// de la liste publique, jointes directement, sans transport enfichable (ni obfs4, ni Snowflake :
-/// aucun programme auxiliaire, aucune bibliothèque WebRTC). Liste vide : pas de pont.
+/// Ponts Tor (`docs/studies/P4_6_PONTS_TOR.md`) : des entrées de Tor absentes de la liste publique.
+/// Liste vide : pas de pont. Deux sortes, **jamais mélangées** (qui a besoin du déguisement ne doit pas
+/// se retrouver sur un pont qui ne déguise rien) :
 ///
-/// L'analyse des lignes est celle d'Arti (`BridgeConfigBuilder`) ; ce type n'ajoute que des bornes.
-/// `Debug` ne montre que le nombre de ponts (une adresse de pont ne va jamais dans un journal).
+/// - **simples**, joints directement ;
+/// - **obfs4**, joints à travers le programme `pm-obfs4` (`bridge-helper/`), dans son propre processus,
+///   qui déguise le trafic. Aucun autre transport : Snowflake repose sur WebRTC (règle 11).
+///
+/// L'analyse des lignes est celle d'Arti (`BridgeConfigBuilder`) ; ce type ajoute des bornes et la forme
+/// exacte des arguments d'obfs4. `Debug` ne montre que le nombre de ponts (une adresse de pont ne va
+/// jamais dans un journal).
 #[derive(Clone, Default)]
-pub struct Bridges(Vec<BridgeConfigBuilder>);
+pub struct Bridges {
+    lines: Vec<BridgeConfigBuilder>,
+    /// Empreintes des ponts obfs4 (une par ligne), vide pour des ponts simples.
+    tokens: Vec<String>,
+}
+
+/// Empreinte d'un pont obfs4, seule donnée passée en argument au programme auxiliaire : il ne joint que
+/// les ponts dont il a l'empreinte. Même calcul dans `bridge-helper/main.go`, `bridgeToken`.
+fn bridge_token(addr: SocketAddr, cert: &str, iat: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        IpAddr::V6(ip) => ip,
+    };
+    let mut h = Sha256::new();
+    h.update(b"pm-obfs4/1\n");
+    h.update(ip.octets());
+    h.update(addr.port().to_be_bytes());
+    h.update(cert);
+    h.update(b"\n");
+    h.update(iat);
+    h.finalize().iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// Lit `adresse:port empreinte cert=… iat-mode=…` (ce qui suit le mot `obfs4`) : exactement ces quatre
+/// éléments, dans cet ordre.
+fn obfs4_token(rest: &str) -> NetResult<String> {
+    let mut words = rest.split_ascii_whitespace();
+    let mut next = || words.next().ok_or(NetError);
+    let addr: SocketAddr = next()?.parse().map_err(|_| NetError)?;
+    let _fingerprint = next()?;
+    let cert = next()?.strip_prefix("cert=").ok_or(NetError)?;
+    let iat = next()?.strip_prefix("iat-mode=").ok_or(NetError)?;
+    if words.next().is_some()
+        || cert.len() != OBFS4_CERT_LEN
+        || !cert
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+        || !matches!(iat, "0" | "1" | "2")
+    {
+        return Err(NetError);
+    }
+    Ok(bridge_token(addr, cert, iat))
+}
 
 impl std::fmt::Debug for Bridges {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Bridges({})", self.0.len())
+        write!(f, "Bridges({})", self.lines.len())
     }
 }
 
 impl Bridges {
-    /// Lit des lignes de pont (`adresse:port empreinte`, une par ligne ; lignes vides ignorées ; le mot
-    /// `Bridge` en tête est toléré). Refuse : texte ou ligne trop longs, plus de [`MAX_BRIDGES`] ponts,
-    /// ligne qu'Arti n'accepte pas, **tout transport enfichable** (`obfs4 …`, `snowflake …`).
+    /// Lit des lignes de pont (`adresse:port empreinte`, ou `obfs4 adresse:port empreinte cert=…
+    /// iat-mode=…` ; une par ligne ; lignes vides ignorées ; le mot `Bridge` en tête est toléré).
+    /// Refuse : texte ou ligne trop longs, plus de [`MAX_BRIDGES`] ponts, ligne qu'Arti n'accepte pas,
+    /// **tout autre transport** (`snowflake …`, `webtunnel …`), mélange de ponts simples et obfs4.
     pub fn parse(text: &str) -> NetResult<Self> {
         if text.len() > MAX_BRIDGES_TEXT {
             return Err(NetError);
         }
-        let mut out = Vec::new();
+        let mut out = Self::default();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if line.len() > MAX_BRIDGE_LINE || out.len() >= MAX_BRIDGES {
+            if line.len() > MAX_BRIDGE_LINE || out.lines.len() >= MAX_BRIDGES {
                 return Err(NetError);
             }
             let line = line
@@ -60,24 +117,35 @@ impl Bridges {
                 .or_else(|| line.strip_prefix("bridge "))
                 .unwrap_or(line)
                 .trim_start();
-            // Étape 1 : la ligne commence par une adresse (un chiffre, ou `[` pour IPv6), jamais par
-            // un nom de transport. Sans l'option `pt-client`, Arti les refuserait aussi.
-            if !line.starts_with(|c: char| c.is_ascii_digit() || c == '[') {
+            if let Some(rest) = line.strip_prefix("obfs4 ") {
+                out.tokens.push(obfs4_token(rest)?);
+            } else if !line.starts_with(|c: char| c.is_ascii_digit() || c == '[') {
+                // Un pont simple commence par une adresse (un chiffre, ou `[` pour IPv6), jamais par
+                // un nom de transport.
                 return Err(NetError);
             }
-            out.push(line.parse::<BridgeConfigBuilder>().map_err(|_| NetError)?);
+            out.lines
+                .push(line.parse::<BridgeConfigBuilder>().map_err(|_| NetError)?);
         }
-        Ok(Self(out))
+        if !out.tokens.is_empty() && out.tokens.len() != out.lines.len() {
+            return Err(NetError);
+        }
+        Ok(out)
+    }
+
+    /// Vrai si ces ponts ont besoin du programme `pm-obfs4`.
+    pub fn need_helper(&self) -> bool {
+        !self.tokens.is_empty()
     }
 
     /// Nombre de ponts.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.lines.len()
     }
 
     /// Vrai s'il n'y a aucun pont (connexion ordinaire à Tor).
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.lines.is_empty()
     }
 }
 
@@ -90,6 +158,8 @@ pub struct TorDirs {
     pub cache: PathBuf,
     /// Ponts ; vide par défaut.
     pub bridges: Bridges,
+    /// Programme `pm-obfs4` ; absent par défaut (les ponts obfs4 sont alors refusés).
+    pub obfs4_helper: Option<PathBuf>,
 }
 
 impl TorDirs {
@@ -99,6 +169,7 @@ impl TorDirs {
             state: base.join("tor-state"),
             cache: base.join("tor-cache"),
             bridges: Bridges::default(),
+            obfs4_helper: None,
         }
     }
 
@@ -106,6 +177,13 @@ impl TorDirs {
     #[must_use]
     pub fn with_bridges(mut self, bridges: Bridges) -> Self {
         self.bridges = bridges;
+        self
+    }
+
+    /// Les mêmes dossiers, avec ce programme pour les ponts obfs4.
+    #[must_use]
+    pub fn with_obfs4_helper(mut self, helper: Option<PathBuf>) -> Self {
+        self.obfs4_helper = helper;
         self
     }
 }
@@ -136,9 +214,20 @@ impl TorConnector {
             // Ponts exigés : jamais de repli silencieux vers une connexion directe à Tor (c'est
             // justement ce que l'utilisateur veut cacher ou ce qui est bloqué).
             builder.bridges().enabled(BoolOrAuto::Explicit(true));
-            for bridge in &dirs.bridges.0 {
+            for bridge in &dirs.bridges.lines {
                 builder.bridges().bridges().push(bridge.clone());
             }
+        }
+        if dirs.bridges.need_helper() {
+            // Lancé par Arti à la première connexion, dans son propre processus. S'il manque ou échoue,
+            // aucune connexion n'est faite.
+            let path = dirs.obfs4_helper.as_ref().ok_or(NetError)?;
+            let mut transport = TransportConfigBuilder::default();
+            transport
+                .protocols(vec!["obfs4".parse().map_err(|_| NetError)?])
+                .path(CfgPath::new_literal(path))
+                .arguments(dirs.bridges.tokens.clone());
+            builder.bridges().transports().push(transport);
         }
         let config = builder.build().map_err(|_| NetError)?;
         let client = TorClient::builder()
@@ -250,7 +339,7 @@ mod tests {
     #[test]
     fn pluggable_transports_garbage_and_excess_are_refused() {
         for bad in [
-            // Transports enfichables : hors périmètre (étape 1 seulement ; Snowflake = WebRTC, règle 11).
+            // Autres transports (Snowflake = WebRTC, règle 11), et obfs4 mal formé.
             "obfs4 192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8 cert=abc iat-mode=0",
             "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72",
             "Bridge obfs4 192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8",
@@ -268,6 +357,73 @@ mod tests {
         let long = format!("{A}{}", " ".repeat(MAX_BRIDGE_LINE));
         assert!(Bridges::parse(&format!("x{long}")).is_err());
         assert!(Bridges::parse(&"\n".repeat(MAX_BRIDGES_TEXT + 1)).is_err());
+    }
+
+    const CERT: &str = "ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw";
+
+    fn obfs4(args: &str) -> String {
+        format!("obfs4 192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8 {args}")
+    }
+
+    /// Trouvé par le fuzzing : les lettres « obfs4 » dans l'identité Ed25519 d'un pont simple n'en font pas
+    /// un pont obfs4. C'est le premier mot de la ligne qui décide.
+    #[test]
+    fn a_plain_bridge_whose_identity_spells_obfs4_stays_a_plain_bridge() {
+        let line = "192.0.2.66:440 8C00000DFE4046ABobfs4196674008CB52092CE4408 \
+                    8C00000DFE0046ABCDFAD282388756CB520C29E8";
+        let b = Bridges::parse(line).unwrap();
+        assert!(b.len() == 1 && !b.need_helper());
+    }
+
+    #[test]
+    fn obfs4_lines_are_accepted_in_their_exact_form_only() {
+        let good = obfs4(&format!("cert={CERT} iat-mode=0"));
+        let b = Bridges::parse(&format!("Bridge {good}\n{good}")).unwrap();
+        assert!(b.len() == 2 && b.need_helper());
+        assert!(!Bridges::parse(A).unwrap().need_helper());
+        for iat in ["1", "2"] {
+            assert!(Bridges::parse(&obfs4(&format!("cert={CERT} iat-mode={iat}"))).is_ok());
+        }
+        for bad in [
+            format!("cert={CERT}"),
+            "iat-mode=0".to_owned(),
+            format!("iat-mode=0 cert={CERT}"),
+            format!("cert={CERT} iat-mode=3"),
+            format!("cert={CERT} iat-mode=0 x=y"),
+            format!("cert={CERT}A iat-mode=0"),
+            format!("cert={} iat-mode=0", CERT.replace('+', ";")),
+        ] {
+            assert!(Bridges::parse(&obfs4(&bad)).is_err(), "{bad}");
+        }
+        let host = good.replace("192.0.2.66", "pont.example");
+        assert!(Bridges::parse(&host).is_err());
+        // Mélange : qui a besoin du déguisement ne doit pas tomber sur un pont qui ne déguise rien.
+        assert!(Bridges::parse(&format!("{good}\n{A}")).is_err());
+        assert!(Bridges::parse(&format!("{A}\n{good}")).is_err());
+    }
+
+    /// Valeurs communes avec `bridge-helper/main_test.go` (`TestTokenMatchesTheCourier`).
+    #[test]
+    fn the_token_matches_the_helper() {
+        let v4 = bridge_token("192.0.2.66:443".parse().unwrap(), CERT, "0");
+        let v6 = bridge_token("[2001:db8::42]:9001".parse().unwrap(), CERT, "1");
+        assert_eq!(
+            v4,
+            "781065879b1284e3b71793256013b1614946eff36284cdb945db605098aa62ed"
+        );
+        assert_eq!(
+            v6,
+            "5936f648570e668be634a4e50681394abcb520858a557fba7eb556d3e045bf50"
+        );
+    }
+
+    #[test]
+    fn obfs4_without_its_helper_never_becomes_a_direct_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = obfs4(&format!("cert={CERT} iat-mode=0"));
+        let dirs = TorDirs::under(dir.path()).with_bridges(Bridges::parse(&good).unwrap());
+        assert!(tor_link(&dirs).is_err());
+        assert!(tor_link(&dirs.with_obfs4_helper(Some("/absent".into()))).is_ok());
     }
 
     #[test]

@@ -75,4 +75,4 @@ Décision du propriétaire : **étape 1 seulement**. Codé : `pm_transport::tor:
 `bridge-client` d'Arti (sans `pt-client`), réglage dans le facteur, section des réglages. Vérifié dans
 les sources d'Arti 0.49 : sans `pt-client`, l'analyseur de lignes refuse lui-même tout transport
 enfichable ; notre code les refuse en plus avant de l'appeler. Aucune connexion réelle par un pont n'a
-été faite : voir DEVICE_TESTING §14. Étapes 2 (obfs4) et Snowflake : non codées, inchangées.
+été faite : voir DEVICE_TESTING §14. Étape 2 (obfs4) : codée le 2026-12-22 avec un programme réduit, sans `lyrebird` complet (DECISIONS). Snowflake : non codé.

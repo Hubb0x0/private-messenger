@@ -67,7 +67,9 @@ android {
         // Traductions : une clé absente d'une langue, ou présente dans une seule, fait échouer le lint.
         error += listOf("MissingTranslation", "ExtraTranslation")
     }
-    packaging { jniLibs { useLegacyPackaging = false } }
+    // Bibliothèques extraites à l'installation, dans un dossier que l'application ne peut pas modifier :
+    // Android n'exécute un programme (libpm_obfs4.so, ponts obfs4) que depuis ce dossier.
+    packaging { jniLibs { useLegacyPackaging = true } }
     dependenciesInfo {
         // Pas de bloc de dépendances chiffré par Google dans l'APK (builds reproductibles, F-Droid).
         includeInApk = false

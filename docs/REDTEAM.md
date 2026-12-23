@@ -42,6 +42,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
+| RT-28 | Programme obfs4 compromis : lire les fichiers de l'application, lancer un programme, attaquer le facteur | haute si possible | bloqué (15 attaques possibles sans le filtre, 0 avec) | `bridge-helper/main_test.go`, `transport/tests/obfs4.rs` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-34 | Deux premières ouvertures de coffre simultanées dans un même processus : l'une échouait parfois | basse (aucune donnée exposée ; l'application n'ouvre qu'un coffre) | corrigé | `core/src/store.rs::rt34_vaults_are_opened_one_at_a_time` |
@@ -757,6 +758,21 @@ montré la perte. Présent aussi sans ce module.
 - **Correction** : après un échec d'écriture, l'état en mémoire est abandonné et relu dans le coffre avant toute
   autre opération, exactement comme après un arrêt brutal ; la relève en cours n'enregistre et n'acquitte plus rien.
 - **Reste** : un message non relevé avant sa durée de vie sur le relais est perdu, stockage plein ou non.
+
+### RT-28 — Programme des ponts obfs4 pris par l'attaquant (bloqué, avec des limites)
+
+- **Attaquant** : un pont hostile, ou un défaut du code Go, donne l'exécution de code dans `pm-obfs4`.
+- **Attaque** (`bridge-helper/main_test.go`) : le programme, une fois protégé, essaie lui-même d'ouvrir un fichier,
+  d'en créer un, de lancer un programme, de créer un processus, d'ouvrir une prise UNIX, UDP ou netlink, d'écouter,
+  de déboguer ou de tuer un autre processus, d'obtenir de la mémoire exécutable… **Sans** le filtre, 15 de ces
+  attaques réussissent (vu en échec) ; **avec**, aucune.
+- **Repli** (`transport/tests/obfs4.rs`) : un espion local note toutes les connexions pendant que le vrai client Tor
+  démarre par un pont obfs4. Seul le pont est joint. Programme absent ou pont muet : aucune connexion du tout.
+- **Défaut trouvé en route** : compilé avec le C du système, le filtre pouvait tuer le programme au hasard au démarrage
+  (appel `rseq` de la bibliothèque C). Corrigé : construction en Go pur, imposée par une garde de compilation ;
+  300 démarrages sur 300 réussis.
+- **Reste** : une connexion TCP vers une adresse choisie par l'attaquant reste possible (il révèle ainsi l'IP) ; port
+  local visible des autres applications ; jamais essayé sur un vrai téléphone.
 
 ### RT-26 — Ponts illisibles : retour silencieux à une connexion directe (haute, corrigé)
 

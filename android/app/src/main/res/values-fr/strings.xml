@@ -215,15 +215,15 @@
     <string name="notify_fast_title">Notification pour les conversations Rapides</string>
     <string name="notify_fast_text">Quand l\'application est verrouillée et qu\'un message arrive peut-être dans une conversation réglée sur « Rapide », le téléphone affiche « Nouveau message possible », sans aucun contenu ni nom. Moins discret : quelqu\'un qui voit votre écran sait qu\'une de ces conversations est active. Désactivé par défaut ; les autres conversations ne notifient jamais.</string>
     <string name="bridges_title">Ponts Tor</string>
-    <string name="bridges_text">Un pont est une entrée de Tor absente de la liste publique : utile là où Tor est bloqué, ou pour ne pas se connecter à une entrée connue. Collez une ligne par pont (adresse:port puis empreinte), obtenue par vos propres moyens. Avec des ponts, Tor n\'est jamais joint directement. Limites : un pont connaît votre adresse IP, comme toute entrée de Tor ; ces ponts simples ne déguisent pas le trafic, qui reste reconnaissable par une inspection ; les ponts obfs4 et Snowflake ne sont pas pris en charge.</string>
+    <string name="bridges_text">Un pont est une entrée de Tor absente de la liste publique : utile là où Tor est bloqué, ou pour ne pas se connecter à une entrée connue. Collez une ligne par pont, telle que vous l\'avez reçue, obtenue par vos propres moyens. Deux sortes : simple (adresse:port puis empreinte) et obfs4, qui déguise le trafic en octets aléatoires. Ne les mélangez pas. Avec des ponts, Tor n\'est jamais joint directement. Limites : un pont connaît votre adresse IP, comme toute entrée de Tor ; un pont simple ne déguise pas le trafic, qui reste reconnaissable par une inspection ; obfs4 résiste mieux, mais pas à un réseau qui ne laisse passer que des protocoles connus ; les ponts Snowflake et WebTunnel ne sont pas pris en charge.</string>
     <string name="bridges_state_unknown">Ponts : état inconnu (facteur injoignable).</string>
     <string name="bridges_state_blocked">Vos ponts enregistrés sont illisibles : aucune connexion n\'est faite. Saisissez-les de nouveau, ou retirez-les pour une connexion ordinaire.</string>
     <string name="bridges_state_off">Aucun pont : connexion ordinaire à Tor.</string>
     <string name="bridges_state_on">Ponts en service : %1$d.</string>
-    <string name="bridges_hint">192.0.2.1:443 EMPREINTE</string>
+    <string name="bridges_hint">obfs4 192.0.2.1:443 EMPREINTE cert=… iat-mode=0</string>
     <string name="bridges_save">Utiliser ces ponts</string>
     <string name="bridges_clear">Retirer les ponts</string>
-    <string name="error_bridges">Ponts refusés : une ligne n\'est pas un pont simple (adresse:port empreinte), il y en a plus de 8, ou ils n\'ont pas pu être enregistrés.</string>
+    <string name="error_bridges">Ponts refusés : une ligne n\'est ni un pont simple (adresse:port empreinte) ni un pont obfs4 complet, les deux sortes sont mélangées, il y en a plus de 8, ou ils n\'ont pas pu être enregistrés.</string>
     <string name="notice_bridges_on">Ponts enregistrés : %1$d. Tor redémarre avec eux.</string>
     <string name="notice_bridges_off">Ponts retirés. Tor redémarre en connexion ordinaire.</string>
     <string name="backup_title">Sauvegarde chiffrée (manuelle)</string>

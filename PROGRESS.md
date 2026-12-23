@@ -1927,6 +1927,10 @@ Après trois échecs sur un point : noté, puis suivant.
   [x] mode direct ; [x] Bluetooth ; [x] mixnet (prototype hors de l'application, non intégré : aucun gain mesuré contre le relais).
   Tous vérifiés en local, CI et émulateur à faire. Tableau « garder / améliorer / abandonner » :
   `docs/studies/PARTIE_2_BILAN.md`.
+
+  [ ] coffre leurre ; [x] ponts obfs4 (branche `claude/mod-obfs4`) ; [ ] voix anonymisée (application compagnon sans Internet) ;
+  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
+  puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
 
@@ -1993,3 +1997,14 @@ Fichiers touchés : `scripts/{test-relays,pc-power,emulator-relays}.sh`, `script
 Risques sécurité : adresses des relais d'essai affichées dans un terminal ; relais jetables, à effacer après l'essai.
 Vérifications : 19 contrôles avec de faux outils (celui du redémarrage vu en échec sans la garde) ; puis vrais conteneurs
 Docker : relais retrouvés sans redémarrage, redémarrage détecté, relais manquant détecté. Tor et Windows : non essayés ici.
+
+## Partie 2, module 2 — Ponts obfs4
+Statut : codé sur `claude/mod-obfs4`, **vérifié en local, CI et émulateur à faire** (aucun pont réel joint d'ici)
+Plan : programme séparé minimal, seccomp, Arti `pt-client`, réglage existant, empreinte versionnée, audit de l'APK.
+Vérifications locales (2026-12-22) : boucle complète verte ; 133 tests Robolectric ; APK de publication conforme,
+43 268 832 octets. Il est plus petit que l'application de base seulement parce que ses bibliothèques y sont maintenant
+compressées (nécessaire pour lancer le programme) ; le contenu réel grossit d'environ 3,7 Mo (`libpm_obfs4.so`
+3 277 060 octets, `libpm_ffi.so` + 410 Kio). Mutants : `pm-transport` 45, `pm-ffi` 10, **aucun survivant**. Fuzzing des
+lignes de pont : 10 463 298 exécutions en 421 s, aucun plantage, après correction d'une vérification fausse (DECISIONS).
+Après la boucle, seuls ce test, la cible de fuzzing et la documentation ont changé : tests, format et clippy de
+`pm-transport` repassés, pas toute la boucle.

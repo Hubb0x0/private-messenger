@@ -11,9 +11,11 @@ Contrôles :
      composants exportés dans une liste fermée (aucun fournisseur de contenu exporté) ; aucun lien profond
      (`<data android:scheme>`) : une invitation n'entre que par collage ou QR code.
   2. Bibliothèques natives : ELF partagé, RELRO complet (BIND_NOW), pile non exécutable, pas de
-     relocations de texte, segments alignés sur 16 Kio (appareils à pages de 16 Kio).
+     relocations de texte, segments alignés sur 16 Kio (appareils à pages de 16 Kio). Un seul programme
+     exécutable, celui des ponts obfs4, reconnu par son empreinte.
   3. Code DEX : aucun chargeur de code dynamique ni WebView (règle D12), aucune clé ou secret reconnaissable.
 """
+import hashlib
 import os
 import pathlib
 import re
@@ -86,6 +88,9 @@ CALL_PERMISSIONS = {
 # Bac à sable des médias (partie 3) : services qui doivent tourner dans un processus isolé (aucune
 # permission, aucun réseau, aucun accès aux fichiers de l'application), non exportés.
 ISOLATED = {f"{PACKAGE}.sandbox.MediaSandboxService"}
+# Seul programme exécutable admis (ponts obfs4, D12) : construit depuis bridge-helper/, empreinte versionnée.
+HELPER = "lib/arm64-v8a/libpm_obfs4.so"
+HELPER_SHA256 = pathlib.Path(__file__).resolve().parent.parent / "bridge-helper" / "arm64.sha256"
 SECRETS = [
     re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(rb"AKIA[0-9A-Z]{16}"),  # clé d'accès AWS
@@ -186,8 +191,18 @@ def check_native(apk, tmp):
         header = subprocess.run(["readelf", "-hW", path], capture_output=True, text=True).stdout
         progs = subprocess.run(["readelf", "-lW", path], capture_output=True, text=True).stdout
         dyn = subprocess.run(["readelf", "-dW", path], capture_output=True, text=True).stdout
-        if "DYN (Shared object file)" not in header:
-            fail(f"{name} : pas un objet partagé")
+        executable = "INTERP" in progs
+        if name == HELPER:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest != HELPER_SHA256.read_text().strip():
+                fail(f"{name} : empreinte inattendue {digest}")
+            for word in (b"webrtc", b"snowflake", b"pion/"):
+                if word in path.read_bytes().lower():
+                    fail(f"{name} : contient {word.decode()} (règle 11)")
+            if not executable:
+                fail(f"{name} : n'est pas un programme")
+        elif executable or "DYN (Shared object file)" not in header:
+            fail(f"{name} : programme exécutable non prévu, ou pas un objet partagé")
         if "GNU_RELRO" not in progs:
             fail(f"{name} : pas de RELRO")
         if not re.search(r"\bBIND_NOW\b|\bNOW\b", dyn):
@@ -201,6 +216,8 @@ def check_native(apk, tmp):
             if int(align, 16) < 0x4000:
                 fail(f"{name} : segment LOAD aligné sur {align} (< 16 Kio)")
                 break
+    if HELPER not in [n for n, _ in libs]:
+        fail(f"{HELPER} absent")
     return [n for n, _ in libs]
 
 

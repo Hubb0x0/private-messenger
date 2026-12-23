@@ -556,9 +556,16 @@ Tor), dans son propre processus.
   le keystore et recrée son client Tor. Avec des ponts, Tor n'est **jamais** joint directement
   (`bridges.enabled = true` : pas de repli) ; s'ils deviennent illisibles, le réseau est bloqué et l'écran
   le dit (RT-26). Un texte refusé ne change rien. L'écran affiche seulement
-  le **nombre** de ponts en service, jamais leurs adresses. **Refusés par construction** : tout
-  transport enfichable (obfs4, Snowflake, webtunnel) — aucun exécutable auxiliaire, aucune
-  bibliothèque WebRTC (règles 11 et D12 intactes ; l'option `pt-client` d'Arti n'est pas compilée).
+  le **nombre** de ponts en service, jamais leurs adresses. **Refusés par construction** : Snowflake,
+  webtunnel et tout autre transport (aucune bibliothèque WebRTC, règle 11).
+- **Ponts obfs4** (partie 2, module 2 ; désactivés par défaut) : même écran, même parcours. La ligne doit avoir la
+  forme exacte `obfs4 adresse:port empreinte cert=… iat-mode=0|1|2` ; pas de mélange avec des ponts simples. Tor
+  (Arti, option `pt-client`) lance alors `libpm_obfs4.so`, un programme malgré son nom : Android n'installe que des
+  fichiers nommés ainsi. Il vient de `bridge-helper/` (Go), est compilé avec l'application, et son empreinte est
+  versionnée (`bridge-helper/arm64.sha256`) et vérifiée par la construction et par l'audit de l'APK. Il ne connaît
+  que les ponts demandés, désignés par une empreinte, n'ouvre aucun fichier, n'écrit aucun journal et s'arrête
+  avec Tor. Les bibliothèques sont désormais extraites à l'installation (`useLegacyPackaging`) : Android n'exécute
+  un programme que depuis ce dossier, en lecture seule pour l'application.
 - **Ancienne copie du coffre annoncée à l'ouverture** (B6, RT-14 ; `VaultEpoch.kt`, liaisons
   `vault_epoch`, `touch_vault_epoch`, `advance_vault_epoch`) : le coffre porte une époque qui avance à
   chaque effacement volontaire (contact supprimé ou expiré, groupe quitté, « renouveler toutes mes

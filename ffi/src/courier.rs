@@ -8,7 +8,7 @@
 //!   sessions ni les clés de file, et n'écrit aucun journal ni horodatage : son état ([`CourierService::take_state`])
 //!   est chiffré par l'application avec une clé du keystore matériel avant d'être écrit.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -97,6 +97,8 @@ pub struct CourierTick {
 /// et attendu avant chaque opération, avec son propre délai.
 struct TorNet {
     tor_dir: String,
+    /// Programme des ponts obfs4, livré dans l'APK (`None` : absent, ces ponts sont refusés).
+    obfs4_helper: Option<PathBuf>,
     link: Option<pm_transport::Link<pm_transport::tor::TorConnector>>,
     /// Vrai quand Tor peut transporter du trafic (lu sans verrou par l'application).
     ready: Arc<AtomicBool>,
@@ -130,7 +132,8 @@ impl TorNet {
         }
         if self.link.is_none() {
             let dirs = pm_transport::tor::TorDirs::under(Path::new(&self.tor_dir))
-                .with_bridges(self.bridges.clone());
+                .with_bridges(self.bridges.clone())
+                .with_obfs4_helper(self.obfs4_helper.clone());
             self.link = Some(pm_transport::tor::tor_link(&dirs).map_err(|_| Unreachable)?);
         }
         let link = self.link.as_mut().ok_or(Unreachable)?;
@@ -204,6 +207,8 @@ pub struct CourierService {
     bridge_count: std::sync::atomic::AtomicU32,
     /// Vrai : aucun usage du réseau (voir [`CourierService::block_network`]).
     blocked: Arc<AtomicBool>,
+    /// Vrai si le programme des ponts obfs4 est livré avec l'application.
+    has_obfs4: bool,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -227,6 +232,7 @@ impl CourierService {
             Arc::new(AtomicBool::new(true)),
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
+            false,
         )
     }
 
@@ -237,6 +243,7 @@ impl CourierService {
         ready: Arc<AtomicBool>,
         pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
         blocked: Arc<AtomicBool>,
+        has_obfs4: bool,
     ) -> Arc<Self> {
         let saved = saved.map(zeroize::Zeroizing::new);
         // État illisible : facteur vide ; le processus principal renverra la table au déverrouillage.
@@ -250,6 +257,7 @@ impl CourierService {
             pending_bridges,
             bridge_count: std::sync::atomic::AtomicU32::new(0),
             blocked,
+            has_obfs4,
         })
     }
 
@@ -264,8 +272,17 @@ impl CourierService {
     /// lancement). Le client Tor (données dans `tor_dir`) démarre avec [`CourierService::warm_up`], ou à
     /// la première commande. `now_ms` :
     /// horloge monotone de l'appareil (temps écoulé depuis le démarrage, sommeil compris).
+    /// `obfs4_helper` : chemin du programme `pm-obfs4` livré dans l'APK, que Tor lance dans un processus
+    /// séparé, et seulement si des ponts obfs4 sont demandés ; `None` : ces ponts sont refusés.
     #[uniffi::constructor]
-    pub fn new(tor_dir: String, saved: Option<Vec<u8>>, now_ms: u64) -> Arc<Self> {
+    pub fn new(
+        tor_dir: String,
+        saved: Option<Vec<u8>>,
+        now_ms: u64,
+        obfs4_helper: Option<String>,
+    ) -> Arc<Self> {
+        let obfs4_helper = obfs4_helper.map(PathBuf::from);
+        let has_obfs4 = obfs4_helper.is_some();
         let ready = Arc::new(AtomicBool::new(false));
         let pending_bridges = Arc::new(Mutex::new(None));
         let blocked = Arc::new(AtomicBool::new(false));
@@ -274,6 +291,7 @@ impl CourierService {
             now_ms,
             Box::new(TorNet {
                 tor_dir,
+                obfs4_helper,
                 link: None,
                 ready: Arc::clone(&ready),
                 starting: Arc::new(AtomicBool::new(false)),
@@ -284,18 +302,23 @@ impl CourierService {
             ready,
             pending_bridges,
             blocked,
+            has_obfs4,
         )
     }
 
-    /// Fixe les ponts Tor **simples** (une ligne `adresse:port empreinte` par pont ; texte vide : plus
-    /// de pont). Tout ou rien : un texte refusé (`InvalidInput` : ligne invalide, transport enfichable,
-    /// trop de ponts) ne change rien. Le client Tor est recréé avec ces ponts au prochain usage du
+    /// Fixe les ponts Tor, **simples** (`adresse:port empreinte`) ou **obfs4** (la ligne entière donnée avec
+    /// le pont), un par ligne, sans mélange des deux ; texte vide : plus de pont. Tout ou rien : un texte
+    /// refusé (`InvalidInput` : ligne invalide, autre transport, trop de ponts, obfs4 sans son programme) ne
+    /// change rien. Le client Tor est recréé avec ces ponts au prochain usage du
     /// réseau ([`CourierService::warm_up`] ou une commande) ; avec des ponts, Tor n'est **jamais** joint
     /// directement. Renvoie le nombre de ponts retenus. À appeler au démarrage du service (ponts
     /// enregistrés) avant `warm_up`, puis à chaque changement de réglage.
     pub fn set_bridges(&self, lines: String) -> Result<u32> {
         let bridges =
             pm_transport::tor::Bridges::parse(&lines).map_err(|_| MessengerError::InvalidInput)?;
+        if bridges.need_helper() && !self.has_obfs4 {
+            return Err(MessengerError::InvalidInput);
+        }
         let count = u32::try_from(bridges.len()).map_err(|_| MessengerError::Internal)?;
         *self
             .pending_bridges

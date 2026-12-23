@@ -212,6 +212,18 @@ jobs:
       # échoue si un script de construction contient un motif d'accès réseau.
       - name: Code exécuté à la compilation
         run: python3 scripts/build-time-code.py
+      # Programme des ponts obfs4 (Go, compilateur figé par go.mod) : hors de portée de cargo audit et deny.
+      - name: "Go : sommes, format, analyse, tests d'attaque, vulnérabilités connues"
+        working-directory: bridge-helper
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go version
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   semgrep:
     name: semgrep
