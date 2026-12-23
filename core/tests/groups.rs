@@ -39,6 +39,8 @@ struct Net {
     /// Relais hostile : accepte les dépôts puis les retient, pour les livrer plus tard.
     hold: Option<String>,
     held: Vec<(String, SignedCommand, pm_proto::SessionNonce)>,
+    /// Se conduit comme le lien de l'application, qui garde les envois ([`RelayLink::keeps_unsent`]).
+    keeps: bool,
 }
 
 impl Net {
@@ -94,6 +96,10 @@ impl RelayLink for Net {
         }
         Ok(response)
     }
+
+    fn keeps_unsent(&self) -> bool {
+        self.keeps
+    }
 }
 
 fn net() -> Net {
@@ -114,6 +120,7 @@ fn net() -> Net {
         swallowed: 0,
         hold: None,
         held: Vec::new(),
+        keeps: false,
     }
 }
 
@@ -794,6 +801,48 @@ fn g3_an_unreachable_box_costs_one_attempt_per_poll() {
     poll(&mut net, &mut alice);
     assert_eq!(alice.group_outbox_len(&group).unwrap(), 0);
     assert_eq!(group_texts(&poll(&mut net, &mut bob), &group).len(), 6);
+}
+
+/// RT-39 : longtemps hors ligne, les textes sont acceptés jusqu'à une borne, puis refusés franchement sans
+/// consommer de clé. Aucun texte accepté n'est écarté, même par un changement de membres fait ensuite.
+#[test]
+fn rt39_offline_texts_are_bounded_and_none_is_dropped() {
+    let World {
+        mut net,
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+    } = world();
+    net.keeps = true;
+    net.offline.extend([R1.to_owned(), R2.to_owned()]);
+    let mut accepted = 0;
+    let refused = loop {
+        match alice.send_group(&mut net, &group, &text(&format!("m{accepted}"))) {
+            Ok(()) => accepted += 1,
+            Err(e) => break e,
+        }
+        assert!(accepted < 1000, "sans borne");
+    };
+    assert!(matches!(refused, Error::TooManyPending));
+    let waiting = alice.group_outbox_len(&group).unwrap();
+    assert_eq!(waiting, 2 * accepted, "un dépôt par texte et par membre");
+    assert!(alice.has_unsent());
+    for _ in 0..1100 {
+        // Au-delà de ce que MLS laisse sauter : les refus n'avancent donc pas la clé.
+        assert!(alice.send_group(&mut net, &group, &text("trop")).is_err());
+    }
+    let leaf = alice.group_members(&group).unwrap().last().unwrap().index;
+    let _ = alice.remove_member(&mut net, &group, leaf);
+    assert!(alice.group_outbox_len(&group).unwrap() > waiting);
+    net.offline.clear();
+    poll(&mut net, &mut alice);
+    let sent: Vec<String> = (0..accepted).map(|i| format!("m{i}")).collect();
+    for m in [&mut bob, &mut carol] {
+        let got = group_texts(&poll(&mut net, m), &group);
+        assert_eq!(got.into_iter().map(|(_, t)| t).collect::<Vec<_>>(), sent);
+    }
+    assert!(!alice.has_unsent());
 }
 
 const DAY: u64 = 86_400;

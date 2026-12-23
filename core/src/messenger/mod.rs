@@ -286,6 +286,10 @@ pub const MAX_UNSENT: usize = 1024;
 /// Messages gardés par contact au-delà desquels un nouvel envoi est refusé ([`Error::TooManyPending`]).
 pub const MAX_WAITING: usize = 512;
 
+/// Files remplacées gardées par contact en attendant d'être reprises au facteur ; au-delà, la plus ancienne
+/// est abandonnée (un contact renouvelle sa file une fois par jour au plus en temps normal).
+const MAX_REPLACED: usize = 8;
+
 /// Durée minimale réglable avant la destruction d'un contact inactif (jours).
 pub const MIN_INACTIVITY_DAYS: u32 = 14;
 /// Durée maximale réglable avant la destruction d'un contact inactif (jours).

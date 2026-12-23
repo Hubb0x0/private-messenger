@@ -18,7 +18,8 @@ impl Messenger {
     /// marque « Rapide » de sa conversation, **rien d'autre** (ni clé de file, ni identité, ni session,
     /// ni nom, ni identifiant de contact).
     /// Files relevées : conversations (y compris invitations en attente et anciennes files en fin de
-    /// grâce) et boîtes de groupe ; files où déposer : conversations établies, et boîtes des membres d'un
+    /// grâce) et boîtes de groupe ; files où déposer : conversations établies (y compris une file remplacée
+    /// dont tout n'est pas encore repris), et boîtes des membres d'un
     /// groupe où une photo ou un vocal vient d'être envoyé.
     pub fn courier_table(&self, mode: crate::courier::Mode) -> crate::courier::Table {
         use crate::courier::{recv_entry, send_entry};
@@ -43,6 +44,16 @@ impl Messenger {
             }
         }
         recv.extend(self.groups.courier_entries());
+        // Files remplacées par un contact, tant que ce qui y attend n'est pas repris (RT-40).
+        for c in self.contacts.values().filter(|c| c.stage == Stage::Ready) {
+            for q in &c.upkeep.replaced {
+                let mut entry = send_entry(&q.relay, q.send_id, q.auth.expose());
+                if c.fast {
+                    entry.pace = pm_courier::Pace::Fast;
+                }
+                send.push(entry);
+            }
+        }
         // Boîtes des membres, le temps d'un envoi étalé (RT-24) : seulement pour les groupes concernés.
         send.extend(self.groups.spread_entries());
         // Relecture indépendante, M2 : jamais deux fois le même identifiant (le facteur refuserait
@@ -148,6 +159,7 @@ impl Messenger {
                 // déposé, le contact écrit peut-être encore dans l'ancienne : elle n'est pas détruite.
                 !c.upkeep.retire_asked
                     && c.upkeep.unsent.is_empty()
+                    && c.upkeep.replaced.is_empty()
                     && c.upkeep
                         .retiring
                         .as_ref()

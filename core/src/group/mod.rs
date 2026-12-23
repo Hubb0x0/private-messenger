@@ -79,7 +79,12 @@ const MAX_EARLY: usize = 32;
 /// indépendante, G4) : au-delà, le message est jeté — il ne pourrait être lu qu'après autant de
 /// changements de membres, et un tampon plein de messages d'époques lointaines ne se viderait jamais.
 const MAX_EARLY_AHEAD: u64 = 4;
-const MAX_OUTBOX: usize = 256;
+const MAX_OUTBOX: usize = 512;
+/// Dépôts en attente au-delà desquels un nouveau texte est refusé : le reste de [`MAX_OUTBOX`] est gardé pour
+/// les changements de membres, qui sinon écarteraient des textes déjà acceptés (RT-39).
+const MAX_WAITING_DEPOSITS: usize = 256;
+/// Majorant de ce que MLS ajoute à un message, pour compter ses blocs avant de le chiffrer.
+const MLS_OVERHEAD: usize = 1024;
 /// Relèves au plus pendant lesquelles un dépôt refusé est retenté (la boîte du destinataire n'a peut-être
 /// pas encore adopté la clé de l'époque ; au-delà, le membre est considéré comme parti).
 const MAX_DEPOSIT_TRIES: u8 = 32;

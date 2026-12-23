@@ -8,10 +8,10 @@ use crate::bundle::PublicKeyBundle;
 use crate::error::{Error, Result};
 use crate::message::{AppMessage, AttachmentInfo, Body, CHUNK_LEN};
 use crate::secrets::{AuthSeed, QueueKey};
-use crate::snapshot::{Reader, Writer};
+use crate::snapshot::{REPLACED_VERSION, Reader, Writer};
 use crate::wake::WakeAddress;
 
-use super::{MAX_INCOMING_ATTACHMENTS, MAX_NAME_LEN, MAX_UNSENT, RelayAddress};
+use super::{MAX_INCOMING_ATTACHMENTS, MAX_NAME_LEN, MAX_REPLACED, MAX_UNSENT, RelayAddress};
 
 /// Pièce jointe en cours de réception.
 pub(crate) struct Incoming {
@@ -167,6 +167,10 @@ pub(super) struct Upkeep {
     /// (`Handshake::Move`) et pas encore déposés dans la nouvelle file : gardés dans le coffre jusqu'au
     /// dépôt effectif, dans l'ordre (bug « messages en attente non rechiffrés », partie A, point 3).
     pub(super) unsent: Vec<Zeroizing<Vec<u8>>>,
+    /// Files remplacées par le contact et pas encore entièrement reprises au facteur, de la plus ancienne à
+    /// la plus récente. Elles restent dans sa table jusque-là : sinon il détruirait ce qui y attend, si la
+    /// reprise est interrompue (RT-40).
+    pub(super) replaced: Vec<SendQueue>,
     /// Numéro de notre dernière annonce `Handshake::Move` à ce contact (G6).
     pub(super) move_sent: u16,
     /// Numéro de la dernière annonce `Handshake::Move` suivie, venant de ce contact (G6).
@@ -189,6 +193,7 @@ impl Upkeep {
             retire_asked: false,
             spare: None,
             unsent: Vec::new(),
+            replaced: Vec::new(),
             move_sent: 0,
             move_seen: 0,
             renew_wanted: false,
@@ -224,6 +229,10 @@ impl Upkeep {
         w.u16(self.move_seen);
         w.u8(u8::from(self.renew_wanted));
         w.u8(u8::from(self.recv_lost));
+        w.len(self.replaced.len())?;
+        for q in &self.replaced {
+            q.write(w)?;
+        }
         Ok(())
     }
 
@@ -266,6 +275,17 @@ impl Upkeep {
             move_seen: r.u16()?,
             renew_wanted: read_flag(r)?,
             recv_lost: read_flag(r)?,
+            replaced: {
+                let n = if r.version() >= REPLACED_VERSION {
+                    r.count()?
+                } else {
+                    0
+                };
+                if n > MAX_REPLACED {
+                    return Err(Error::Corrupted);
+                }
+                (0..n).map(|_| SendQueue::read(r)).collect::<Result<_>>()?
+            },
         })
     }
 }

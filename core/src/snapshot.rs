@@ -24,13 +24,15 @@ const HEADER_LEN: usize = 4 + 1 + DIGEST_LEN;
 /// 6 : files de réserve, liste de relais, pauses leurres, RT-17 ; 7 : durée éphémère par défaut et
 /// proposition encore ouverte par contact ; 8 : étape de poignée de main en attente de confirmation ;
 /// 9 : boîtes de groupe déplacées ; 10 : rythme Rapide par conversation ; 14 : médias de groupe gardés
-/// jusqu'à ce que le facteur les ait pris, RT-38).
-pub(crate) const VERSION: u8 = 14;
+/// jusqu'à ce que le facteur les ait pris, RT-38 ; 15 : files remplacées pas encore reprises, RT-40).
+pub(crate) const VERSION: u8 = 15;
 /// Plus ancienne version encore lue : les coffres déjà créés s'ouvrent, puis passent à [`VERSION`] au
 /// premier enregistrement.
 const OLDEST_VERSION: u8 = 13;
 /// Version à partir de laquelle les médias de groupe gardés sont écrits.
 pub(crate) const KEPT_MEDIA_VERSION: u8 = 14;
+/// Version à partir de laquelle les files remplacées pas encore reprises sont écrites.
+pub(crate) const REPLACED_VERSION: u8 = 15;
 /// Taille maximale d'un instantané (garde-fou contre un coffre corrompu).
 pub const MAX_SNAPSHOT_LEN: usize = 256 * 1024 * 1024;
 

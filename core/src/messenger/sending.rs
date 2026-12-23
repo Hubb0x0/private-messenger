@@ -304,7 +304,7 @@ impl Messenger {
     /// Vrai si des messages sont encore gardés ici, faute d'avoir pu être confiés au facteur (stockage
     /// plein, facteur arrêté) ou déposés après un changement de file.
     pub fn has_unsent(&self) -> bool {
-        self.contacts.values().any(|c| !c.upkeep.unsent.is_empty()) || self.groups.has_kept_media()
+        self.contacts.values().any(|c| !c.upkeep.unsent.is_empty()) || self.groups.has_unsent()
     }
 
     /// Demande au relais de réveil du contact de le réveiller (s'il a partagé une adresse). Au mieux :
@@ -335,6 +335,7 @@ impl Messenger {
         link: &mut dyn RelayLink,
         id: &ContactId,
     ) -> Result<()> {
+        self.reclaim_pending(link, id);
         loop {
             let Some(c) = self.contacts.get(id) else {
                 return Ok(());
@@ -359,7 +360,7 @@ impl Messenger {
         let ids: Vec<ContactId> = self
             .contacts
             .iter()
-            .filter(|(_, c)| !c.upkeep.unsent.is_empty())
+            .filter(|(_, c)| !c.upkeep.unsent.is_empty() || !c.upkeep.replaced.is_empty())
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {

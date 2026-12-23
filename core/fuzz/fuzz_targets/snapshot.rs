@@ -1,7 +1,7 @@
 //! Fuzzing de la relecture d'un état enregistré (`Messenger::restore`) : jamais de panique, et rien n'est
 //! accepté sans empreinte juste. L'empreinte n'est pas un secret : ce qui la porte doit être relu aussi
-//! strictement. On part donc d'un état réel (un contact, un groupe, une photo encore gardée, RT-38), on en
-//! change un endroit, on recalcule l'empreinte, et ce qui est accepté doit pouvoir être réécrit et relu.
+//! strictement. On part donc d'un état réel (un contact, un groupe, une photo encore gardée, RT-38, une file
+//! remplacée pas encore reprise, RT-40), on en change un endroit, on recalcule l'empreinte, et ce qui est accepté doit pouvoir être réécrit et relu.
 #![no_main]
 
 use std::sync::OnceLock;
@@ -20,8 +20,9 @@ const HEADER: usize = 4 + 1 + 32;
 const NOW: u64 = 1_800_000_000;
 const PHOTO: &[u8] = include_bytes!("../../tests/fixtures/gps.jpg");
 
-/// Un relais en mémoire, et un facteur qui prend trois blocs puis plus rien.
-struct Net(RelayState, u8);
+/// Un relais en mémoire, et un facteur qui prend trois blocs puis plus rien, et ne rend jamais ce qui attend
+/// dans une file remplacée (demandes comptées).
+struct Net(RelayState, u8, usize);
 
 impl RelayLink for Net {
     fn request(
@@ -45,6 +46,11 @@ impl RelayLink for Net {
         true
     }
 
+    fn take_pending(&mut self, _: &SendId) -> pm_core::Result<Vec<Blob>> {
+        self.2 += 1;
+        Err(Error::Network)
+    }
+
     fn spread_room(&mut self, _: &[SendId]) -> pm_core::Result<Option<usize>> {
         Ok(Some(512))
     }
@@ -64,7 +70,7 @@ fn world() -> &'static World {
     static W: OnceLock<World> = OnceLock::new();
     W.get_or_init(|| {
         let limits = Limits { pow_bits: 1, ..Limits::default() };
-        let mut net = Net(RelayState::new(limits).expect("relais"), 3);
+        let mut net = Net(RelayState::new(limits).expect("relais"), 3, 0);
         let relay = RelayAddress::new("un.test:5223").expect("adresse");
         let identity = Identity::generate().expect("identité");
         let mut alice = Messenger::new(&identity).expect("Alice");
@@ -79,6 +85,9 @@ fn world() -> &'static World {
         alice.poll(&mut net, NOW).expect("relève");
         bob.share_key_package(&mut net, &seen, &relay, "Bob").expect("clé");
         alice.poll(&mut net, NOW).expect("relève");
+        bob.renew_all_queues(&mut net, NOW).expect("nouvelle file");
+        alice.poll(&mut net, NOW).expect("relève");
+        assert!(net.2 > 0, "la file remplacée est à reprendre");
         let group = alice.create_group(&mut net, &relay, "Alice").expect("groupe");
         alice.add_member(&mut net, &group, &contact).expect("membre");
         alice.open_group_spread(&group, NOW).expect("boîtes");
@@ -122,7 +131,7 @@ fuzz_target!(|data: &[u8]| {
         _ => drop(state.drain(at..(at + patch.len()).min(HEADER + len))),
     }
     if how & 8 != 0 {
-        state[4] = 13;
+        state[4] = if how & 16 == 0 { 13 } else { 14 };
     }
     seal(&mut state);
     if let Ok(m) = Messenger::restore(&w.identity, &state) {

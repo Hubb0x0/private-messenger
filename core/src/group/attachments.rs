@@ -86,9 +86,12 @@ impl GroupState {
 }
 
 impl Groups {
-    /// Vrai si un média est gardé ici, pas encore confié en entier au facteur.
-    pub(crate) fn has_kept_media(&self) -> bool {
-        self.groups.values().any(|s| !s.kept.is_empty())
+    /// Vrai si un envoi est gardé ici : média pas encore confié en entier au facteur, ou dépôt jamais tenté
+    /// avec succès faute de réseau. Un dépôt que la boîte d'un membre en retard refuse ne compte pas.
+    pub(crate) fn has_unsent(&self) -> bool {
+        self.groups
+            .values()
+            .any(|s| !s.kept.is_empty() || s.outbox.iter().any(|o| o.tries == 0))
     }
 
     /// Boîtes des autres membres à confier au facteur, pour les groupes où un envoi étalé est en cours : la

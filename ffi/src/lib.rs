@@ -1933,26 +1933,34 @@ impl PrivateMessenger {
     ) -> Result<String> {
         let g = group_id(&group)?;
         let reply = reply_to.as_deref().map(message_id).transpose()?;
-        self.run(|i| {
+        self.run_recorded(|i| {
             let reply = match reply {
                 Some(r) if i.quotable_in_group(&g, &r)? => Some(r),
                 _ => None,
             };
             let m = i.messenger.compose_group(&g, Body::Text(text), reply)?;
-            i.messenger
-                .send_group(&mut Durable::new(i.link.as_mut(), &i.store), &g, &m)?;
-            let id = hex(m.id().as_bytes());
-            let at = now();
-            i.store.save_group_message(&StoredGroupMessage {
+            let (store, at) = (&i.store, now());
+            let line = StoredGroupMessage {
                 group: g.clone(),
                 outgoing: true,
                 sender: String::new(),
                 at,
                 expires_at: m.expires_at(at),
-                message: m,
+                message: m.clone(),
                 attachment: None,
-            })?;
-            Ok(id)
+            };
+            i.messenger.send_group_recorded(
+                &mut Durable::new(i.link.as_mut(), store),
+                &g,
+                &m,
+                |state, _| {
+                    store.atomically(|| {
+                        store.save_group_message(&line)?;
+                        state.save(store)
+                    })
+                },
+            )?;
+            Ok(hex(m.id().as_bytes()))
         })
     }
 

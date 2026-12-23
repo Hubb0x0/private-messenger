@@ -12,7 +12,9 @@ use crate::session::ContactId;
 
 use super::relay_ops::acknowledge;
 use super::state::{Incoming, SendQueue, Stage, Step};
-use super::{Event, MAX_BLOBS_PER_POLL, MAX_INCOMING_ATTACHMENTS, Messenger, RelayLink};
+use super::{
+    Event, MAX_BLOBS_PER_POLL, MAX_INCOMING_ATTACHMENTS, MAX_REPLACED, Messenger, RelayLink,
+};
 
 impl Messenger {
     /// Nombre de pièces jointes en cours de réception (tous contacts confondus).
@@ -438,7 +440,13 @@ impl Messenger {
                     _ => return Ok(None),
                 };
                 if let Some(old) = old {
-                    self.reseal_pending(link, id, &old);
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        if c.upkeep.replaced.len() >= MAX_REPLACED {
+                            c.upkeep.replaced.remove(0);
+                        }
+                        c.upkeep.replaced.push(old);
+                    }
+                    self.flush_unsent(link, id);
                 }
                 // Relecture indépendante, M1 : la nouvelle file d'envoi est enregistrée avant que
                 // l'annonce soit acquittée (sinon un arrêt brutal ferait écrire dans l'ancienne file,

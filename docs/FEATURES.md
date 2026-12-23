@@ -306,7 +306,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   l'application : un message pas encore écrit n'est pas « pris », RT-38), `pending_len`, `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
   debug). Seul détenteur du client Tor (`pm-transport`).
 - `has_unsent()` : des messages envoyés sont encore dans le coffre, pas encore pris par le facteur (stockage plein, service
-  arrêté). L'application l'affiche sur les discussions et dans la conversation, et demande de ne pas les renvoyer (RT-38).
+  arrêté) ou, pour un texte de groupe, pas encore déposés faute de réseau (RT-39). `send_group_text` réussit alors, et rend
+  « trop de messages en attente » au-delà de 256 dépôts en attente dans ce groupe. L'application l'affiche sur les discussions et dans la conversation, et demande de ne pas les renvoyer (RT-38).
 - `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
   (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
 - Contacts : `invite(relais)` → lien `pm://invite/…` (aussi contenu du QR) ; `accept(lien, mon_relais,
@@ -407,7 +408,8 @@ Tor), dans son propre processus.
   manuel ; photos : voir « Photos isolées » ci-dessous), messages éphémères (5 min à 4 semaines),
   renommer, repousser l'expiration, supprimer le contact (confirmation). Envoi bloqué avec message clair
   si la clé du contact a changé.
-- **Sécurité du contact** : numéro de sécurité (60 chiffres) et QR ; scan du QR du contact, puis
+- **Sécurité du contact** : une phrase rappelle que comparer les chiffres à distance est possible, mais que seul un scan en personne
+  rend le contact « vérifié » ; numéro de sécurité (60 chiffres) et QR ; scan du QR du contact, puis
   confirmation « Comparer » avant `verify_scanned` ; acceptation explicite d'une nouvelle clé.
 - **Invitation, repli proposé** (question 16, option B) : si le relais des invitations ne répond pas ou
   refuse au moment de créer une invitation, l'application propose d'utiliser un autre relais de la

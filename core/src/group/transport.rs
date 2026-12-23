@@ -23,8 +23,8 @@ use super::frames::{Reassembly, parse_frame, split_frames};
 use super::membership::{allowed_in_group, try_welcome};
 use super::state::{GroupState, Outgoing, Retiring};
 use super::{
-    GroupId, INBOX_SENDER_LABEL, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_OUTBOX, REANNOUNCE_SECS,
-    SEED_LEN,
+    GroupId, INBOX_SENDER_LABEL, MAX_DEPOSIT_TRIES, MAX_EARLY, MAX_FRAMES, MAX_OUTBOX,
+    MAX_WAITING_DEPOSITS, MLS_OVERHEAD, REANNOUNCE_SECS, SEED_LEN,
 };
 
 /// Graine d'envoi de la boîte `send_id` pour l'époque courante du groupe : exporteur MLS (RFC 9420
@@ -273,6 +273,55 @@ pub(super) fn fan_out_frames(
     Ok(())
 }
 
+/// Tente chaque dépôt en attente et rend ceux qui restent à faire. Relecture indépendante, G3 : après un
+/// échec de réseau, les autres dépôts pour ce relais attendent la fois suivante (`down`), au lieu de coûter
+/// chacun une tentative de connexion.
+fn deposit_waiting(
+    link: &mut dyn RelayLink,
+    provider: &MlsProvider,
+    state: &GroupState,
+    pending: Vec<Outgoing>,
+    down: &mut Vec<RelayAddress>,
+) -> Vec<Outgoing> {
+    let mut left = Vec::new();
+    for mut item in pending {
+        if down.contains(&item.card.relay) {
+            left.push(item);
+            continue;
+        }
+        // Refusé avec la graine de l'époque d'envoi : le destinataire a peut-être déjà adopté
+        // une époque plus récente, que l'on connaît aussi, ou n'a pas quitté une plus ancienne.
+        let current = epoch_seed(&state.mls, provider, &item.card.send_id).ok();
+        let others: Vec<&[u8; SEED_LEN]> = current.iter().map(|s| &**s).collect();
+        let outcome = deposit_any(
+            link,
+            &item.card,
+            &item.seed,
+            &others,
+            &state.previous,
+            &item.frame,
+        );
+        if matches!(
+            outcome,
+            Ok(Deposit::Later { offline: true }) | Err(Error::Network)
+        ) {
+            down.push(item.card.relay.clone());
+        }
+        let keep = match outcome {
+            Ok(Deposit::Later { .. }) | Err(Error::Network) => true,
+            Ok(Deposit::Refused) => {
+                item.tries = item.tries.saturating_add(1);
+                item.tries < MAX_DEPOSIT_TRIES
+            }
+            Ok(Deposit::Done | Deposit::Gone) | Err(_) => false,
+        };
+        if keep {
+            left.push(item);
+        }
+    }
+    left
+}
+
 /// Relève un blob d'une boîte, en acquittant au passage le blob précédent (`ack`) : `None` si la boîte
 /// est vide, `Some(None)` si le blob ne complète aucun message, `Some(Some(message))` sinon. Le blob
 /// rendu devient le prochain à acquitter.
@@ -302,12 +351,27 @@ fn next_message(
 
 impl Messenger {
     /// Envoie un message au groupe (texte, modification ou suppression, avec la durée éphémère du groupe ;
-    /// [`Error::InvalidParams`] sinon, rien n'est envoyé).
+    /// [`Error::InvalidParams`] sinon, rien n'est envoyé). Sans réseau, avec un lien qui ne garde pas les
+    /// messages ([`RelayLink::keeps_unsent`]) : [`Error::Network`], et les dépôts sont retentés à la relève.
     pub fn send_group(
         &mut self,
         link: &mut dyn RelayLink,
         group: &GroupId,
         message: &AppMessage,
+    ) -> Result<()> {
+        self.send_group_recorded(link, group, message, |m, link| link.checkpoint(m))
+    }
+
+    /// [`Self::send_group`], avec un enregistrement par l'appelant (état et historique ensemble) comme dans
+    /// [`Messenger::send_recorded`]. Avec un lien qui garde les messages, l'envoi est réussi même hors
+    /// ligne : les dépôts sont dans l'état enregistré et repartent à la relève (RT-39).
+    /// [`Error::TooManyPending`] si trop de dépôts attendent déjà : rien n'est écarté pour faire de la place.
+    pub fn send_group_recorded(
+        &mut self,
+        link: &mut dyn RelayLink,
+        group: &GroupId,
+        message: &AppMessage,
+        record: impl FnOnce(&Self, &mut dyn RelayLink) -> Result<()>,
     ) -> Result<()> {
         let groups = &mut self.groups;
         let state = groups.groups.get_mut(group).ok_or(Error::NotFound)?;
@@ -318,26 +382,52 @@ impl Messenger {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
-        let recipients = epoch_targets(
+        let targets = epoch_targets(
             &state.mls,
             &groups.provider,
             &state.moved,
             &[state.mls.own_leaf_index()],
         )?;
+        // Avant de chiffrer : un refus ne consomme pas de clé de message. Le nombre de blocs est majoré.
+        let most = split_frames(&vec![0; plain.len().saturating_add(MLS_OVERHEAD)])
+            .map_or(MAX_FRAMES, |f| f.len())
+            .saturating_mul(targets.len());
+        if link.keeps_unsent() && state.outbox.len().saturating_add(most) > MAX_WAITING_DEPOSITS {
+            return Err(Error::TooManyPending);
+        }
         let out = state
             .mls
             .create_message(&groups.provider, &state.signer, &plain)
             .map_err(|_| Error::Crypto)?;
-        let bytes = out.tls_serialize_detached().map_err(|_| Error::Crypto)?;
-        link.checkpoint(self)?;
-        let state = self.groups.groups.get_mut(group).ok_or(Error::NotFound)?;
-        fan_out(
-            link,
-            &mut state.outbox,
-            &state.previous,
-            &recipients,
-            &bytes,
-        )
+        let frames = split_frames(&out.tls_serialize_detached().map_err(|_| Error::Crypto)?)?;
+        let mut added = 0usize;
+        for (card, seed) in &targets {
+            for frame in &frames {
+                if state.outbox.len() >= MAX_OUTBOX {
+                    state.outbox.remove(0);
+                }
+                state.outbox.push(Outgoing {
+                    card: card.clone(),
+                    frame: frame.clone(),
+                    seed: seed.clone(),
+                    tries: 0,
+                });
+                added = added.saturating_add(1);
+            }
+        }
+        let recorded = record(self, link);
+        let groups = &mut self.groups;
+        let state = groups.groups.get_mut(group).ok_or(Error::NotFound)?;
+        let at = state.outbox.len().saturating_sub(added);
+        let new = state.outbox.split_off(at);
+        recorded?;
+        let mut down = Vec::new();
+        let left = deposit_waiting(link, &groups.provider, state, new, &mut down);
+        state.outbox.extend(left);
+        if !down.is_empty() && !link.keeps_unsent() {
+            return Err(Error::Network);
+        }
+        Ok(())
     }
 
     /// « Renouveler toutes mes files », côté groupes : pour chaque groupe, crée une nouvelle boîte sur
@@ -604,49 +694,14 @@ impl Messenger {
     ) -> Result<()> {
         self.flush_all_kept_media(link);
         let provider = &self.groups.provider;
-        // Relecture indépendante, G3 : relais injoignables pendant cette relève. Après un échec de
-        // réseau, les autres dépôts en attente pour ce relais attendent la relève suivante, au lieu de
-        // coûter chacun une tentative de connexion.
+        // G3 : relais injoignables pendant cette relève.
         let mut down: Vec<RelayAddress> = Vec::new();
         for state in self.groups.groups.values_mut() {
             // Clé de l'époque sur sa boîte (si un essai précédent a échoué faute de réseau).
             let _ = rekey_inbox(link, provider, state);
             let pending = std::mem::take(&mut state.outbox);
-            for mut item in pending {
-                if down.contains(&item.card.relay) {
-                    state.outbox.push(item);
-                    continue;
-                }
-                // Refusé avec la graine de l'époque d'envoi : le destinataire a peut-être déjà adopté
-                // une époque plus récente, que l'on connaît aussi, ou n'a pas quitté une plus ancienne.
-                let current = epoch_seed(&state.mls, provider, &item.card.send_id).ok();
-                let others: Vec<&[u8; SEED_LEN]> = current.iter().map(|s| &**s).collect();
-                let outcome = deposit_any(
-                    link,
-                    &item.card,
-                    &item.seed,
-                    &others,
-                    &state.previous,
-                    &item.frame,
-                );
-                if matches!(
-                    outcome,
-                    Ok(Deposit::Later { offline: true }) | Err(Error::Network)
-                ) {
-                    down.push(item.card.relay.clone());
-                }
-                let keep = match outcome {
-                    Ok(Deposit::Later { .. }) | Err(Error::Network) => true,
-                    Ok(Deposit::Refused) => {
-                        item.tries = item.tries.saturating_add(1);
-                        item.tries < MAX_DEPOSIT_TRIES
-                    }
-                    Ok(Deposit::Done | Deposit::Gone) | Err(_) => false,
-                };
-                if keep {
-                    state.outbox.push(item);
-                }
-            }
+            let left = deposit_waiting(link, provider, state, pending, &mut down);
+            state.outbox = left;
         }
         let ids: Vec<GroupId> = self.groups.groups.keys().cloned().collect();
         for id in ids {

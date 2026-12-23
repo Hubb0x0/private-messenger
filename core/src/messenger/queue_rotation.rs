@@ -11,8 +11,8 @@ use crate::secrets::{AuthSeed, QueueKey};
 use crate::session::ContactId;
 
 use super::relay_ops::{create_queue, delete_queue, expect_ok, random_auth};
-use super::state::{RecvQueue, SendQueue, Spare, Stage};
-use super::{MAX_UNSENT, Messenger, RelayAddress, RelayLink};
+use super::state::{RecvQueue, Spare, Stage};
+use super::{MAX_REPLACED, MAX_UNSENT, Messenger, RelayAddress, RelayLink};
 
 impl Messenger {
     /// Remplace notre file de réception disparue pour ce contact (RT-13). `Some(true)` : remplacée,
@@ -103,36 +103,56 @@ impl Messenger {
         }
     }
 
-    /// Reprend au lien les blobs pas encore déposés dans l'ancienne file du contact, les ouvre et garde
-    /// les messages chiffrés (libsignal) dans l'état, enregistré aussitôt (point de reprise), avant de
-    /// tenter de les déposer dans la nouvelle file. Rien n'est perdu si le réseau est coupé ou si
-    /// l'application est arrêtée : [`Self::flush_unsent`] réessaie à chaque relève, entretien et envoi.
-    pub(super) fn reseal_pending(
-        &mut self,
-        link: &mut dyn RelayLink,
-        id: &ContactId,
-        old: &SendQueue,
-    ) {
-        let Ok(blobs) = link.take_pending(&old.send_id) else {
-            return;
-        };
-        if blobs.is_empty() {
-            return;
-        }
-        if let Some(c) = self.contacts.get_mut(id) {
+    /// Reprend au lien les blobs pas encore déposés dans les files que le contact a remplacées, les ouvre et
+    /// garde les messages chiffrés (libsignal) dans l'état, devant ceux qui attendent déjà. Une file n'est
+    /// oubliée qu'une fois vide **et** l'état enregistré : si le facteur ou l'application s'arrête avant,
+    /// la reprise recommence plus tard ([`Self::flush_unsent`] : à chaque relève, entretien et envoi). Un
+    /// message repris deux fois est le même chiffré : gardé une fois ici, ou écarté par libsignal (RT-40).
+    pub(super) fn reclaim_pending(&mut self, link: &mut dyn RelayLink, id: &ContactId) {
+        let mut at = 0usize;
+        // Deux demandes par file suffisent (tout, puis plus rien) ; le reste attendra la fois suivante.
+        for _ in 0..MAX_REPLACED.saturating_mul(2) {
+            let Some(c) = self.contacts.get(id) else {
+                return;
+            };
+            let Some(old) = c.upkeep.replaced.first() else {
+                return;
+            };
+            let most = c.upkeep.unsent.len();
+            if most.saturating_add(pm_courier::courier::MAX_PENDING_PER_QUEUE) > MAX_UNSENT {
+                return;
+            }
+            let Ok(blobs) = link.take_pending(&old.send_id) else {
+                return;
+            };
+            let Some(c) = self.contacts.get_mut(id) else {
+                return;
+            };
+            if blobs.is_empty() {
+                let old = c.upkeep.replaced.remove(0);
+                if link.checkpoint(self).is_err() {
+                    // Pas enregistré : la file reste à reprendre, le facteur garde ce qu'il a rendu.
+                    if let Some(c) = self.contacts.get_mut(id) {
+                        c.upkeep.replaced.insert(0, old);
+                    }
+                    return;
+                }
+                continue;
+            }
             for blob in blobs {
-                // Un blob que l'ancienne clé n'ouvre pas n'était pas de nous : ignoré.
+                let Some(old) = c.upkeep.replaced.first() else {
+                    return;
+                };
+                // Un blob que la clé de sa file n'ouvre pas n'était pas de nous : ignoré.
                 let Ok(wire) = open_blob(&old.key, &old.send_id, &blob) else {
                     continue;
                 };
-                if c.upkeep.unsent.len() < MAX_UNSENT {
-                    c.upkeep.unsent.push(wire);
+                if c.upkeep.unsent.len() < MAX_UNSENT && !c.upkeep.unsent.contains(&wire) {
+                    c.upkeep.unsent.insert(at, wire);
+                    at = at.saturating_add(1);
                 }
             }
         }
-        // Au mieux : un échec d'enregistrement laisse les messages en mémoire, déposés plus bas.
-        let _ = link.checkpoint(self);
-        self.flush_unsent(link, id);
     }
 
     /// Confie la destruction de l'ancienne file au lien (le facteur la vide puis la détruit à un instant
