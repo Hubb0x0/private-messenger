@@ -65,7 +65,7 @@ func jump(code uint16, k uint32, jt, jf uint8) syscall.SockFilter {
 }
 
 // program : liste fermée d'appels système. Tout le reste échoue : ouvrir, lister, effacer ou renommer un
-// fichier, lancer un programme, créer un processus, tracer ou signaler un autre processus, parler à un
+// fichier, lancer un programme, créer un processus, tracer ou signaler un autre processus (même par le noyau), parler à un
 // service du système (sockets locales), ouvrir une nouvelle écoute, rendre de la mémoire exécutable.
 func program() []syscall.SockFilter {
 	const (
@@ -96,6 +96,19 @@ func program() []syscall.SockFilter {
 		jump(eq, syscall.SYS_TGKILL, 0, 4),
 		stmt(load, offArgs),
 		jump(eq, uint32(os.Getpid()), 0, 1),
+		stmt(ret, retAllow),
+		stmt(ret, retDeny),
+		// fcntl : drapeaux et copie d'un descripteur seulement. Sans cela, F_SETOWN, F_SETSIG et O_ASYNC font
+		// envoyer par le noyau n'importe quel signal à un autre processus de l'application (RT-35).
+		jump(eq, syscall.SYS_FCNTL, 0, 10),
+		stmt(load, offArgs+8),
+		jump(eq, syscall.F_GETFL, 6, 0),
+		jump(eq, syscall.F_GETFD, 5, 0),
+		jump(eq, syscall.F_SETFD, 4, 0),
+		jump(eq, syscall.F_DUPFD_CLOEXEC, 3, 0),
+		jump(eq, syscall.F_SETFL, 0, 3),
+		stmt(load, offArgs+16),
+		jump(set, syscall.O_ASYNC, 1, 0),
 		stmt(ret, retAllow),
 		stmt(ret, retDeny),
 		// Mémoire : jamais exécutable.

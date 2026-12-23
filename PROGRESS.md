@@ -2008,3 +2008,11 @@ compressées (nécessaire pour lancer le programme) ; le contenu réel grossit d
 lignes de pont : 10 463 298 exécutions en 421 s, aucun plantage, après correction d'une vérification fausse (DECISIONS).
 Après la boucle, seuls ce test, la cible de fuzzing et la documentation ont changé : tests, format et clippy de
 `pm-transport` repassés, pas toute la boucle.
+
+## RT-35 — Relecture indépendante des ponts obfs4
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `bridge-helper/`, `transport/src/tor.rs`, `transport/tests/obfs4.rs`, documentation. Aucune dépendance.
+Tests vus en échec avant la correction : six (signal, arrêt, places, secret, état en clair, zone IPv6).
+Risques sécurité : voir « Reste » de RT-35.
+Vérifications locales (2026-12-23) : boucle complète verte ; tests du programme Go 10 sur 10 ; fuzzing `bridges` 331 s,
+15 056 680 exécutions, aucun plantage. Reconstruction Android faite sur `claude/integration`.
