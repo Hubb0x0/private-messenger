@@ -45,6 +45,9 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-34 | Deux premières ouvertures de coffre simultanées dans un même processus : l'une échouait parfois | basse (aucune donnée exposée ; l'application n'ouvre qu'un coffre) | corrigé | `core/src/store.rs::rt34_vaults_are_opened_one_at_a_time` |
+| RT-41 | Un message expiré ou supprimé alors qu'il attend encore part quand même, et sa copie chiffrée reste sur le téléphone | moyenne | **ouvert**, correction proposée | essais temporaires ; `docs/studies/MESSAGE_FINI_EN_ATTENTE.md` |
+| RT-40 | Facteur arrêté pendant qu'un contact change de file : les messages qui attendaient étaient perdus | moyenne (perte de messages envoyés) | corrigé | `ffi/tests/lost_send.rs::rt40_*` |
+| RT-39 | Texte de groupe écrit hors ligne : gardé pour plus tard **et** annoncé en erreur, donc renvoyé et reçu deux fois | basse (doublon) | corrigé | `ffi/tests/lost_send.rs::rt39_*`, `core/tests/groups.rs::rt39_*` |
 | RT-38 | Stockage plein puis arrêt du facteur : un message affiché comme envoyé n'avait jamais été écrit, il ne partait pas | moyenne (perte d'un message envoyé) | corrigé | `ffi/tests/lost_send.rs::rt38_*` |
 | RT-37 | Stockage plein puis arrêt du facteur : un message acquitté auprès du relais n'avait jamais été écrit, il était perdu | moyenne (perte d'un message reçu) | corrigé | `courier/tests/courier.rs::rt37_a_message_is_never_acknowledged_before_it_is_written` |
 
@@ -644,7 +647,7 @@ destinataire.
 
 Remarques mineures (L1 à L8) : une file en échec interrompt toute la relève en lien direct (L1) ;
 invitations expirées sans `forget` (L2) ; re-dépôt de chiffrés déjà produits pendant un changement de clé
-en attente (L3) ; pertes silencieuses dans `reseal_pending` (L4) ; ancienne boîte de groupe re-clée au
+en attente (L3) ; pertes silencieuses dans `reseal_pending` (L4, corrigée depuis : RT-40) ; ancienne boîte de groupe re-clée au
 mieux (L5) ; poignées de main inachevées jamais ramassées (L6) ; PROTOCOL § 3.1 dit qu'aucune clé privée
 ne voyage alors que `Move` et la carte de membre portent une graine d'authentification d'expéditeur (L7) ;
 un membre peut annoncer la boîte d'un autre comme la sienne, ce qui double les dépôts chez la victime
@@ -718,6 +721,41 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
 
+### RT-41 — Un message expiré ou supprimé avant d'être parti part quand même (moyenne, ouvert)
+
+- **Constat**, sur demande du propriétaire, par des essais temporaires (18 cas) : à l'échéance ou à la suppression, seule la ligne de
+  l'historique est effacée. Le message chiffré reste dans le coffre ou chez le facteur, et part. Expiré, le contact le reçoit et sa durée
+  ne commence qu'à ce moment. Supprimé pour tous, il part suivi de la demande d'effacement.
+- **Déjà correct** : contact supprimé, groupe quitté. Rien ne part, rien ne reste après la table suivante.
+- **Correction** : proposée, pas codée, à la demande du propriétaire (docs/studies/MESSAGE_FINI_EN_ATTENTE.md).
+
+### RT-40 — Facteur arrêté pendant un changement de file : messages perdus (moyenne, corrigé)
+
+- **Constat** (L4 de la relecture indépendante) : quand un contact change de file, l'application reprend au facteur les messages qui
+  attendaient dans l'ancienne. Si le facteur s'arrêtait à ce moment, elle n'y revenait jamais, et la table suivante lui faisait détruire
+  l'ancienne file. Essayé avec 40 messages : aucun n'arrivait.
+- **Correction** : l'application note l'ancienne file dans le coffre, et la laisse dans la table du facteur, tant que tout n'a pas été
+  repris **et** enregistré. Elle recommence à chaque relève, entretien ou envoi. L'arrêt d'un des deux processus, ou des deux, ne perd rien.
+- **Pas de doublon** : un message repris deux fois est le même message chiffré.
+- **Le protocole ne change pas**, ni le format entre l'application et le facteur, ni l'état du facteur. L'état dans le coffre passe à la
+  version 15 ; les versions 13 et 14 s'ouvrent, essayées avec de vrais fichiers.
+- **Tests** : facteur arrêté avant, après et au milieu de la reprise, application tuée ou non (six cas) ; contact supprimé pendant une reprise.
+- **Reste** : huit files remplacées au plus par contact ; au-delà, la plus ancienne est abandonnée avec ce qui y attend. Il faudrait huit changements
+  sans une seule reprise réussie. Tant qu'une reprise n'est pas finie, le facteur peut encore déposer dans l'ancienne file, que le
+  contact relève pendant son délai de grâce.
+
+### RT-39 — Texte de groupe hors ligne : gardé et annoncé en erreur (basse, corrigé)
+
+- **Constat** : sans réseau, le texte était gardé pour partir plus tard, mais l'application affichait une erreur et ne le montrait pas.
+  L'utilisateur le renvoyait ; le groupe le recevait deux fois. Au-delà de 256 dépôts en attente, les plus anciens étaient jetés sans rien dire.
+- **Correction** : même méthode que RT-38. Le texte et ses dépôts sont enregistrés ensemble, puis déposés. Hors ligne, l'envoi est accepté, le
+  message s'affiche, et l'avis « des messages attendent encore dans l'application » apparaît.
+- **Borne** : au-delà de 256 dépôts en attente dans un groupe, un nouveau texte est refusé avec une erreur, et n'est ni affiché ni gardé.
+  Aucun texte accepté n'est jeté ; 256 places restent réservées aux changements de membres.
+- **Tests** : hors ligne puis en ligne, et borne, vus en échec avant ; réponse du relais perdue et application tuée ; texte refusé absent de l'historique.
+- **Reste** : l'application dépose elle-même les textes de groupe, donc seulement quand elle est ouverte. Modifier ou supprimer un texte de
+  groupe n'existe pas dans l'application.
+
 ### RT-38 — Stockage plein puis facteur tué : un message envoyé était perdu (moyenne, corrigé)
 
 - **Constat** : le facteur répondait « pris » avant d'avoir écrit le message. L'application l'affichait alors comme envoyé
@@ -735,10 +773,7 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
   `FacteurTest.rt38_the_answer_waits_for_the_storage_and_says_what_happened`,
   `DesignTest.messages_kept_in_the_app_are_announced_until_they_leave`.
 - **Reste** :
-  - un **texte de groupe** ne passe pas par le facteur. Sans réseau, il est gardé pour plus tard **et** une erreur s'affiche :
-    l'utilisateur peut le renvoyer, et le groupe le reçoit deux fois. Plus ancien, non corrigé, à décider ;
-  - si le facteur meurt juste pendant qu'il rend les messages d'une file qui change, ceux qui y attendaient sont perdus (L4 de la
-    relecture indépendante) ;
+  - texte de groupe hors ligne : corrigé depuis (RT-39) ; facteur arrêté pendant un changement de file : corrigé depuis (RT-40) ;
   - un message resté dans l'application repart seulement quand elle est ouverte ;
   - si le stockage du coffre est plein lui aussi, l'envoi est refusé avec une erreur : rien n'est affiché comme envoyé ;
   - non essayé sur un vrai téléphone au stockage plein.

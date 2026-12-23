@@ -2074,3 +2074,17 @@ Tests prévus : facteur tué après un échec d'écriture (texte, photo, groupe)
 Résultat : 597 tests Rust et 168 tests Android passent, 0 avertissement, audit, deny et semgrep propres, APK conforme. Les essais
 échouent sans la correction. Fuzzing de 310 s sur l'état du coffre (83 756 essais, cible refaite : voir DECISIONS) et sur l'état du
 facteur (234 351 essais). Restes : docs/REDTEAM.md, RT-38.
+
+## Corrections d'envoi, suite (branche `claude/corrections-envoi`)
+Statut : A, B, C FAITS (vérifié en local ; CI, émulateur et téléphone à faire) ; D : proposition à valider
+Plan :
+- **A, RT-39** : texte de groupe hors ligne enregistré puis déposé, comme RT-38 ; plus d'erreur trompeuse ; borne franche.
+- **B** : seul le scan vérifie ; une phrase le dit à l'écran.
+- **C, RT-40** (L4) : la file remplacée reste notée jusqu'à la fin de la reprise. Pas de changement de protocole.
+- **D, RT-41** : vérifier ce que devient un message expiré ou supprimé qui attend ; proposition, sans code.
+Risques sécurité : doublon ; texte accepté puis jeté ; file abandonnée gardée après la suppression d'un contact ; ancien coffre illisible.
+Tests prévus : hors ligne, réponse perdue, borne ; facteur arrêté à trois moments, application tuée ou non ; coffres 13 et 14 ; écran.
+Résultat : 603 tests Rust et 169 tests Android passent, 0 avertissement, audit, deny et semgrep propres, APK conforme. Les essais de
+RT-39 (hors ligne, borne), de RT-40 (facteur arrêté) et de l'écran ont été vus en échec avant. Fuzzing de 311 s sur l'état du coffre, avec une
+file remplacée (75 963 essais, aucun défaut). Premier passage refusé par clippy (conversion dans un test), corrigé, boucle refaite.
+D : 18 cas essayés, règle non tenue pour un message expiré ou supprimé : docs/studies/MESSAGE_FINI_EN_ATTENTE.md, attend une décision.

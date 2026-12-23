@@ -1,6 +1,7 @@
 # Étude — Horloge et coche sur les messages envoyés (avant tout code)
 
-Statut : **à valider par le propriétaire**. Aucun code écrit pour cette étude.
+Statut : **méthode A acceptée par le propriétaire (2026-12-23)**. À coder seulement après ses essais et la fusion du design et de
+RT-38. Aucun code écrit.
 
 ## En bref
 
@@ -90,7 +91,8 @@ Compatible, sur ce que prévoit la branche `claude/mod-coffre-leurre` :
   - étiquettes et état dans une colonne de la table des messages, identique et présente dans les deux coffres ; pas de
     nouveau réglage, dont l'ordre d'écriture pourrait trahir (RT-36, n° 2) ;
   - le numéro au hasard fait partie de l'état mis de côté, pas d'un fichier commun ;
-  - les étiquettes comptent dans la taille fixe du coffre ; au plus 512 blocs en attente par contact, soit 8 Kio.
+  - les étiquettes comptent dans la taille fixe du coffre ; au plus 512 blocs en attente par contact, soit 8 Kio ;
+  - la copie chiffrée gardée jusqu'à la coche y compte aussi : 12 Kio par bloc, soit 6 Mio au plus par contact.
 - Le programme d'attaque RT-25 devrait être rejoué avec cette colonne avant toute fusion.
 
 ## Si un processus est tué
@@ -102,7 +104,7 @@ Compatible, sur ce que prévoit la branche `claude/mod-coffre-leurre` :
 | Application tuée ou verrouillée, facteur vivant | Le facteur continue. À l'ouverture, une seule question remet tout à jour. |
 | Facteur tué avant d'avoir écrit | L'application a gardé le message : horloge, puis nouvel essai (RT-38). |
 | Facteur tué après le dépôt, avant de l'avoir noté | Il dépose le même bloc une seconde fois, le contact l'écarte. L'horloge dure un peu plus. |
-| État du facteur perdu | Horloge qui ne change plus. **Voir la question 2.** |
+| État du facteur perdu | Horloge ; l'application a gardé la copie chiffrée et la confie de nouveau (décision 3). |
 
 ## Groupes
 
@@ -112,7 +114,7 @@ Compatible, sur ce que prévoit la branche `claude/mod-coffre-leurre` :
 - **Coche seulement quand toutes les boîtes ont accepté.** Un seul membre en retard : horloge. Ni compte (« 3 sur 5 »), ni
   nom : ce serait un début d'accusé de réception par personne.
 - Membre parti du groupe : sa boîte ne compte plus.
-- Boîte d'un membre présent qui refuse jusqu'à l'abandon : l'horloge reste. **Voir la question 1.**
+- Boîte d'un membre présent qui refuse jusqu'à l'abandon : l'horloge reste (décision 2).
 
 ## Photos, vocaux et fichiers en plusieurs morceaux
 
@@ -139,10 +141,26 @@ Compatible, sur ce que prévoit la branche `claude/mod-coffre-leurre` :
   réponse du relais ; fuzzing du format local ; attaque RT-25 rejouée.
 - Aucune dépendance ni permission.
 
-## Décisions demandées
+## Copie chiffrée gardée jusqu'à la coche
 
-1. Boîte de groupe qui refuse jusqu'à l'abandon : laisser l'horloge ? *Recommandé : oui.* La coche doit rester vraie.
-2. État du facteur perdu (cas très rare, par exemple la clé matérielle effacée par une mise à jour) : l'application a déjà
-   effacé sa copie, et le message ne partira plus. Voulez-vous qu'elle garde la copie chiffrée jusqu'à la coche, pour la
-   confier de nouveau ? *Recommandé : oui.* Coût : le coffre grossit de 12 Kio par bloc en attente.
-3. Accord pour coder la méthode A, après la fusion du nouveau design et de RT-38 ?
+L'application garde le bloc chiffré jusqu'à ce que le relais ait répondu « pris », pour pouvoir le confier de nouveau si le facteur
+perd son état. Le confier deux fois est sans danger : c'est le même message chiffré, le contact ne peut le lire qu'une fois.
+
+**Condition du propriétaire** : la copie disparaît dès que le message n'a plus à exister. Un essai par cas :
+
+| Cas | Essai |
+|---|---|
+| Le message arrive à échéance | plus de copie dans le coffre, et elle n'est jamais confiée de nouveau |
+| Le message est supprimé | pareil |
+| Le contact est supprimé | pareil, pour tous ses messages |
+| Le groupe est quitté ou supprimé | pareil, pour tous ses messages |
+| La coche arrive | la copie est effacée dans la même écriture |
+
+Aujourd'hui, les deux premiers cas ne sont pas respectés pour un message qui attend déjà : voir
+[la proposition RT-41](MESSAGE_FINI_EN_ATTENTE.md). Elle est à coder en même temps.
+
+## Décisions du propriétaire (2026-12-23)
+
+1. Méthode A acceptée ; à coder après ses essais et la fusion du design et de RT-38.
+2. Boîte de groupe qui refuse jusqu'à l'abandon : l'horloge reste.
+3. Copie chiffrée gardée jusqu'à la coche : oui, à la condition ci-dessus.

@@ -2446,3 +2446,20 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   `pm-core`, MIT/Apache-2.0).
 - **`Messenger::fuzzing_snapshot`** : rend l'état à cette cible ; compilée seulement avec `cfg(fuzzing)`, donc absente de l'application.
   `Cargo.toml` déclare cette condition ; toute autre condition inconnue devient une erreur (avant : un avertissement).
+
+## Textes de groupe hors ligne, changement de file, vérification (branche `claude/corrections-envoi`, 2026-12-23)
+
+- **RT-39** : un texte de groupe suit la règle de RT-38, enregistrer puis déposer. Un lien qui ne garde pas les messages (tests sans
+  facteur) rend toujours une erreur de réseau : ce comportement et ses tests ne changent pas.
+  - `MAX_OUTBOX` passe de 256 à 512. Un texte est refusé au-delà de 256 ; le reste est pour les changements de membres, qui sinon
+    jetteraient des textes acceptés. Le plus gros texte dans le plus grand groupe demande 62 dépôts.
+  - Un dépôt que la boîte d'un membre refuse ne déclenche pas l'avis : ce n'est pas une panne de ce téléphone.
+- **RT-40** : l'application garde l'adresse de la file remplacée (8 au plus par contact). Écarté : faire garder les messages au facteur sans limite, ce qui aurait
+  changé son état. État dans le coffre : version 15 ; 13 et 14 restent lues. Pas de retour possible à une version antérieure.
+- **Protocole réseau, format IPC (6) et état du facteur (6) inchangés. Aucune dépendance ajoutée.**
+- **Vérification d'un contact** (décision du propriétaire) : le scan en personne reste le seul moyen de passer « vérifié ». Le bouton « Oui, ils
+  sont identiques » de l'image n'est pas ajouté ; l'écran, le tutoriel et les réglages le disent.
+- **Avis des messages en attente** : il parlait du stockage seul ; il cite aussi l'absence de réseau.
+- **Horloge et coche** (décisions du propriétaire) : méthode A, plus tard ; voir docs/studies/HORLOGE_COCHE.md.
+- **RT-41** : constat et proposition seulement ; voir docs/studies/MESSAGE_FINI_EN_ATTENTE.md.
+- `ffi/tests/data/vault-v14` est un coffre d'essai créé par le code précédent, sans donnée réelle.
