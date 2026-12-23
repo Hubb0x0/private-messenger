@@ -26,6 +26,10 @@ pub const SPREAD_MEAN_MS: u64 = 120_000;
 /// Graines de rechange au plus d'une file étalée.
 pub const MAX_PREVIOUS_SEEDS: usize = 4;
 
+/// Boîtes tenues par ce téléphone au plus (mode direct) : chacune garde des circuits Tor ouverts en
+/// permanence.
+pub const MAX_HOSTS: usize = 8;
+
 /// Rythme propre à une file de dépôt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
@@ -37,6 +41,18 @@ pub enum Pace {
     /// Boîte d'un membre de groupe : les blobs confiés partent un par un, à des instants aléatoires
     /// ([`SPREAD_MEAN_MS`] en moyenne) propres à cette boîte ; rien d'autre n'y est déposé.
     Spread,
+    /// Boîte tenue par le téléphone du contact (mode direct) : comme [`Self::General`], factices compris ;
+    /// un téléphone injoignable n'est réessayé qu'après un délai.
+    Direct,
+    /// Boîte du mode direct d'une conversation réglée sur Rapide.
+    DirectFast,
+}
+
+impl Pace {
+    /// Vrai pour une boîte tenue par le téléphone du contact.
+    pub fn is_direct(self) -> bool {
+        matches!(self, Self::Direct | Self::DirectFast)
+    }
 }
 
 /// Rythme choisi par l'utilisateur (red team RT-15).
@@ -93,7 +109,7 @@ impl Mode {
     }
 }
 
-/// Graine d'authentification d'une file (secret : ni `Debug`, ni `Display`, effacée à la destruction).
+/// Graine d'authentification d'une file (secret : `Debug` masqué, pas de `Display`, effacée à la destruction).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Seed([u8; AUTH_SEED_LEN]);
 
@@ -109,8 +125,15 @@ impl Seed {
         AuthKey::from_seed(&mut copy)
     }
 
-    pub(crate) fn expose(&self) -> &[u8; AUTH_SEED_LEN] {
+    /// Octets de la graine (réservé au facteur et à son réseau).
+    pub fn expose(&self) -> &[u8; AUTH_SEED_LEN] {
         &self.0
+    }
+}
+
+impl std::fmt::Debug for Seed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Seed(<masqué>)")
     }
 }
 
@@ -180,6 +203,22 @@ impl SpareEntry {
     }
 }
 
+/// Boîte à tenir sur ce téléphone pour un contact (mode direct) : un service onion qui n'accepte que
+/// des dépôts signés par ce contact.
+#[derive(Clone, PartialEq)]
+pub struct HostEntry {
+    /// Graine de l'adresse onion.
+    pub onion: Seed,
+    /// Boîte, vue du principal.
+    pub recv_id: RecvId,
+    /// Identifiant de dépôt donné au contact.
+    pub send_id: SendId,
+    /// Clé publique d'envoi du contact.
+    pub sender_pub: [u8; PUB_LEN],
+    /// Conversation réglée sur Rapide (notification sans contenu).
+    pub fast: bool,
+}
+
 /// Table complète, remplacée d'un bloc par le processus principal.
 #[derive(Clone, PartialEq)]
 pub struct Table {
@@ -195,6 +234,10 @@ pub struct Table {
     pub renew_mean_ms: u64,
     /// Pauses leurres par file et par jour (0 : désactivées, le défaut ; au plus [`MAX_DECOY_PAUSES`]).
     pub decoy_pauses: u8,
+    /// Boîtes à tenir (mode direct ; vide par défaut : ce téléphone n'accepte alors aucune connexion).
+    pub hosts: Vec<HostEntry>,
+    /// Boîtes fermées dont les blobs déjà reçus attendent encore le principal.
+    pub closed: Vec<RecvId>,
 }
 
 impl std::fmt::Debug for Table {
@@ -212,6 +255,8 @@ impl Default for Table {
             spares: Vec::new(),
             renew_mean_ms: 86_400_000,
             decoy_pauses: 0,
+            hosts: Vec::new(),
+            closed: Vec::new(),
         }
     }
 }
@@ -233,6 +278,8 @@ fn write_pace(w: &mut Writer, e: &SendEntry) -> Decoded<()> {
         Pace::General => w.u8(0),
         Pace::Fast => w.u8(1),
         Pace::Spread => w.u8(2),
+        Pace::Direct => w.u8(3),
+        Pace::DirectFast => w.u8(4),
     }
     if e.pace != Pace::Spread {
         return if e.previous.is_empty() {
@@ -256,6 +303,8 @@ fn read_pace(r: &mut Reader<'_>) -> Decoded<(Pace, Vec<Seed>)> {
     match r.u8()? {
         0 => Ok((Pace::General, Vec::new())),
         1 => Ok((Pace::Fast, Vec::new())),
+        3 => Ok((Pace::Direct, Vec::new())),
+        4 => Ok((Pace::DirectFast, Vec::new())),
         2 => {
             let n = usize::from(r.u8()?);
             if n > MAX_PREVIOUS_SEEDS {
@@ -295,6 +344,8 @@ impl Table {
             || self.spares.len() > MAX_QUEUES
             || !(MIN_RENEW_MEAN_MS..=MAX_RENEW_MEAN_MS).contains(&self.renew_mean_ms)
             || self.decoy_pauses > MAX_DECOY_PAUSES
+            || self.hosts.len() > MAX_HOSTS
+            || self.closed.len() > MAX_QUEUES
         {
             return Err(Malformed);
         }
@@ -320,6 +371,18 @@ impl Table {
             w.raw(&e.sender_pub);
             w.u8(lifetime_code(e.lifetime));
             w.u8(flag(e.urgent));
+        }
+        w.u16(self.hosts.len())?;
+        for e in &self.hosts {
+            w.raw(e.onion.expose());
+            w.raw(e.recv_id.as_bytes());
+            w.raw(e.send_id.as_bytes());
+            w.raw(&e.sender_pub);
+            w.u8(flag(e.fast));
+        }
+        w.u16(self.closed.len())?;
+        for id in &self.closed {
+            w.raw(id.as_bytes());
         }
         w.u64(self.renew_mean_ms);
         w.u8(self.decoy_pauses);
@@ -381,6 +444,34 @@ impl Table {
             pubs.push(p);
             spares.push(e);
         }
+        // Un identifiant ne désigne qu'une file, qu'elle soit relevée ou tenue ici.
+        let mut taken: Vec<RecvId> = recv.iter().map(|e| e.recv_id).collect();
+        let n = r.count(MAX_HOSTS)?;
+        let mut hosts: Vec<HostEntry> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let e = HostEntry {
+                onion: Seed(r.array()?),
+                recv_id: r.recv_id()?,
+                send_id: r.send_id()?,
+                sender_pub: r.array()?,
+                fast: flag_from(r.u8()?)?,
+            };
+            if taken.contains(&e.recv_id) || hosts.iter().any(|h| h.onion == e.onion) {
+                return Err(Malformed);
+            }
+            taken.push(e.recv_id);
+            hosts.push(e);
+        }
+        let n = r.count(MAX_QUEUES)?;
+        let mut closed: Vec<RecvId> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.recv_id()?;
+            if taken.contains(&id) {
+                return Err(Malformed);
+            }
+            taken.push(id);
+            closed.push(id);
+        }
         let renew_mean_ms = r.u64()?;
         let decoy_pauses = r.u8()?;
         if !(MIN_RENEW_MEAN_MS..=MAX_RENEW_MEAN_MS).contains(&renew_mean_ms)
@@ -395,6 +486,8 @@ impl Table {
             spares,
             renew_mean_ms,
             decoy_pauses,
+            hosts,
+            closed,
         })
     }
 
@@ -409,7 +502,7 @@ impl Table {
     /// Rythme effectif d'une file où déposer (hors files étalées, [`Table::is_spread`]).
     pub(crate) fn send_mode(&self, id: &SendId) -> Mode {
         match self.send_entry(id) {
-            Some(e) if e.pace == Pace::Fast => Mode::Fast,
+            Some(e) if matches!(e.pace, Pace::Fast | Pace::DirectFast) => Mode::Fast,
             _ => self.mode,
         }
     }
@@ -417,6 +510,20 @@ impl Table {
     /// Vrai pour la boîte d'un membre de groupe : dépôts étalés, jamais de factice.
     pub(crate) fn is_spread(&self, id: &SendId) -> bool {
         self.send_entry(id).is_some_and(|e| e.pace == Pace::Spread)
+    }
+
+    /// Vrai si la file est la boîte tenue par le téléphone d'un contact.
+    pub(crate) fn is_direct(&self, id: &SendId) -> bool {
+        self.send_entry(id).is_some_and(|e| e.pace.is_direct())
+    }
+
+    pub(crate) fn host_entry(&self, id: &RecvId) -> Option<&HostEntry> {
+        self.hosts.iter().find(|e| &e.recv_id == id)
+    }
+
+    /// Boîte tenue ici, ou fermée mais pas encore vidée par le principal.
+    pub(crate) fn is_ours(&self, id: &RecvId) -> bool {
+        self.host_entry(id).is_some() || self.closed.contains(id)
     }
 
     pub(crate) fn recv_entry(&self, id: &RecvId) -> Option<&RecvEntry> {

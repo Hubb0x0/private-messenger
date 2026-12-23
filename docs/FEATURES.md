@@ -825,6 +825,18 @@ par `tests/courier_deps.rs`, mémoire vérifiée par `tests/courier_process.rs`)
   délai total `WAKE_TIMEOUT` (15 s) : un relais de réveil hostile choisi par un contact ne peut pas geler
   l'application (red team RT-04).
 
+## Mode direct entre téléphones (partie 2, module 4 ; désactivé par défaut)
+
+- Menu « ⋮ » d'une conversation, « Mode direct… » : avertissement, puis proposer, accepter, refuser, arrêter ou
+  reprendre par les relais. Réservé aux contacts vérifiés en personne, huit conversations au plus.
+- `Messenger::{direct_state, direct_paused, direct_waiting, start_direct, stop_direct, resume_relay}`, mêmes fonctions
+  dans la liaison ; `ContactView::{direct, direct_paused}` ; événement `DirectChanged`.
+- Chaque téléphone tient, pour ce seul contact, un service onion dans le facteur (`pm_transport::host`) qui n'accepte
+  que des dépôts signés par lui. « Reçu » n'est répondu qu'une fois le blob enregistré sur le stockage.
+- Une ligne rouge reste affichée dans la conversation tant que le mode direct n'est pas désactivé, avec le nombre de
+  messages qui attendent le téléphone du contact.
+- Photos, vocaux et accusés de cette conversation suivent le même chemin ; les groupes restent sur les relais.
+
 ## Vérification formelle (`formal/`, jamais livré)
 
 Premier modèle Tamarin du 1-à-1 (`formal/one_to_one.spthy`, B7) : invitation, poignée de main, message,

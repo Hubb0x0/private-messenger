@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use crate::bundle::PublicKeyBundle;
 use crate::error::Result;
 use crate::handshake::Handshake;
-use crate::message::{AppMessage, Body, MessageId};
 use crate::session::ContactId;
 
 use super::relay_ops::delete_queue;
@@ -24,6 +23,7 @@ impl Messenger {
         use crate::courier::{recv_entry, send_entry};
         let mut recv = Vec::new();
         let mut send = Vec::new();
+        let (mut hosts, mut closed) = (Vec::new(), Vec::new());
         for c in self.contacts.values() {
             // Rythme par conversation : toutes les files d'une conversation Rapide le sont.
             let mut entry = recv_entry(&c.recv.relay, c.recv.recv_id, c.recv.auth.expose());
@@ -41,6 +41,9 @@ impl Messenger {
                 }
                 send.push(entry);
             }
+            hosts.extend(c.direct.host_entry(c.fast));
+            closed.extend(c.direct.closed_id());
+            send.extend(c.direct.send_entry(c.fast));
         }
         recv.extend(self.groups.courier_entries());
         // Boîtes des membres, le temps d'un envoi étalé (RT-24) : seulement pour les groupes concernés.
@@ -71,6 +74,8 @@ impl Messenger {
             spares,
             renew_mean_ms: u64::from(days).saturating_mul(86_400_000),
             decoy_pauses: self.decoy_pauses,
+            hosts,
+            closed,
         }
     }
 
@@ -193,12 +198,7 @@ impl Messenger {
                     .flatten()
                     .is_none()
             {
-                let Ok(noise) =
-                    MessageId::random().and_then(|mid| AppMessage::new(mid, None, 0, Body::Noise))
-                else {
-                    return;
-                };
-                if self.send(link, &id, &noise).is_err() {
+                if self.send_cover(link, &id).is_err() {
                     return;
                 }
                 if let Some(c) = self.contacts.get_mut(&id) {

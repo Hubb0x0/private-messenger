@@ -233,12 +233,14 @@ fixe que les messages applicatifs (8 192 octets avant chiffrement) : le relais n
 d'un message ordinaire.
 
 ```
-en-tête : version u8 (= 1) | type u8 | 2 octets (nuls, sauf type 15 : numéro d'annonce u16, jamais nul) | charge utile | zéros
+en-tête : version u8 (= 1) | type u8 | 2 octets (nuls, sauf types 15, 22 et 23 : numéro d'annonce u16, jamais nul) | charge utile | zéros
 type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) | clé publique d'envoi (32)
 type 9  acceptation  : clé publique d'envoi (32)
 type 10 prêt         : (vide)
 type 15 file déplacée: relay_len u8 | relay | send_id (32) | clé de file (32) | graine d'envoi (32)
 type 16 renouvellement: (vide)
+type 22 mode direct  : comme le type 15, pour la boîte tenue par le téléphone (adresse onion)
+type 23 fin du direct: (vide)
 ```
 
 1. Bob lit l'invitation, vérifie version, bornes et expiration, ouvre la session libsignal (PQXDH) avec le
@@ -376,6 +378,21 @@ sécurité (le réglage éphémère est une préférence partagée de la convers
 l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : la seule commande émise lors d'une relève est `RECV`. Un message dont la clé
 d'identité diffère de celle du contact produit l'événement local `IdentityChanged` (alerte) et bloque
 l'envoi vers ce contact (§2).
+
+### 4.2 bis Mode direct (partie 2, module 4 : `pm_core::messenger::direct`)
+
+Chacun annonce, par la session chiffrée et par le relais, une boîte tenue par son propre téléphone (type 22) : adresse
+onion, `send_id`, clé de file et graine d'envoi neufs, réservés à ce contact. L'annonce reçue est seulement retenue.
+Le mode est **actif** quand chacun a la boîte de l'autre ; les messages applicatifs y vont alors exclusivement, avec le
+même chiffrement (session, puis clé de file) et le même format `SEND` qu'un relais. Le téléphone qui reçoit joue le rôle
+du relais pour ce seul verbe : `Hello` (nonce, difficulté 0), puis au plus 64 `SEND` signés ; toute autre commande est
+refusée et la connexion fermée. `Ok` signifie « enregistré sur le stockage » ; sinon la connexion se ferme sans réponse.
+
+Les types 22 et 23 partagent une numérotation croissante par sens : une annonce plus ancienne que la dernière vue est
+ignorée. Fin (type 23) ou clé d'identité changée : la boîte se ferme, ce qui n'est pas parti est retenu et l'envoi est
+suspendu. Les files de relais restent relevées et alimentées en bruit pendant tout ce temps ; les messages de contrôle
+(types 15, 16, 22, 23)
+y passent toujours.
 
 ### 4.3 Suppression d'un contact
 `DEL` sur la file de réception, puis oubli local de la session libsignal et des clés de file (même si le
@@ -834,9 +851,9 @@ processus facteur).
 - **Relance au démarrage** (Android) : `BOOT_COMPLETED` relance le service dans son processus, sans le
   coffre, s'il a déjà un état.
 
-### 12.1 Messages IPC (`pm_courier::ipc`, version 6)
+### 12.1 Messages IPC (`pm_courier::ipc`, version 7)
 
-Trame ≤ 512 Kio : `version u8 (= 6) | type u8 | corps`. Un bloc du protocole relais y est écrit
+Trame ≤ 512 Kio : `version u8 (= 7) | type u8 | corps`. Un bloc du protocole relais y est écrit
 `taille u8 (0 = petit, 1 = grand) | bloc`. Type inconnu, mauvaise version, champ hors bornes
 ou octet en trop : réponse `Refusé`, sans effet. Fuzzés (`courier/fuzz`).
 
@@ -846,11 +863,14 @@ Demandes                              corps
                n × (relay_len u8 | relay | recv_id 32 | graine 32 | rapide u8 (0 ou 1)) |
                n_send u16 (≤ 512) |
                n × (relay_len u8 | relay | send_id 32 | graine 32 |
-                    rythme u8 (0 général, 1 rapide, 2 étalé) |
+                    rythme u8 (0 général, 1 rapide, 2 étalé, 3 direct, 4 direct rapide) |
                     si étalé : n_passées u8 (≤ 4) | n_passées × graine 32) |
                n_réserves u16 (≤ 512) |
                n × (relay_len u8 | relay | graine 32 | clé publique d'expéditeur 32 | durée de vie u8 |
                     urgente u8 (0 ou 1)) |
+               n_boîtes u16 (≤ 8) |
+               n × (graine onion 32 | recv_id 32 | send_id 32 | clé publique d'expéditeur 32 | rapide u8) |
+               n_fermées u16 (≤ 512) | n × recv_id 32 |
                période moyenne u64 ms (1 min à 400 j) | pauses leurres u8 (≤ 3)
                (identifiants et clés publiques de réserve uniques)
 2 Enqueue      send_id 32 | blob (BLOB_LEN)
@@ -862,12 +882,15 @@ Demandes                              corps
 8 Spares       (vide)
 9 Retire       recv_id 32 (file de la table)
 10 Room        send_id 32 (file de la table)
+11 Address     graine onion 32
+12 Pending     send_id 32
 Réponses
 0x81 Ok | 0x82 Plein | 0x83 Msg (blob_id 32 | blob) | 0x84 Vide | 0x85 Perdue |
 0x86 Préparée (ticket u64 | nonce 32 | difficulté u8) | 0x87 Réponse (bloc) |
 0x88 Blobs (n u16 ≤ 32 | n × blob) | 0x89 Injoignable | 0x8a Refusé |
 0x8b Réserves (n u16 ≤ 512 | n × (clé publique du destinataire 32 | recv_id 32 | send_id 32)) |
-0x8c Place (blobs acceptés pour cette file u16 | en tout u16)
+0x8c Place (blobs acceptés pour cette file u16 | en tout u16) ; pour Pending : blobs en attente |
+0x8d Adresse (relay_len u8 | relay)
 ```
 
 Sur Android, chaque trame est une transaction Binder vers le service lié **non exporté** du facteur, qui

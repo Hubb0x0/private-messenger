@@ -12,6 +12,7 @@ import uniffi.pm_ffi.CourierChannel
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
 import uniffi.pm_ffi.Content
+import uniffi.pm_ffi.DirectStatus
 import uniffi.pm_ffi.GroupMessageView
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
@@ -83,6 +84,9 @@ class FakeState {
 
     /** La relève échoue (facteur injoignable). */
     var pollFails = false
+
+    /** Messages directs en attente du téléphone du contact. */
+    var directWaiting = 0u
 
     /** Présentations de contacts en cours. */
     val introductions = mutableListOf<IntroductionView>()
@@ -157,7 +161,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         open().calls += "accept"
         if (!link.startsWith("pm://invite/")) throw MessengerException.Expired()
         val id = open().nextId()
-        s.contacts += ContactView(id, name, true, false, false, 0u, false, null)
+        s.contacts += ContactView(id, name, true, false, false, 0u, false, null, DirectStatus.OFF, false)
         return id
     }
 
@@ -275,6 +279,7 @@ class FakeBackend(private val s: FakeState) : Backend {
     private fun add(contact: String, content: Content, replyTo: String? = null): String {
         val c = open().contacts.firstOrNull { it.id == contact } ?: throw MessengerException.NotFound()
         if (c.identityChanged) throw MessengerException.IdentityChanged()
+        if (c.directPaused) throw MessengerException.DirectPaused()
         val id = s.nextId()
         s.histories.getOrPut(contact) { mutableListOf() } += MessageView(id, true, 1_700_000_000uL, null, replyTo, null, content)
         return id
@@ -338,13 +343,37 @@ class FakeBackend(private val s: FakeState) : Backend {
         s.introductions.remove(i)
         val by = s.contacts.firstOrNull { it.id == i.contact }?.name
         val contact = s.nextId()
-        s.contacts += ContactView(contact, i.name, true, false, false, 0u, false, by)
+        s.contacts += ContactView(contact, i.name, true, false, false, 0u, false, by, DirectStatus.OFF, false)
         return contact
     }
 
     override fun setContactFast(contact: String, fast: Boolean) {
         open().calls.add("setContactFast:$fast")
         open().update(contact) { it.copy(fast = fast) }
+    }
+
+    override fun startDirect(contact: String) {
+        open().calls.add("startDirect")
+        open().update(contact) {
+            if (!it.verified) throw MessengerException.NotReady()
+            val agreed = it.direct == DirectStatus.PROPOSED
+            it.copy(direct = if (agreed) DirectStatus.ACTIVE else DirectStatus.OFFERED, directPaused = it.directPaused && !agreed)
+        }
+    }
+
+    override fun stopDirect(contact: String) {
+        open().calls.add("stopDirect")
+        open().update(contact) { it.copy(direct = DirectStatus.OFF, directPaused = false) }
+    }
+
+    override fun resumeRelay(contact: String) {
+        open().calls.add("resumeRelay")
+        open().update(contact) { it.copy(directPaused = false) }
+    }
+
+    override fun directWaiting(contact: String): UInt {
+        open().calls.add("directWaiting")
+        return s.directWaiting
     }
 
     override fun setInactivityLimit(days: UInt?) {

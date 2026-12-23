@@ -1,8 +1,11 @@
-//! [ÉTUDE] Mode sans relais, de téléphone à téléphone par services onion (docs/studies/
-//! C5_MODE_SANS_RELAIS.md). **Rien de ce mode n'est codé** : ce fichier ne contient qu'une simulation
-//! (graines fixes) qui chiffre l'étude, et trois affirmations qualitatives qui la résument.
+//! Mode direct, de téléphone à téléphone par services onion (docs/studies/C5_MODE_SANS_RELAIS.md).
 //!
-//! Modèle :
+//! 1. L'étude C5, écrite avant le code : délais et corrélation d'un mode direct **immédiat**.
+//! 2. Red team RT-30 : le mode direct **tel qu'il est codé** (partie 2, module 4), au rythme du facteur et
+//!    avec ses factices. Le résultat est une limite assumée, affichée dans l'application avant
+//!    d'accepter : un observateur des deux connexions relie toujours les deux téléphones.
+//!
+//! Modèle de l'étude :
 //! - 20 conversations, 14 jours ; chaque correspondant écrit en moyenne 10 messages par jour (processus
 //!   de Poisson) ;
 //! - chaque téléphone alterne des périodes « joignable » (processus du facteur vivant, Tor prêt, service
@@ -262,5 +265,66 @@ fn c5_study_direct_onion_mode_delays_and_linkability() {
     for (direct, mixed) in links {
         assert!(direct > 0.9, "direct : {direct}");
         assert!(mixed > 0.9, "mixte : {mixed}");
+    }
+}
+
+/// Salves vues par un observateur des 40 connexions pendant `hours` : chaque téléphone a un contact
+/// (son voisin) et deux autres conversations par relais, au rythme `mode` du facteur. Avec `direct`, les
+/// dépôts vers le voisin (vrais ou factices : même apparence) arrivent chez lui 1 à 3 secondes plus
+/// tard ; sinon ils vont dans une file de relais et rien n'arrive chez le voisin à cet instant.
+fn courier_bursts(mode: pm_courier::Mode, direct: bool, hours: f64, seed: u64) -> Vec<Vec<f64>> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let end = hours * 3600.0;
+    let secs = |ms: u64| f64::from(u32::try_from(ms / 1000).unwrap());
+    let send = secs(mode.send_mean_ms().unwrap());
+    let recv = secs(mode.recv_mean_ms());
+    let mut bursts = vec![Vec::new(); 2 * PAIRS];
+    for x in 0..2 * PAIRS {
+        for conversation in 0..3 {
+            for mean in [send, recv] {
+                let mut t = exp(&mut rng, mean);
+                while t < end {
+                    bursts[x].push(t);
+                    t += exp(&mut rng, mean);
+                }
+            }
+            if direct && conversation == 0 {
+                let mut t = exp(&mut rng, send);
+                while t < end {
+                    bursts[x].push(t);
+                    bursts[x ^ 1].push(t + 1.0 + 2.0 * rng.random::<f64>());
+                    t += exp(&mut rng, send);
+                }
+            }
+        }
+    }
+    bursts
+}
+
+/// RT-30, attaque réussie et assumée : les factices cachent **quand** on écrit, pas **à qui** le téléphone
+/// parle. Aucun message n'est nécessaire : les dépôts du mode direct suffisent.
+#[test]
+fn rt30_an_observer_of_both_lines_links_direct_phones_even_with_dummies() {
+    for mode in [pm_courier::Mode::Discreet, pm_courier::Mode::Balanced] {
+        for hours in [1.0, 6.0] {
+            let link = |direct| linking(&courier_bursts(mode, direct, hours, 7));
+            let (direct, relay) = (link(true), link(false));
+            println!(
+                "{mode:?}, {hours:>2} h d'observation : relie {:>3.0} % en direct, {:>2.0} % par relais \
+                 (hasard 3 %)",
+                100.0 * direct,
+                100.0 * relay
+            );
+            if hours > 5.0 {
+                assert!(
+                    direct > 0.9,
+                    "{mode:?} : la limite affichée doit être revue : {direct}"
+                );
+            }
+            assert!(
+                relay < 0.2,
+                "{mode:?} : le relais ne relie pas ainsi : {relay}"
+            );
+        }
     }
 }

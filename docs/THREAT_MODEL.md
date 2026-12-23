@@ -565,3 +565,28 @@ sécurité le révèle. Le modèle formel (`formal/`) établit, pour le 1-à-1 e
 secret des clés de file, des graines d'envoi et des messages, et l'accord des deux côtés en fin de
 poignée de main, face à un relais malveillant. Il ne dit rien du temps, des volumes, de la
 disponibilité, des groupes, ni de la conformité du code au modèle.
+
+## Mode direct entre téléphones (partie 2, module 4)
+
+Désactivé par défaut, contact par contact. Il faut un contact vérifié en personne et un appui des deux côtés, après un
+avertissement.
+
+- **Ce que cela apporte** : aucun relais ne voit ni ne garde les messages de cette conversation.
+- **Ce qu'un attaquant y gagne** :
+
+| Attaquant | Avec les relais | En mode direct |
+|---|---|---|
+| Observateur des deux connexions Internet | ne relie pas mieux que le hasard (RT-15) | **relie les deux téléphones en quelques heures** (RT-30) |
+| Le contact | ne sait pas quand le téléphone est allumé | **le voit à tout moment** |
+| Le relais | voit des files et leur rythme | voit toujours ces files, au même rythme, avec du bruit seulement |
+| Quelqu'un qui apprend l'adresse onion | sans objet | sait si le téléphone est joignable ; ne peut rien déposer ni lire |
+| Quelqu'un qui saisit le facteur (sans la phrase) | graines des files, blobs chiffrés | en plus : l'adresse onion tenue pour chaque contact direct et celle du téléphone du contact |
+
+- **Ce qui ne change pas** : contenu chiffré de bout en bout ; seul effet d'un message reçu : stocker un blob (A4) ; rien
+  n'est accepté tant qu'aucun mode direct n'est actif ou proposé ; les groupes passent par les relais.
+- **Jamais de bascule automatique** : contact injoignable, les messages attendent ; contact qui arrête, l'envoi est
+  suspendu jusqu'au choix de l'utilisateur.
+- **Une adresse par contact** (règle 2) : deux contacts ne peuvent pas reconnaître le même téléphone par son adresse.
+  Ils peuvent en revanche comparer les heures auxquelles il est joignable.
+- **Limites** : message perdu si l'expéditeur perd son téléphone avant la remise ; jusqu'à huit services onion ouverts en
+  permanence (batterie et données non mesurées) ; jamais essayé sur le vrai réseau Tor.

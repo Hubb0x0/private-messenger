@@ -15,8 +15,17 @@ use std::sync::Arc;
 
 use arti_client::config::{BoolOrAuto, BridgeConfigBuilder, TorClientConfigBuilder};
 use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
+use futures::StreamExt;
 use pm_proto::RelayAddress;
+use tor_cell::relaycell::msg::Connected;
+use tor_config::ExplicitOrAuto;
+use tor_hscrypto::pk::{HsIdKey, HsIdKeypair};
+use tor_keymgr::config::ArtiKeystoreKind;
+use tor_llcrypto::pk::ed25519;
+use tor_proto::stream::IncomingStreamRequest;
 use tor_rtcompat::PreferredRuntime;
+
+use crate::host::{BoxSpec, DIRECT_PORT, MAX_STREAMS, Mailroom, serve};
 
 use crate::{Connector, IsolationKey, Link, NetError, NetResult};
 
@@ -140,6 +149,16 @@ impl TorConnector {
                 builder.bridges().bridges().push(bridge.clone());
             }
         }
+        // Clés des services onion (mode direct) : en mémoire seulement. Elles viennent de la table chiffrée
+        // du facteur ; Arti n'en écrit aucune.
+        builder
+            .storage()
+            .keystore()
+            .primary()
+            .kind(ExplicitOrAuto::Explicit(ArtiKeystoreKind::Ephemeral));
+        // Restes d'un lancement précédent (points d'introduction) : noms tirés au hasard à chaque fois,
+        // donc inutilisables. Effacés pour ne garder aucune trace du mode direct.
+        let _ = std::fs::remove_dir_all(dirs.state.join("hss"));
         let config = builder.build().map_err(|_| NetError)?;
         let client = TorClient::builder()
             .config(config)
@@ -217,6 +236,98 @@ impl Connector for TorConnector {
     }
 }
 
+/// Service onion d'une boîte ; s'arrête (plus aucune connexion acceptée) à sa destruction.
+pub struct Hosted {
+    _service: Arc<tor_hsservice::RunningOnionService>,
+    _task: CutOnDrop,
+}
+
+/// Tâche arrêtée dès que cette valeur est détruite, avec tout ce qu'elle contient.
+struct CutOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for CutOnDrop {
+    fn drop(&mut self) {
+        // Coupe aussi les connexions déjà ouvertes : elles vivent dans cette tâche.
+        self.0.abort();
+    }
+}
+
+impl std::fmt::Debug for Hosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hosted(<masqué>)")
+    }
+}
+
+/// Vrai si une connexion entrante peut être acceptée : le bon port, et pas trop de connexions déjà ouvertes.
+/// `port` est absent pour toute demande qui n'est pas une ouverture de connexion.
+fn admits(port: Option<u16>, open: usize) -> bool {
+    port == Some(DIRECT_PORT) && open < MAX_STREAMS
+}
+
+fn onion_keypair(seed: &[u8; 32]) -> HsIdKeypair {
+    let pair = ed25519::Keypair::from_bytes(seed);
+    HsIdKeypair::from(ed25519::ExpandedKeypair::from(&pair))
+}
+
+/// Adresse du service onion dont `seed` est la graine (calculée par Arti, sans réseau).
+pub fn onion_address(seed: &[u8; 32]) -> NetResult<RelayAddress> {
+    use safelog::DisplayRedacted;
+    let id = HsIdKey::from(&onion_keypair(seed)).id();
+    RelayAddress::new(&format!("{}:{DIRECT_PORT}", id.display_unredacted())).map_err(|_| NetError)
+}
+
+/// Publie le service onion d'une boîte (mode direct). Le démarrage de Tor est lancé au besoin ; la
+/// publication se fait en arrière-plan.
+pub fn host(
+    link: &Link<TorConnector>,
+    seed: &[u8; 32],
+    spec: BoxSpec,
+    room: Mailroom,
+) -> NetResult<Hosted> {
+    // Nom interne aléatoire : Arti s'en sert pour nommer un dossier d'état.
+    let mut raw = [0u8; 16];
+    rand::TryRngCore::try_fill_bytes(&mut rand::rngs::OsRng, &mut raw).map_err(|_| NetError)?;
+    let nickname: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let config = tor_hsservice::config::OnionServiceConfigBuilder::default()
+        .nickname(nickname.parse().map_err(|_| NetError)?)
+        .build()
+        .map_err(|_| NetError)?;
+    let _guard = link.enter();
+    let (service, requests) = link
+        .connector()
+        .client
+        .launch_onion_service_with_hsid(config, onion_keypair(seed))
+        .map_err(|_| NetError)?
+        .ok_or(NetError)?;
+    let places = Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS));
+    let task = link.spawn_task(async move {
+        let mut streams = std::pin::pin!(tor_hsservice::handle_rend_requests(requests));
+        let mut open = tokio::task::JoinSet::new();
+        while let Some(request) = streams.next().await {
+            while open.try_join_next().is_some() {}
+            // Un contact ne peut pas accumuler les connexions : au-delà, le circuit est fermé.
+            let port = match request.request() {
+                IncomingStreamRequest::Begin(b) => Some(b.port().get()),
+                _ => None,
+            };
+            if !admits(port, open.len()) {
+                let _ = request.shutdown_circuit();
+                continue;
+            }
+            let (spec, room, places) = (spec.clone(), room.clone(), Arc::clone(&places));
+            open.spawn(async move {
+                if let Ok(stream) = request.accept(Connected::new_empty()).await {
+                    serve(stream, spec, room, places).await;
+                }
+            });
+        }
+    });
+    Ok(Hosted {
+        _service: service,
+        _task: CutOnDrop(task),
+    })
+}
+
 /// Lien de production : client Tor et runtime dédiés.
 pub fn tor_link(dirs: &TorDirs) -> NetResult<Link<TorConnector>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -235,6 +346,37 @@ mod tests {
 
     const A: &str = "192.0.2.66:443 8C00000DFE0046ABCDFAD191144399CB520C29E8";
     const B: &str = "[2001:db8::42]:9001 7DD62766BF2052432051D7B7E08A22F7E34A4543";
+
+    /// Un contact ne peut ni ouvrir un autre port, ni accumuler les connexions.
+    #[test]
+    fn only_our_port_and_a_few_connections_are_admitted() {
+        assert!(admits(Some(DIRECT_PORT), 0));
+        assert!(admits(Some(DIRECT_PORT), MAX_STREAMS.saturating_sub(1)));
+        assert!(!admits(Some(DIRECT_PORT), MAX_STREAMS));
+        assert!(!admits(Some(DIRECT_PORT), usize::MAX));
+        assert!(!admits(Some(80), 0));
+        assert!(!admits(None, 0));
+    }
+
+    /// Fermer une boîte coupe la tâche qui tient ses connexions, même si elle attend.
+    #[test]
+    fn closing_a_box_cuts_what_was_open() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (alive, cut) = tokio::sync::oneshot::channel::<()>();
+            let task = CutOnDrop(tokio::spawn(async move {
+                let _alive = alive;
+                std::future::pending::<()>().await;
+            }));
+            tokio::task::yield_now().await;
+            drop(task);
+            let limit = std::time::Duration::from_secs(5);
+            assert!(tokio::time::timeout(limit, cut).await.unwrap().is_err());
+        });
+    }
 
     #[test]
     fn plain_bridge_lines_are_accepted_within_bounds() {

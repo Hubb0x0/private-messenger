@@ -163,6 +163,8 @@ impl Messenger {
             if let (Some(blob_id), Some(c)) = (ack, self.contacts.get(&id)) {
                 acknowledge(link, &c.recv, blob_id)?;
             }
+            self.poll_direct(link, &id, now, events)?;
+            self.flush_held(link, &id);
             let drained = self.poll_retiring(link, &id, now, events)?;
             // Seul un blob lu dans la file **actuelle** compte (pas celui qui annonçait le changement).
             let moved = self.contacts.get(&id).is_some_and(|c| {
@@ -268,6 +270,8 @@ impl Messenger {
             Ok(plain) => plain,
             // Alerte locale uniquement : aucune action vers le réseau.
             Err(Error::IdentityChanged) => {
+                // Mode direct : peut-être plus la même personne. Boîte fermée, envoi suspendu.
+                self.close_direct(link, id, true)?;
                 return Ok(Some(Event::IdentityChanged {
                     contact: id.clone(),
                 }));
@@ -446,6 +450,26 @@ impl Messenger {
                 link.checkpoint(self)?;
                 Ok(None)
             }
+            // Mode direct : annonce retenue (A4 : aucune réponse), l'utilisateur décide.
+            (
+                stage,
+                Handshake::Direct {
+                    relay,
+                    send_id,
+                    queue_key,
+                    sender_seed,
+                    seq,
+                },
+            ) if super::direct::acceptable(stage, &relay) => {
+                let queue = SendQueue {
+                    relay,
+                    send_id,
+                    auth: AuthSeed::from_bytes(&sender_seed),
+                    key: queue_key,
+                };
+                self.on_direct(link, id, queue, seq)
+            }
+            (Stage::Ready, Handshake::DirectStop { seq }) => self.on_direct_stop(link, id, seq),
             // Le contact demande que nous changions notre file pour lui (« renouveler toutes mes
             // files », après saisie de son téléphone). Étape de protocole prévue, par la session
             // authentifiée, au plus une fois par jour et par contact.

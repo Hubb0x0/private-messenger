@@ -8,9 +8,9 @@
 )]
 
 use pm_courier::ipc::{IPC_VERSION, MAX_FRAME, MAX_TAKEN};
-use pm_courier::table::{MAX_PREVIOUS_SEEDS, MAX_QUEUES};
+use pm_courier::table::{MAX_HOSTS, MAX_PREVIOUS_SEEDS, MAX_QUEUES};
 use pm_courier::{
-    Mode, Pace, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
+    HostEntry, Mode, Pace, RecvEntry, Reply, Request, Seed, SendEntry, SpareEntry, SpareIds, Table,
 };
 use pm_proto::secrets::AuthKey;
 use pm_proto::{
@@ -46,6 +46,8 @@ fn table(n: usize) -> Table {
                 send_id: SendId::from_bytes(id(i)),
                 seed: Seed::from_bytes(&SEED),
                 pace: match i % 3 {
+                    0 if i % 2 == 1 => Pace::Direct,
+                    0 if i % 4 == 2 => Pace::DirectFast,
                     0 => Pace::General,
                     1 => Pace::Fast,
                     _ => Pace::Spread,
@@ -68,6 +70,18 @@ fn table(n: usize) -> Table {
             .collect(),
         renew_mean_ms: 3_600_000,
         decoy_pauses: 2,
+        hosts: (0..n.min(MAX_HOSTS))
+            .map(|i| HostEntry {
+                onion: Seed::from_bytes(&[u8::try_from(i).unwrap().wrapping_add(80); 32]),
+                recv_id: RecvId::from_bytes([u8::try_from(i).unwrap().wrapping_add(120); 32]),
+                send_id: SendId::from_bytes([8; 32]),
+                sender_pub: [9; 32],
+                fast: i % 2 == 0,
+            })
+            .collect(),
+        closed: (0..n.min(3))
+            .map(|i| RecvId::from_bytes([u8::try_from(i).unwrap().wrapping_add(200); 32]))
+            .collect(),
     }
 }
 
@@ -108,6 +122,12 @@ fn requests() -> Vec<Request> {
             send_id: SendId::from_bytes([6; 32]),
         },
         Request::Spares,
+        Request::Pending {
+            send_id: SendId::from_bytes([6; 32]),
+        },
+        Request::Address {
+            onion: Seed::from_bytes(&SEED),
+        },
         Request::Room {
             send_id: SendId::from_bytes([6; 32]),
         },
@@ -141,6 +161,7 @@ fn replies() -> Vec<Reply> {
         Reply::Blobs(vec![blob(1), blob(2)]),
         Reply::Unreachable,
         Reply::Refused,
+        Reply::Address(relay(4)),
         Reply::Spares(vec![]),
         Reply::Room {
             queue: 3,
@@ -294,6 +315,10 @@ fn debug_output_never_shows_seeds_ids_or_blobs() {
         format!("{:?}", Request::SetTable(table(3))),
         "SetTable(Table(<masqué>))"
     );
+    let address = Request::Address {
+        onion: Seed::from_bytes(&SEED),
+    };
+    assert_eq!(format!("{address:?}"), "Address { onion: Seed(<masqué>) }");
     let shown = format!("{:?}", requests()[2]);
     assert_eq!(
         shown,

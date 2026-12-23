@@ -34,9 +34,11 @@
 //! - `wake_ops` : réveils groupés (inscription, partage de l'adresse, entretien) ;
 //! - `maintenance` : table du facteur, entretien périodique, expiration des contacts inactifs et des
 //!   invitations, purge des pré-clés ;
+//! - `direct` : mode direct entre deux téléphones (par contact, désactivé par défaut) ;
 //! - `relay_ops` : commandes élémentaires envoyées aux relais (créer, supprimer, acquitter) ;
 //! - `tests` : tests unitaires.
 
+mod direct;
 mod handshake_flow;
 mod inbox;
 mod introductions;
@@ -66,6 +68,7 @@ pub(crate) use sending::prepare_attachment;
 use state::{Contact, Stage};
 pub(crate) use state::{Incoming, RecvQueue, Spare};
 
+pub use direct::{DirectState, MAX_DIRECT};
 pub use introductions::{
     Introduction, MAX_INTRODUCTIONS, MAX_PROPOSALS_PER_CONTACT, ReceivedState,
 };
@@ -116,6 +119,33 @@ pub trait RelayLink {
     fn take_pending(&mut self, send_id: &SendId) -> Result<Vec<pm_proto::Blob>> {
         let _ = send_id;
         Ok(Vec::new())
+    }
+
+    /// Confie au facteur un blob pour la boîte que tient le téléphone d'un contact (mode direct). Jamais
+    /// de connexion immédiate ; [`Error::Network`] si sa table ne contient pas (encore) cette boîte, ou si
+    /// sa sortie est pleine.
+    fn deposit_direct(&mut self, send_id: &SendId, blob: pm_proto::Blob) -> Result<()> {
+        let _ = (send_id, blob);
+        Err(Error::Network)
+    }
+
+    /// Adresse onion d'une boîte dont voici la graine. Par défaut : mode direct impossible.
+    fn host_address(&mut self, onion: &[u8; 32]) -> Result<RelayAddress> {
+        let _ = onion;
+        Err(Error::InvalidParams)
+    }
+
+    /// Plus ancien blob déjà reçu dans une boîte tenue ici, après oubli du blob `ack`. **Jamais de
+    /// réseau** ; [`Error::Network`] si le facteur ne connaît pas (encore) la boîte.
+    fn collect(&mut self, recv_id: RecvId, ack: Option<pm_proto::BlobId>) -> Result<Response> {
+        let _ = (recv_id, ack);
+        Err(Error::Network)
+    }
+
+    /// Nombre de blobs qui attendent leur départ vers la file `send_id`.
+    fn pending(&mut self, send_id: &SendId) -> Result<usize> {
+        let _ = send_id;
+        Ok(0)
     }
 
     /// Place pour des dépôts étalés dans ces boîtes de groupe (RT-24) : le nombre de blobs acceptés pour
@@ -209,6 +239,12 @@ pub enum Event {
     /// même relais et annoncée au contact par sa propre file (red team RT-13). La conversation
     /// continue ; les messages déposés pendant la panne sont perdus.
     QueueRestored {
+        /// Contact.
+        contact: ContactId,
+    },
+    /// Le mode direct a changé du fait du contact (proposition, accord, refus ou arrêt) :
+    /// [`Messenger::direct_state`] et [`Messenger::direct_paused`].
+    Direct {
         /// Contact.
         contact: ContactId,
     },

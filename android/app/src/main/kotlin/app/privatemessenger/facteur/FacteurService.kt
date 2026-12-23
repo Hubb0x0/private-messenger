@@ -28,6 +28,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.concurrent.withLock
+import uniffi.pm_ffi.CourierBell
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CourierService
 
@@ -38,6 +39,10 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
     override fun networkReady(): Boolean = inner.networkReady()
 
     override fun warmUp() = inner.warmUp()
+
+    override fun onMail(ring: () -> Unit) = inner.setBell(object : CourierBell {
+        override fun ring() = ring()
+    })
 
     override fun setBridges(text: String): Int? = try {
         inner.setBridges(text).toInt()
@@ -160,6 +165,9 @@ class FacteurService : Service() {
     // Réveil de la boucle (requête du processus principal, arrêt) : verrou et condition explicites.
     private val signalLock = ReentrantLock()
     private val signal = signalLock.newCondition()
+
+    /** Vrai : la boucle a été réveillée depuis son dernier calcul (un réveil n'est jamais perdu). */
+    private var poked = false
     private val writeLock = Any()
     private var wakeToken: String? = null
     private val stats = SlotStats(now())
@@ -175,7 +183,7 @@ class FacteurService : Service() {
                 override fun call(request: ByteArray): ByteArray {
                     val answer = engine.handle(request, now())
                     persist()
-                    signalLock.withLock { signal.signalAll() }
+                    poke()
                     return answer
                 }
 
@@ -186,7 +194,7 @@ class FacteurService : Service() {
                     persist()
                     // La suite de la relève (second échange de chaque file) est exécutée par la boucle,
                     // après cet enregistrement.
-                    signalLock.withLock { signal.signalAll() }
+                    poke()
                     if (shouldNotify(engine.fast(), got.received, bound > 0, got.receivedFast, notifyFast)) {
                         notifyPossibleMessage()
                     }
@@ -206,7 +214,7 @@ class FacteurService : Service() {
                     if (count < 0) return count
                     // Le client Tor est recréé avec les nouveaux ponts ; la boucle reprend ses essais.
                     engine.warmUp()
-                    signalLock.withLock { signal.signalAll() }
+                    poke()
                     return count
                 }
 
@@ -241,6 +249,7 @@ class FacteurService : Service() {
         savedBridges.restore()
         notifyFastFile = File(dir, "notify_fast")
         notifyFast = notifyFastFile.exists()
+        engine.onMail(::poke)
         createChannels()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pm:facteur")
@@ -293,7 +302,7 @@ class FacteurService : Service() {
 
     override fun onDestroy() {
         running = false
-        signalLock.withLock { signal.signalAll() }
+        poke()
         if (wakeLock.isHeld) wakeLock.release()
         super.onDestroy()
     }
@@ -314,7 +323,10 @@ class FacteurService : Service() {
             startupWait = 0L
             val wait = engine.nextInMs(now()) ?: IDLE_MS
             if (wait > 0) {
-                signalLock.withLock { signal.await(minOf(wait, IDLE_MS), TimeUnit.MILLISECONDS) }
+                signalLock.withLock {
+                    if (!poked) signal.await(minOf(wait, IDLE_MS), TimeUnit.MILLISECONDS)
+                    poked = false
+                }
                 continue
             }
             // Un échange par tour, jamais pendant une écriture de l'état : un blob n'est acquitté auprès
@@ -324,6 +336,12 @@ class FacteurService : Service() {
             persist()
             if (shouldNotify(engine.fast(), t.received, bound > 0, t.receivedFast, notifyFast)) notifyPossibleMessage()
         }
+    }
+
+    /** Réveille la boucle. Appelable de tout fil, ne prend jamais le verrou du facteur. */
+    private fun poke() = signalLock.withLock {
+        poked = true
+        signal.signalAll()
     }
 
     private fun persist() {

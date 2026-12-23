@@ -73,6 +73,12 @@ unused-allowed-license = "allow"
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
+# xxhash-rust (Boost, permissive, compatible AGPL) : filtre anti-rejeu du service onion d'Arti
+# (tor-hsservice, mode direct). Voir DECISIONS.md.
+[[licenses.exceptions]]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [licenses.private]
 ignore = true
 

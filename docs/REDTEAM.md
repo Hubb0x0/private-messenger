@@ -41,6 +41,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-22 | Invitation : la demande faite pour une invitation aboutissait dans le contact d'une autre invitation du même invitant (pré-clés communes à l'appareil) | basse | corrigé | `core/tests/hostile_relay.rs::a_request_moved_to_another_invitation_is_ignored` ; modèle formel, lemme `e4` |
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
+| RT-30 | Mode direct entre téléphones : relier les deux interlocuteurs, faire repasser les messages par un relais, attaquer le service onion du téléphone | haute (qui parle à qui) | relier : **réussi, limite assumée et affichée** ; le reste : bloqué | `direct_mode_study::rt30_*`, `core/tests/direct.rs`, `transport/tests/host.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
@@ -870,6 +871,30 @@ ou macro procédurale dans le graphe livré (Linux et Android). Aucun motif rés
 détection du compilateur (`rustc -V`) pour la plupart ; compilation de C : ring, libsqlite3-sys
 (SQLCipher), openssl-sys, zstd-sys, liblzma-sys ; `prost-build` (libsignal) exécute le `protoc` du
 système (paquet de la distribution en CI). Liste complète produite par le script.
+
+### RT-30 — Mode direct entre téléphones (partie 2, module 4)
+
+- **Attaquant 1 : quelqu'un qui observe les deux connexions Internet** (`rt30_an_observer_of_both_lines_links_direct_phones_even_with_dummies`).
+  Il note les moments où chaque téléphone échange des données et cherche les paires qui coïncident. Il **réussit** :
+  au rythme Discret, 92 % des téléphones reliés en une heure et 100 % en six heures ; en
+  Équilibré, 57 % puis 100 %. Par relais, la même méthode reste au niveau du hasard (0 à 5 % ; hasard : 3 %). Les messages factices cachent *quand* on écrit, pas *à qui* le téléphone est relié ; ils rendent même
+  l'attaque possible quand personne n'écrit. Aucune parade n'est connue sans trafic constant entre tous les contacts.
+  Cette limite est affichée avant toute acceptation.
+- **Attaquant 2 : un réseau qui empêche les téléphones de se joindre**, pour faire revenir les messages vers un
+  relais qu'il surveille (`an_unreachable_phone_never_brings_messages_back_to_the_relay`). Bloqué : ils attendent dans
+  le téléphone, aussi longtemps qu'il le faut, même après une réouverture du coffre.
+- **Attaquant 3 : le contact arrête le mode direct** pour la même raison
+  (`when_the_contact_stops_sending_is_paused_until_the_user_chooses`). Bloqué : l'envoi est suspendu ; seul un appui
+  de l'utilisateur renvoie vers les relais.
+- **Attaquant 4 : quelqu'un qui connaît l'adresse onion** (`transport/tests/host.rs`). Autre verbe que « déposer »,
+  mauvaise clé, autre file, blob rejoué dans une autre session : refus et fermeture. Deux connexions au plus, 90 s de
+  silence, 64 dépôts par connexion. Il apprend tout de même si le téléphone est allumé.
+- **Attaquant 5 : le contact lui-même.** Il voit quand le téléphone est joignable : inévitable, affiché. Il peut remplir
+  l'entrée jusqu'à sa limite (perte de disponibilité pour cette conversation, bornée comme avec un relais).
+- **Défauts trouvés en écrivant le module** : deux téléphones qui déposaient l'un chez l'autre au même instant
+  s'attendaient mutuellement jusqu'au délai maximal (corrigé : refus immédiat pendant une visite).
+- **Reste** : jamais essayé sur le vrai réseau Tor ni sur un téléphone ; protections d'Arti côté service (inondation,
+  découverte du garde) plus jeunes que celles du Tor en C ; batterie non mesurée.
 
 ## Comparaison avec le relecteur indépendant
 

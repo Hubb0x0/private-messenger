@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 
 mod courier;
 use courier::MessengerLink;
-pub use courier::{CourierChannel, CourierMode, CourierService, CourierTick};
+pub use courier::{CourierBell, CourierChannel, CourierMode, CourierService, CourierTick};
 mod quote;
 pub use quote::{MAX_EXCERPT_CHARS, QuoteView, QuotedContent};
 mod measure;
@@ -92,6 +92,9 @@ pub enum MessengerError {
     /// Trop de photos ou de vocaux de groupe attendent encore leur départ.
     #[error("trop d'envois en attente")]
     TooManyPending,
+    /// Mode direct interrompu : envoi suspendu jusqu'au choix de l'utilisateur.
+    #[error("envoi suspendu")]
+    DirectPaused,
     /// Coffre ou état incohérent.
     #[error("données corrompues")]
     Corrupted,
@@ -117,6 +120,7 @@ impl From<pm_core::Error> for MessengerError {
             E::NotAdmin => Self::NotAdmin,
             E::GroupFull => Self::GroupFull,
             E::TooManyPending => Self::TooManyPending,
+            E::DirectPaused => Self::DirectPaused,
             E::Corrupted => Self::Corrupted,
             _ => Self::Internal,
         }
@@ -283,6 +287,36 @@ pub struct ContactView {
     /// directement). L'application affiche « présenté par …, non vérifié en personne » tant que
     /// `verified` est faux ; ce champ ne vaut jamais vérification.
     pub introduced_by: Option<String>,
+    /// Mode direct avec ce contact.
+    pub direct: DirectStatus,
+    /// Mode direct interrompu par le contact : rien ne part avant un choix de l'utilisateur
+    /// ([`PrivateMessenger::resume_relay`] ou [`PrivateMessenger::start_direct`]).
+    pub direct_paused: bool,
+}
+
+/// Mode direct entre deux téléphones, par contact (partie 2, module 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DirectStatus {
+    /// Désactivé (défaut).
+    Off,
+    /// Proposé par nous, pas encore accepté.
+    Offered,
+    /// Proposé par le contact : à l'utilisateur de décider.
+    Proposed,
+    /// Accord des deux côtés : messages de téléphone à téléphone seulement.
+    Active,
+}
+
+impl From<pm_core::messenger::DirectState> for DirectStatus {
+    fn from(s: pm_core::messenger::DirectState) -> Self {
+        use pm_core::messenger::DirectState as D;
+        match s {
+            D::Off => Self::Off,
+            D::Offered => Self::Offered,
+            D::Proposed => Self::Proposed,
+            D::Active => Self::Active,
+        }
+    }
 }
 
 /// Étape d'une présentation de contacts, vue de cet appareil.
@@ -506,6 +540,12 @@ pub enum MessengerEvent {
     },
     /// Le relais de réveil a oublié l'inscription : réveils désactivés (à réactiver si souhaité).
     WakeLost,
+    /// Le mode direct a changé du fait du contact : voir [`ContactView::direct`] et
+    /// [`ContactView::direct_paused`].
+    DirectChanged {
+        /// Contact.
+        contact: String,
+    },
     /// Une présentation de contacts attend un geste de l'utilisateur
     /// ([`PrivateMessenger::introductions`]).
     Introduction {
@@ -852,6 +892,30 @@ impl RelayLink for Durable<'_> {
         self.link.spread(send_id, blob)
     }
 
+    fn deposit_direct(
+        &mut self,
+        send_id: &pm_proto::SendId,
+        blob: pm_proto::Blob,
+    ) -> pm_core::Result<()> {
+        self.link.deposit_direct(send_id, blob)
+    }
+
+    fn host_address(&mut self, onion: &[u8; 32]) -> pm_core::Result<RelayAddress> {
+        self.link.host_address(onion)
+    }
+
+    fn collect(
+        &mut self,
+        recv_id: pm_proto::RecvId,
+        ack: Option<pm_proto::BlobId>,
+    ) -> pm_core::Result<pm_proto::Response> {
+        self.link.collect(recv_id, ack)
+    }
+
+    fn pending(&mut self, send_id: &pm_proto::SendId) -> pm_core::Result<usize> {
+        self.link.pending(send_id)
+    }
+
     fn creates_spares(&self) -> bool {
         self.link.creates_spares()
     }
@@ -1143,6 +1207,9 @@ fn record_event(
             }
         }
         Event::WakeLost => MessengerEvent::WakeLost,
+        Event::Direct { contact } => MessengerEvent::DirectChanged {
+            contact: hex(contact.as_bytes()),
+        },
         Event::Introduction { contact } => MessengerEvent::Introduction {
             contact: hex(contact.as_bytes()),
         },
@@ -1511,6 +1578,8 @@ impl PrivateMessenger {
             let ephemeral_secs = inner.messenger.ephemeral(&c)?;
             let fast = inner.messenger.is_fast(&c)?;
             let introduced_by = inner.messenger.introduced_by(&c)?.map(str::to_owned);
+            let direct = inner.messenger.direct_state(&c)?.into();
+            let direct_paused = inner.messenger.direct_paused(&c)?;
             let client = inner.messenger.client_mut();
             let (verified, identity_changed) = if connected {
                 (
@@ -1529,6 +1598,8 @@ impl PrivateMessenger {
                 ephemeral_secs,
                 fast,
                 introduced_by,
+                direct,
+                direct_paused,
             });
         }
         Ok(out)
@@ -1635,6 +1706,49 @@ impl PrivateMessenger {
     pub fn set_contact_fast(&self, contact: String, fast: bool) -> Result<()> {
         let c = contact_id(&contact)?;
         self.run(|i| Ok(i.messenger.set_fast(&c, fast)?))
+    }
+
+    /// Mode direct : propose au contact, ou accepte sa proposition. L'application a d'abord fait lire et
+    /// confirmer l'avertissement (le contact voit quand ce téléphone est joignable ; les deux téléphones
+    /// sont plus faciles à relier). `NotReady` : contact pas vérifié en personne, ou boîte précédente pas
+    /// encore vidée ; `InvalidInput` : nombre maximal de conversations directes atteint. L'application
+    /// confie ensuite la table au facteur ([`Self::sync_courier`]).
+    pub fn start_direct(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            Ok(i.messenger
+                .start_direct(&mut Durable::new(i.link.as_mut(), &i.store), &c)?)
+        })
+    }
+
+    /// Mode direct : arrête, ou refuse la proposition du contact. Demandé par l'utilisateur, qui sait que
+    /// la suite, y compris ce qui attendait, passera par les relais.
+    pub fn stop_direct(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            Ok(i.messenger
+                .stop_direct(&mut Durable::new(i.link.as_mut(), &i.store), &c)?)
+        })
+    }
+
+    /// Envoi suspendu (le contact a arrêté le mode direct) : l'utilisateur choisit de reprendre par les
+    /// relais ; ce qui attendait y part.
+    pub fn resume_relay(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            Ok(i.messenger
+                .resume_relay(&mut Durable::new(i.link.as_mut(), &i.store), &c)?)
+        })
+    }
+
+    /// Messages directs qui attendent que le téléphone du contact soit joignable, ou un choix de
+    /// l'utilisateur.
+    pub fn direct_waiting(&self, contact: String) -> Result<u32> {
+        let c = contact_id(&contact)?;
+        let mut inner = self.lock()?;
+        let i = &mut *inner;
+        let n = i.messenger.direct_waiting(i.link.as_mut(), &c)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// Produit une sauvegarde chiffrée **manuelle** de l'historique durable des conversations 1-à-1

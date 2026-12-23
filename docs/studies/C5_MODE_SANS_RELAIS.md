@@ -1,6 +1,7 @@
 # [ÉTUDE] C5 — Mode sans relais : de téléphone à téléphone par services onion
 
-Statut : **à valider par le propriétaire. Aucun code de ce mode n'est écrit.** Seule une simulation
+Statut : codé le 2026-12-22 comme option par contact, désactivée par défaut, sur la branche `claude/mod-direct`
+(PROTOCOL §4.2 bis, RT-30, DECISIONS). Le texte qui suit est celui de l'étude, écrite avant. Une simulation
 (`redteam/tests/direct_mode_study.rs`, graines fixes) accompagne l'étude ; ses chiffres sont repris
 ci-dessous. La batterie n'est pas chiffrée : elle demande une mesure sur téléphone.
 

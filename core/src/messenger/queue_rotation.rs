@@ -311,7 +311,7 @@ impl Messenger {
     /// reste dans `unsent` et [`Self::flush_unsent`] la redépose à chaque relève, entretien et envoi
     /// (un doublon est écarté par libsignal chez le contact). `Ok(false)` : le relais du contact a
     /// **refusé** le dépôt (sa file a disparu) ; l'annonce reste à déposer.
-    fn announce_move(
+    pub(super) fn announce_move(
         &mut self,
         link: &mut dyn RelayLink,
         id: &ContactId,

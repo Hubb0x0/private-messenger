@@ -2353,3 +2353,35 @@ Un verrou couvre toute l'ouverture d'une base, dérivation de la clé exclue. Al
 vide au démarrage (dépend de l'ordre des appels) et réessayer après un échec (cache la cause). Aucun ralentissement
 attendu : l'application n'ouvre qu'un coffre. L'essai statistique, qui se relançait dans 2 400 processus neufs, est
 remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12) et la règle n'a pas été assouplie.
+
+## Mode direct entre téléphones (partie 2, module 4, 2026-12-22)
+
+L'étude C5 le déconseillait ; le propriétaire le demande comme option. Choix, toujours du côté le plus prudent :
+
+- **Contact vérifié en personne seulement** : un contact présenté ou non vérifié ne doit pas apprendre quand le
+  téléphone est allumé.
+- **Une annonce ne fait rien d'autre qu'être retenue** (A4) : c'est l'appui de l'utilisateur qui ouvre une boîte.
+- **Pause plutôt que retour au relais** quand le contact arrête ou quand sa clé change : revenir de soi-même au relais
+  serait la bascule automatique interdite.
+- **Files de relais gardées, bruit compris** : un relais ne voit pas le moment où une conversation passe en direct.
+  Coût : les données du mode relais s'ajoutent à celles du mode direct.
+- **Mêmes créneaux et mêmes factices qu'avec un relais** vers le téléphone du contact. Ils cachent le moment où l'on
+  écrit ; ils ne cachent pas le lien entre les deux téléphones (RT-30).
+- **Huit conversations au plus** ; deux connexions par boîte.
+- **Contact injoignable : nouvel essai après deux minutes en moyenne**, au hasard, même en Rapide.
+- **Clés du service onion seulement dans la table du facteur**, déjà chiffrée par le keystore : magasin de clés d'Arti en
+  mémoire (`ephemeral-keystore`), dossier d'état des services vidé à chaque démarrage.
+- **API expérimentale d'Arti** (`launch_onion_service_with_hsid`) : seul moyen de fournir notre propre clé. Elle peut
+  changer à chaque version ; la version est figée et `transport/tests/host.rs` le détecterait.
+- **Pas de `restricted-discovery` ni de `hs-pow-full`** : expérimentales, et la seconde tire du code LGPL. L'adresse,
+  aléatoire et propre au contact, tient lieu de secret ; la signature du dépôt protège la boîte.
+- **`vanguards` activé** : il rend plus difficile la découverte du premier relais Tor d'un service permanent.
+- Non vérifié : l'état actuel des limites connues des services onion d'Arti (site du projet inaccessible d'ici).
+
+| Dépendance | Version | Licence | Raison | Alternatives |
+|---|---|---|---|---|
+| `tor-hsservice` et ses dépendances (options `onion-service-service`, `vanguards`, `ephemeral-keystore`, `experimental-api` d'Arti) | 0.49.0, voir `Cargo.lock` | MIT OU Apache-2.0 | publie le service onion | un programme Tor séparé |
+| `growable-bloom-filter`, `k12` (tirés par `tor-hsservice`) | 2.1.1, 0.5.1 | MIT ; Apache-2.0 OU MIT | filtre anti-rejeu et empreintes du service onion | aucune (indirectes) |
+| `xxhash-rust` (tiré par `growable-bloom-filter`) | 0.8.21 | BSL-1.0 (Boost : permissive, approuvée OSI, compatible AGPL) | empreinte non cryptographique du filtre anti-rejeu | aucune (indirecte) ; exception limitée à ce paquet dans `deny.toml` |
+| `tor-cell`, `tor-config`, `tor-hscrypto`, `tor-keymgr`, `tor-llcrypto`, `tor-proto` (déjà présentes par Arti) | 0.49.0 | MIT OU Apache-2.0 | types demandés par cette API | aucune |
+| `safelog`, `futures` (déjà présentes par Arti) | 0.10.2, voir `Cargo.lock` | MIT OU Apache-2.0 | adresse onion en clair pour l'annonce ; flux de connexions | aucune |

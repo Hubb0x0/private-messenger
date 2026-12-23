@@ -1,5 +1,6 @@
 //! Tests unitaires de la messagerie.
 
+mod direct;
 mod introductions;
 
 use super::relay_ops::random_auth;
@@ -102,6 +103,7 @@ fn ready_contact(n: u8) -> Contact {
         step: None,
         fast: false,
         introduced_by: None,
+        direct: super::direct::Direct::default(),
     }
 }
 

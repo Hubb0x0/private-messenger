@@ -9,10 +9,10 @@ use pm_proto::{
 };
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
-use crate::table::{MAX_QUEUES, Table};
+use crate::table::{MAX_QUEUES, Seed, Table};
 
-/// Version du format (6 : files étalées des groupes, place disponible).
-pub const IPC_VERSION: u8 = 6;
+/// Version du format (7 : boîtes du mode direct).
+pub const IPC_VERSION: u8 = 7;
 
 /// Taille maximale d'un message (sous la limite d'une transaction Binder Android, 1 Mio partagé).
 pub const MAX_FRAME: usize = 512 * 1024;
@@ -36,6 +36,8 @@ const REQ_TAKE_PENDING: u8 = 7;
 const REQ_SPARES: u8 = 8;
 const REQ_RETIRE: u8 = 9;
 const REQ_ROOM: u8 = 10;
+const REQ_ADDRESS: u8 = 11;
+const REQ_PENDING: u8 = 12;
 
 const REP_OK: u8 = 0x81;
 const REP_FULL: u8 = 0x82;
@@ -49,6 +51,7 @@ const REP_UNREACHABLE: u8 = 0x89;
 const REP_REFUSED: u8 = 0x8a;
 const REP_SPARES: u8 = 0x8b;
 const REP_ROOM: u8 = 0x8c;
+const REP_ADDRESS: u8 = 0x8d;
 
 /// File de réserve créée par le facteur : identifiants seulement (la graine reste dans le facteur et
 /// dans le coffre du principal, qui l'a fournie).
@@ -119,6 +122,16 @@ pub enum Request {
         /// File.
         recv_id: RecvId,
     },
+    /// Blobs qui attendent leur départ vers une file ([`Reply::Room`] : `queue` ; `total` : partout).
+    Pending {
+        /// File.
+        send_id: SendId,
+    },
+    /// Adresse onion d'une boîte (mode direct), calculée depuis sa graine. Aucun effet, aucun réseau.
+    Address {
+        /// Graine de l'adresse.
+        onion: Seed,
+    },
 }
 
 /// Réponse du facteur.
@@ -165,6 +178,8 @@ pub enum Reply {
         /// En tout, toutes files confondues.
         total: u16,
     },
+    /// Adresse demandée.
+    Address(RelayAddress),
 }
 
 fn finish(w: Writer) -> Decoded<Vec<u8>> {
@@ -229,6 +244,14 @@ impl Request {
                 w.u8(REQ_RETIRE);
                 w.raw(recv_id.as_bytes());
             }
+            Self::Pending { send_id } => {
+                w.u8(REQ_PENDING);
+                w.raw(send_id.as_bytes());
+            }
+            Self::Address { onion } => {
+                w.u8(REQ_ADDRESS);
+                w.raw(onion.expose());
+            }
         }
         finish(w)
     }
@@ -274,6 +297,12 @@ impl Request {
             },
             REQ_RETIRE => Self::Retire {
                 recv_id: r.recv_id()?,
+            },
+            REQ_PENDING => Self::Pending {
+                send_id: r.send_id()?,
+            },
+            REQ_ADDRESS => Self::Address {
+                onion: Seed::from_bytes(&r.array()?),
             },
             _ => return Err(Malformed),
         };
@@ -326,6 +355,10 @@ impl Reply {
                 w.u16(usize::from(*queue))?;
                 w.u16(usize::from(*total))?;
             }
+            Self::Address(a) => {
+                w.u8(REP_ADDRESS);
+                w.relay(a)?;
+            }
             Self::Unreachable => w.u8(REP_UNREACHABLE),
             Self::Refused => w.u8(REP_REFUSED),
             Self::Spares(spares) => {
@@ -374,6 +407,7 @@ impl Reply {
                 queue: r.u16()?,
                 total: r.u16()?,
             },
+            REP_ADDRESS => Self::Address(r.relay()?),
             REP_UNREACHABLE => Self::Unreachable,
             REP_REFUSED => Self::Refused,
             REP_SPARES => {

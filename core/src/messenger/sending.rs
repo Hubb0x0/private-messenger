@@ -90,7 +90,17 @@ impl Messenger {
             return Err(Error::InvalidParams);
         }
         let plain = message.encode()?;
-        self.send_plain(link, contact, &plain)
+        match self.send_direct(link, contact, &plain) {
+            Some(sent) => sent,
+            None => self.send_plain(link, contact, &plain),
+        }
+    }
+
+    /// Bruit (signe de vie, trafic factice) : toujours par le relais, mode direct ou non. Le rythme vu du
+    /// relais ne change donc pas. Le remplissage d'une pièce jointe, lui, suit la pièce jointe.
+    pub(super) fn send_cover(&mut self, link: &mut dyn RelayLink, id: &ContactId) -> Result<()> {
+        let noise = AppMessage::new(MessageId::random()?, None, 0, Body::Noise)?;
+        self.send_plain(link, id, &noise.encode()?)
     }
 
     /// Conversation tout juste établie : applique la durée par défaut et la propose au contact. Au
@@ -195,8 +205,7 @@ impl Messenger {
         let Some(target) = eligible.choose(&mut rand::rng()).cloned() else {
             return Ok(false);
         };
-        let noise = AppMessage::new(MessageId::random()?, None, 0, Body::Noise)?;
-        self.send(link, &target, &noise)?;
+        self.send_cover(link, &target)?;
         Ok(true)
     }
 

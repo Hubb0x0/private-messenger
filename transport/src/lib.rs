@@ -15,6 +15,7 @@
 //!   dont le nonce a été donné.
 //! - Aucune journalisation ; toutes les erreurs deviennent [`NetError`], sans détail.
 
+pub mod host;
 pub mod session;
 pub mod tor;
 
@@ -187,6 +188,19 @@ impl<C: Connector> Link<C> {
     /// Lance une tâche sur le runtime du lien (par exemple le démarrage du réseau en arrière-plan).
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         drop(self.runtime.spawn(task));
+    }
+
+    /// Contexte du runtime (création d'un service onion, qui lance ses propres tâches).
+    pub(crate) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.runtime.enter()
+    }
+
+    /// Comme [`Self::spawn`], en gardant de quoi arrêter la tâche.
+    pub(crate) fn spawn_task(
+        &self,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        self.runtime.spawn(task)
     }
 
     /// Connecteur sous-jacent.

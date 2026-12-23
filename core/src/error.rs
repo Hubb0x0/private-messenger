@@ -70,6 +70,9 @@ pub enum Error {
     /// Trop de photos ou de vocaux de groupe attendent encore leur départ : réessayer plus tard.
     #[error("trop d'envois en attente")]
     TooManyPending,
+    /// Mode direct interrompu : rien ne part avant un choix de l'utilisateur.
+    #[error("mode direct interrompu : envoi suspendu")]
+    DirectPaused,
 }
 
 impl From<std::io::Error> for Error {

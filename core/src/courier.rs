@@ -57,6 +57,8 @@ pub struct ChannelLink<C: Channel> {
     /// Boîtes de groupe étalées : seuls les médias y passent par le facteur ([`RelayLink::spread`]) ; un
     /// texte de groupe y est toujours déposé tout de suite.
     spread: HashSet<SendId>,
+    /// Boîtes tenues ici (mode direct), ouvertes ou fermées.
+    hosted: HashSet<RecvId>,
 }
 
 impl<C: Channel> std::fmt::Debug for ChannelLink<C> {
@@ -73,6 +75,7 @@ impl<C: Channel> ChannelLink<C> {
             recv: HashSet::new(),
             send: HashSet::new(),
             spread: HashSet::new(),
+            hosted: HashSet::new(),
         }
     }
 
@@ -87,6 +90,8 @@ impl<C: Channel> ChannelLink<C> {
     /// file ou de contact). Les files retirées perdent leurs blobs en attente dans le facteur.
     pub fn set_table(&mut self, table: Table) -> Result<()> {
         let recv = table.recv.iter().map(|e| e.recv_id).collect();
+        let hosts = table.hosts.iter().map(|e| e.recv_id);
+        let hosted = hosts.chain(table.closed.iter().copied()).collect();
         let (spread, send): (Vec<_>, Vec<_>) =
             table.send.iter().partition(|e| e.pace == Pace::Spread);
         let ids = |l: Vec<&SendEntry>| l.into_iter().map(|e| e.send_id).collect();
@@ -96,8 +101,28 @@ impl<C: Channel> ChannelLink<C> {
                 self.recv = recv;
                 self.send = send;
                 self.spread = spread;
+                self.hosted = hosted;
                 Ok(())
             }
+            _ => Err(Error::Network),
+        }
+    }
+
+    /// Entrée du facteur pour une file de la table (local, sans réseau).
+    fn read_inbox(&mut self, recv_id: RecvId, ack: Option<pm_proto::BlobId>) -> Result<Response> {
+        // L'acquittement retire d'abord le blob de l'entrée du facteur (local) ; c'est le
+        // facteur qui acquitte auprès du relais, à sa relève suivante.
+        if let Some(blob_id) = ack {
+            let ack = Request::Ack { recv_id, blob_id };
+            if self.call(&ack)? != Reply::Ok {
+                return Err(Error::Network);
+            }
+        }
+        match self.call(&Request::Recv { recv_id })? {
+            Reply::Msg { blob_id, blob } => Ok(Response::Msg { blob_id, blob }),
+            Reply::Empty => Ok(Response::Empty),
+            // Le relais a refusé la relève du facteur : la file n'existe plus (RT-13).
+            Reply::Lost => Ok(Response::Err(pm_proto::ErrorCode::Refused)),
             _ => Err(Error::Network),
         }
     }
@@ -154,24 +179,7 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
     ) -> Result<Response> {
         match &command {
             Command::Recv { recv_id, ack } if self.recv.contains(recv_id) => {
-                // L'acquittement retire d'abord le blob de l'entrée du facteur (local) ; c'est le
-                // facteur qui acquitte auprès du relais, à sa relève suivante.
-                if let Some(blob_id) = ack {
-                    let ack = Request::Ack {
-                        recv_id: *recv_id,
-                        blob_id: *blob_id,
-                    };
-                    if self.call(&ack)? != Reply::Ok {
-                        return Err(Error::Network);
-                    }
-                }
-                match self.call(&Request::Recv { recv_id: *recv_id })? {
-                    Reply::Msg { blob_id, blob } => Ok(Response::Msg { blob_id, blob }),
-                    Reply::Empty => Ok(Response::Empty),
-                    // Le relais a refusé la relève du facteur : la file n'existe plus (RT-13).
-                    Reply::Lost => Ok(Response::Err(pm_proto::ErrorCode::Refused)),
-                    _ => Err(Error::Network),
-                }
+                self.read_inbox(*recv_id, *ack)
             }
             Command::Send { send_id, blob } if self.send.contains(send_id) => {
                 let enqueue = Request::Enqueue {
@@ -186,6 +194,42 @@ impl<C: Channel> RelayLink for ChannelLink<C> {
                 }
             }
             _ => self.direct(relay, command, key),
+        }
+    }
+
+    fn deposit_direct(&mut self, send_id: &SendId, blob: Blob) -> Result<()> {
+        if !self.send.contains(send_id) {
+            return Err(Error::Network);
+        }
+        let send_id = *send_id;
+        match self.call(&Request::Enqueue { send_id, blob })? {
+            Reply::Ok => Ok(()),
+            _ => Err(Error::Network),
+        }
+    }
+
+    fn host_address(&mut self, onion: &[u8; 32]) -> Result<RelayAddress> {
+        let onion = Seed::from_bytes(onion);
+        match self.call(&Request::Address { onion })? {
+            Reply::Address(a) => Ok(a),
+            _ => Err(Error::Network),
+        }
+    }
+
+    fn collect(&mut self, recv_id: RecvId, ack: Option<pm_proto::BlobId>) -> Result<Response> {
+        if !self.hosted.contains(&recv_id) {
+            return Err(Error::Network);
+        }
+        self.read_inbox(recv_id, ack)
+    }
+
+    fn pending(&mut self, send_id: &SendId) -> Result<usize> {
+        if !self.send.contains(send_id) {
+            return Ok(0);
+        }
+        match self.call(&Request::Pending { send_id: *send_id })? {
+            Reply::Room { queue, .. } => Ok(usize::from(queue)),
+            _ => Err(Error::Network),
         }
     }
 

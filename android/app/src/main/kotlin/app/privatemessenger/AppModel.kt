@@ -26,6 +26,7 @@ import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
+import uniffi.pm_ffi.DirectStatus
 import uniffi.pm_ffi.GroupMessageView
 import uniffi.pm_ffi.MemberView
 import uniffi.pm_ffi.MessageView
@@ -1151,6 +1152,19 @@ class AppModel(
      */
     fun setContactFast(contact: String, fast: Boolean) = act({ it.setContactFast(contact, fast) })
 
+    /** Messages directs de la conversation affichée qui attendent que le téléphone du contact soit joignable. */
+    var directWaiting by mutableStateOf(0u)
+        private set
+
+    /** Mode direct : propose, ou accepte la proposition du contact (avertissement déjà confirmé à l'écran). */
+    fun startDirect(contact: String) = act({ it.startDirect(contact) })
+
+    /** Mode direct : arrête ou refuse. La suite, y compris ce qui attendait, passe par les relais. */
+    fun stopDirect(contact: String) = act({ it.stopDirect(contact) })
+
+    /** Envoi suspendu après l'arrêt décidé par le contact : l'utilisateur choisit les relais. */
+    fun resumeRelay(contact: String) = act({ it.resumeRelay(contact) })
+
     // --- Sauvegarde chiffrée manuelle ---
     // Rien n'est écrit hors du coffre sans un geste : l'export ne produit qu'un fichier en mémoire, que
     // l'utilisateur enregistre lui-même où il veut. La phrase n'est jamais gardée.
@@ -1597,6 +1611,7 @@ class AppModel(
                 }
                 is MessengerEvent.QueueRestored ->
                     notice = t(R.string.notice_queue_restored)
+                is MessengerEvent.DirectChanged -> notice = t(R.string.notice_direct)
                 is MessengerEvent.Introduction -> notice = t(R.string.notice_introduction)
                 else -> Unit
             }
@@ -1727,6 +1742,16 @@ class AppModel(
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let { if (backend === b) archives = it }
+        // Seulement pour une conversation qui utilise le mode direct : sinon, aucun appel au facteur.
+        val direct = contacts.firstOrNull { it.id == current }
+            ?.takeIf { it.direct == DirectStatus.ACTIVE || it.directPaused }
+        val waiting = direct?.let { c ->
+            runCatching { withContext(io) { b.directWaiting(c.id) } }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+        }
+        if (backend !== b) return
+        directWaiting = waiting ?: 0u
         syncEpoch(b)
         if (current != null && shownHistory() == current) {
             history = loaded.third.orEmpty()
@@ -1886,6 +1911,7 @@ class AppModel(
                 is MessengerException.NotAdmin -> R.string.error_not_admin
                 is MessengerException.GroupFull -> R.string.error_group_full
                 is MessengerException.TooManyPending -> R.string.error_too_many_pending
+                is MessengerException.DirectPaused -> R.string.error_direct_paused
                 is MessengerException.Corrupted -> R.string.error_corrupted
                 is ScreenLockRequiredException -> R.string.error_screen_lock_required
                 is ScreenLockRemovedException -> R.string.error_screen_lock_removed

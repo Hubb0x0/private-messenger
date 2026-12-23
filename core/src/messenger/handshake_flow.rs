@@ -69,6 +69,7 @@ impl Messenger {
                 upkeep: Upkeep::new(now),
                 fast: false,
                 introduced_by,
+                direct: super::direct::Direct::default(),
                 step: None,
             },
         );
@@ -143,6 +144,7 @@ impl Messenger {
                         step,
                         fast: false,
                         introduced_by: None,
+                        direct: super::direct::Direct::default(),
                     },
                 );
                 Ok(contact)

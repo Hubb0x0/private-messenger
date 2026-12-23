@@ -60,7 +60,7 @@ pub(super) struct SendQueue {
 }
 
 impl SendQueue {
-    fn write(&self, w: &mut Writer) -> Result<()> {
+    pub(super) fn write(&self, w: &mut Writer) -> Result<()> {
         w.str(self.relay.as_str())?;
         w.raw(self.send_id.as_bytes());
         w.raw(self.auth.expose());
@@ -68,7 +68,7 @@ impl SendQueue {
         Ok(())
     }
 
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
+    pub(super) fn read(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             relay: RelayAddress::new(r.str()?).map_err(|_| Error::Corrupted)?,
             send_id: SendId::from_bytes(r.array()?),
@@ -357,6 +357,8 @@ pub(super) struct Contact {
     /// Contact né d'une présentation (B1) : nom de la personne qui l'a présenté, tel qu'il était à ce
     /// moment. Sert à la mention « présenté par …, non vérifié en personne » ; ne vaut jamais vérification.
     pub(super) introduced_by: Option<String>,
+    /// Mode direct (désactivé par défaut).
+    pub(super) direct: super::direct::Direct,
 }
 
 impl Stage {
@@ -491,6 +493,7 @@ impl Contact {
                 w.str(name)?;
             }
         }
+        self.direct.write(w)?;
         Ok(())
     }
 
@@ -550,6 +553,7 @@ impl Contact {
                 }
                 _ => return Err(Error::Corrupted),
             },
+            direct: super::direct::Direct::read(r)?,
         };
         // Une étape en attente n'existe que dans les états de reprise, et inversement.
         let resuming = matches!(

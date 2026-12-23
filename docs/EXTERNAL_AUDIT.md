@@ -121,6 +121,9 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 14. **Études en attente de décision du propriétaire** (`docs/studies/`) : sauvegarde chiffrée, ponts
     Tor, retour en arrière du coffre, plusieurs relais par invitation, coffre leurre, voix anonymisée,
     mixnet, cœur isolé, vérification formelle. Un avis sur les options retenues est bienvenu.
+15. **Mode direct entre téléphones** (branche `claude/mod-direct`, RT-30) : service onion hébergé par le facteur
+    (`transport/src/host.rs`) ; connexions entrantes traitées avant toute authentification ; limites actuelles des
+    services onion d'Arti (pages du projet non consultables d'ici) ; absence de bascule automatique vers ou depuis un relais.
 
 ## 4. Failles connues non corrigées et limites (à ne pas rapporter comme découvertes)
 

@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pm_core::courier::{Channel, ChannelClosed, ChannelLink, Mode, Table};
 use pm_core::messenger::RelayLink;
-use pm_courier::Courier;
 use pm_courier::courier::{Network, Prepared, Unreachable};
+use pm_courier::{Arrival, Courier, HostEntry, Seed};
 use pm_proto::secrets::AuthKey;
 use pm_proto::{Command, RelayAddress, Response, SignedCommand};
+use pm_transport::host::Mailroom;
 
 use crate::{MessengerError, Result};
 
@@ -26,6 +27,14 @@ use crate::{MessengerError, Result};
 pub trait CourierChannel: Send + Sync {
     /// Transmet une demande encodée au facteur et renvoie sa réponse encodée.
     fn call(&self, request: Vec<u8>) -> Result<Vec<u8>>;
+}
+
+/// Sonnette du mode direct, implémentée par l'application (processus `:facteur`) : un contact vient de
+/// déposer un blob, la boucle du service doit appeler [`CourierService::tick`]. Rien n'est transmis.
+#[uniffi::export(with_foreign)]
+pub trait CourierBell: Send + Sync {
+    /// Réveille la boucle du service. Appelée depuis un fil réseau : ne doit pas bloquer.
+    fn ring(&self);
 }
 
 /// Rythme des dépôts et relèves (red team RT-15).
@@ -108,6 +117,10 @@ struct TorNet {
     pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
     /// Vrai : ponts exigés mais illisibles, aucun client Tor n'est créé.
     blocked: Arc<AtomicBool>,
+    /// Boîtes tenues par le client Tor courant (mode direct ; vide par défaut).
+    hosted: Vec<(HostEntry, pm_transport::tor::Hosted)>,
+    /// Dépôts des contacts.
+    room: Mailroom,
 }
 
 impl TorNet {
@@ -116,6 +129,7 @@ impl TorNet {
     ) -> std::result::Result<&mut pm_transport::Link<pm_transport::tor::TorConnector>, Unreachable>
     {
         if self.blocked.load(Ordering::SeqCst) {
+            self.hosted.clear();
             self.link = None;
             return Err(Unreachable);
         }
@@ -124,6 +138,8 @@ impl TorNet {
         let pending = self.pending_bridges.lock().map_err(|_| Unreachable)?.take();
         if let Some(bridges) = pending {
             self.bridges = bridges;
+            // Boîtes rouvertes avec le nouveau client ([`Network::host`]).
+            self.hosted.clear();
             self.link = None;
             self.ready.store(false, Ordering::SeqCst);
             self.starting.store(false, Ordering::SeqCst);
@@ -184,6 +200,56 @@ impl Network for TorNet {
     fn warm_up(&mut self) {
         let _ = self.link();
     }
+
+    fn address(&mut self, onion: &Seed) -> Option<RelayAddress> {
+        pm_transport::tor::onion_address(onion.expose()).ok()
+    }
+
+    fn host(&mut self, boxes: &[HostEntry]) {
+        if boxes.is_empty() {
+            self.hosted.clear();
+            return;
+        }
+        // Ponts changés ou réseau interdit : le client Tor, et ses boîtes, sont d'abord remplacés.
+        if self.link().is_err() {
+            return;
+        }
+        self.hosted.retain(|(e, _)| boxes.contains(e));
+        for e in boxes {
+            if self.hosted.iter().any(|(h, _)| h == e) {
+                continue;
+            }
+            let spec = pm_transport::host::BoxSpec {
+                recv_id: e.recv_id,
+                send_id: e.send_id,
+                sender_pub: e.sender_pub,
+            };
+            let Some(link) = self.link.as_ref() else {
+                return;
+            };
+            // Échec : nouvel essai au prochain créneau.
+            if let Ok(h) = pm_transport::tor::host(link, e.onion.expose(), spec, self.room.clone())
+            {
+                self.hosted.push((e.clone(), h));
+            }
+        }
+    }
+
+    fn arrival(&mut self) -> Option<Arrival> {
+        self.room.take().map(|a| Arrival {
+            recv_id: a.recv_id,
+            blob: a.blob,
+            ticket: a.ticket,
+        })
+    }
+
+    fn visiting(&mut self, on: bool) {
+        self.room.set_busy(on);
+    }
+
+    fn answer(&mut self, ticket: u64, kept: bool) {
+        self.room.answer(ticket, kept);
+    }
 }
 
 struct ServiceInner {
@@ -204,6 +270,8 @@ pub struct CourierService {
     bridge_count: std::sync::atomic::AtomicU32,
     /// Vrai : aucun usage du réseau (voir [`CourierService::block_network`]).
     blocked: Arc<AtomicBool>,
+    /// Dépôts des contacts en attente (mode direct), consultés sans prendre le verrou.
+    room: Mailroom,
 }
 
 impl std::fmt::Debug for CourierService {
@@ -227,6 +295,7 @@ impl CourierService {
             Arc::new(AtomicBool::new(true)),
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
+            Mailroom::default(),
         )
     }
 
@@ -237,6 +306,7 @@ impl CourierService {
         ready: Arc<AtomicBool>,
         pending_bridges: Arc<Mutex<Option<pm_transport::tor::Bridges>>>,
         blocked: Arc<AtomicBool>,
+        room: Mailroom,
     ) -> Arc<Self> {
         let saved = saved.map(zeroize::Zeroizing::new);
         // État illisible : facteur vide ; le processus principal renverra la table au déverrouillage.
@@ -250,6 +320,7 @@ impl CourierService {
             pending_bridges,
             bridge_count: std::sync::atomic::AtomicU32::new(0),
             blocked,
+            room,
         })
     }
 
@@ -269,6 +340,7 @@ impl CourierService {
         let ready = Arc::new(AtomicBool::new(false));
         let pending_bridges = Arc::new(Mutex::new(None));
         let blocked = Arc::new(AtomicBool::new(false));
+        let room = Mailroom::default();
         Self::with_readiness(
             saved,
             now_ms,
@@ -280,10 +352,13 @@ impl CourierService {
                 bridges: pm_transport::tor::Bridges::default(),
                 pending_bridges: Arc::clone(&pending_bridges),
                 blocked: Arc::clone(&blocked),
+                hosted: Vec::new(),
+                room: room.clone(),
             }),
             ready,
             pending_bridges,
             blocked,
+            room,
         )
     }
 
@@ -328,8 +403,16 @@ impl CourierService {
     /// Lance le démarrage de Tor s'il n'est pas prêt, sans attendre (à appeler au démarrage du service,
     /// puis tant que [`CourierService::network_ready`] est faux).
     pub fn warm_up(&self) -> Result<()> {
-        self.lock()?.net.warm_up();
+        let mut guard = self.lock()?;
+        let ServiceInner { courier, net } = &mut *guard;
+        net.warm_up();
+        courier.open_boxes(net.as_mut());
         Ok(())
+    }
+
+    /// Pose la sonnette du mode direct : appelée à chaque dépôt d'un contact.
+    pub fn set_bell(&self, bell: Arc<dyn CourierBell>) {
+        self.room.set_bell(Arc::new(move || bell.ring()));
     }
 
     /// Vrai quand Tor peut transporter du trafic. Ne bloque jamais : l'application s'en sert pour
@@ -375,6 +458,9 @@ impl CourierService {
 
     /// Délai avant le prochain créneau, sans rien exécuter.
     pub fn next_in_ms(&self, now_ms: u64) -> Result<Option<u64>> {
+        if self.room.has_mail() {
+            return Ok(Some(0));
+        }
         Ok(self.lock()?.courier.next_in_ms(now_ms))
     }
 

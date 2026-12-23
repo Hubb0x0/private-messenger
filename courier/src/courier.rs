@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Decoded, Malformed, Reader, Writer};
 use crate::ipc::{MAX_TAKEN, Reply, Request, SpareIds};
-use crate::table::{MAX_QUEUES, Mode, SPREAD_MEAN_MS, Table};
+use crate::table::{HostEntry, MAX_HOSTS, MAX_QUEUES, Mode, SPREAD_MEAN_MS, Seed, Table};
 
 /// Blobs relevés gardés au plus par file (au-delà, la file n'est plus relevée jusqu'au déverrouillage).
 pub const MAX_INBOX_PER_QUEUE: usize = 512;
@@ -49,8 +49,8 @@ pub const CATCH_UP_EXCHANGES: u8 = 8;
 pub const LATE_MS: u64 = 3_600_000;
 /// Écart maximal entre deux créneaux, en multiples de la moyenne (borne la queue de la loi).
 const MAX_GAP_FACTOR: f64 = 20.0;
-/// Version du format d'état enregistré (6 : files étalées des groupes).
-const STATE_VERSION: u8 = 6;
+/// Version du format d'état enregistré (7 : boîtes du mode direct).
+const STATE_VERSION: u8 = 7;
 /// Délai moyen avant de vider puis détruire une file retirée, en millisecondes (3 h).
 pub const RETIRE_MEAN_MS: u64 = 3 * 3_600_000;
 /// Délai moyen avant une nouvelle tentative (création de réserve, destruction), en millisecondes.
@@ -60,6 +60,8 @@ const RETRY_MEAN_MS: u64 = 1_800_000;
 pub const FAST_RETRY_MEAN_MS: u64 = 5_000;
 /// Délai moyen maximal entre deux essais d'un dépôt Rapide.
 pub const FAST_RETRY_MAX_MS: u64 = 120_000;
+/// Délai moyen avant de réessayer le téléphone injoignable d'un contact (mode direct), au moins.
+pub const DIRECT_RETRY_MEAN_MS: u64 = 120_000;
 /// Délai moyen de création d'une réserve urgente (relecture indépendante, M7) : dix minutes, tiré
 /// séparément pour chaque réserve. Assez court pour « renouveler toutes mes files » après une saisie,
 /// assez étalé pour qu'un relais ne regroupe pas les files d'un utilisateur par leur heure de création.
@@ -112,6 +114,40 @@ pub trait Network {
     fn submit(&mut self, ticket: u64, signed: &SignedCommand) -> Result<Response, Unreachable>;
     /// Lance le démarrage du réseau s'il n'est pas prêt, sans attendre. Par défaut : rien.
     fn warm_up(&mut self) {}
+    /// Adresse onion d'une boîte dont voici la graine (mode direct). Par défaut : impossible.
+    fn address(&mut self, onion: &Seed) -> Option<RelayAddress> {
+        let _ = onion;
+        None
+    }
+    /// Tient exactement ces boîtes (mode direct) : publie les nouvelles, ferme les autres. Appelé
+    /// souvent, avec la même liste : sans effet alors. Liste vide : aucune connexion acceptée.
+    fn host(&mut self, boxes: &[HostEntry]) {
+        let _ = boxes;
+    }
+    /// Prochain blob déposé par un contact dans une boîte tenue ici.
+    fn arrival(&mut self) -> Option<Arrival> {
+        None
+    }
+    /// Vrai juste avant un dépôt chez un contact, faux juste après : pendant ce temps le facteur ne peut
+    /// rien enregistrer, et le contact fait peut-être de même. Les dépôts entrants sont alors refusés tout
+    /// de suite, plutôt que de laisser les deux téléphones s'attendre.
+    fn visiting(&mut self, on: bool) {
+        let _ = on;
+    }
+    /// Réponse au contact : `true` seulement une fois le blob enregistré.
+    fn answer(&mut self, ticket: u64, kept: bool) {
+        let _ = (ticket, kept);
+    }
+}
+
+/// Blob déposé directement par un contact (mode direct).
+pub struct Arrival {
+    /// Boîte.
+    pub recv_id: RecvId,
+    /// Blob chiffré de bout en bout.
+    pub blob: Blob,
+    /// À rendre à [`Network::answer`].
+    pub ticket: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,6 +178,8 @@ enum Deposit {
     Later,
     /// Vrai blob qui n'est pas parti : au rythme habituel, sauf en Rapide où les essais s'espacent.
     Failed,
+    /// Téléphone du contact injoignable (mode direct).
+    Absent,
 }
 
 /// Résultat d'un échange de relève.
@@ -230,6 +268,10 @@ pub struct Courier {
     failures: HashMap<SendId, u8>,
     /// Dépôts étalés pas encore enregistrés.
     spread_unsaved: u8,
+    /// Dépôts directs rangés dans l'entrée, pas encore enregistrés.
+    arrived: Vec<u64>,
+    /// Dépôts directs enregistrés : le contact peut recevoir son « reçu ».
+    kept: Vec<u64>,
     dirty: bool,
 }
 
@@ -290,6 +332,8 @@ impl Courier {
             refusals: HashMap::new(),
             failures: HashMap::new(),
             spread_unsaved: 0,
+            arrived: Vec::new(),
+            kept: Vec::new(),
             dirty: false,
         }
     }
@@ -330,6 +374,47 @@ impl Courier {
                     .is_some_and(|c| c.keyed && c.recv_id == *id)
             })
             .map(|(e, _)| (e.relay.clone(), e.seed.key()))
+    }
+
+    /// File dont l'entrée peut contenir des blobs.
+    fn receives(&self, id: &RecvId) -> bool {
+        self.table.is_ours(id) || self.recv_target(id).is_some()
+    }
+
+    /// Ouvre les boîtes de la table au démarrage du service, sans attendre le premier créneau.
+    pub fn open_boxes(&self, net: &mut dyn Network) {
+        net.host(&self.table.hosts);
+    }
+
+    /// Mode direct : tient les boîtes de la table, confirme les dépôts enregistrés, range les nouveaux.
+    /// Renvoie les blobs nouveaux. À appeler souvent ; sans boîte, ne fait rien.
+    pub fn direct(&mut self, net: &mut dyn Network) -> Collected {
+        net.host(&self.table.hosts);
+        for ticket in self.kept.drain(..) {
+            net.answer(ticket, true);
+        }
+        let mut got = Collected::default();
+        while let Some(a) = net.arrival() {
+            let held = self.inbox.get(&a.recv_id).map_or(0, VecDeque::len);
+            let full = held >= MAX_INBOX_PER_QUEUE || self.inbox_len() >= MAX_INBOX_TOTAL;
+            let fast = match self.table.host_entry(&a.recv_id) {
+                Some(h) if !full => h.fast || self.table.mode == Mode::Fast,
+                _ => {
+                    net.answer(a.ticket, false);
+                    continue;
+                }
+            };
+            let mut id = [0u8; pm_proto::BLOB_ID_LEN];
+            rand::rng().fill_bytes(&mut id);
+            self.inbox
+                .entry(a.recv_id)
+                .or_default()
+                .push_back((BlobId::from_bytes(id), a.blob));
+            self.arrived.push(a.ticket);
+            self.dirty = true;
+            got.add(1, fast);
+        }
+        got
     }
 
     fn is_deleted(&self, id: &RecvId) -> bool {
@@ -512,7 +597,7 @@ impl Courier {
         self.failures.retain(|id, _| table.send_entry(id).is_some());
         let inbox_ids: Vec<RecvId> = self.inbox.keys().copied().collect();
         for id in inbox_ids {
-            if self.recv_target(&id).is_none() {
+            if !self.receives(&id) {
                 self.inbox.remove(&id);
             }
         }
@@ -580,8 +665,20 @@ impl Courier {
     /// Traite une demande décodée.
     pub fn apply(&mut self, net: &mut dyn Network, request: Request, now: u64) -> Reply {
         match request {
+            Request::Pending { send_id } => {
+                let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+                Reply::Room {
+                    queue: count(self.outbox.get(&send_id).map_or(0, VecDeque::len)),
+                    total: count(self.pending_len()),
+                }
+            }
+            Request::Address { onion } => match net.address(&onion) {
+                Some(a) => Reply::Address(a),
+                None => Reply::Refused,
+            },
             Request::SetTable(table) => {
                 self.set_table(table, now);
+                net.host(&self.table.hosts);
                 Reply::Ok
             }
             Request::Enqueue { send_id, blob } => {
@@ -625,7 +722,7 @@ impl Courier {
                 }
             }
             Request::Recv { recv_id } => {
-                if self.recv_target(&recv_id).is_none() {
+                if !self.receives(&recv_id) {
                     return Reply::Refused;
                 }
                 match self.inbox.get(&recv_id).and_then(VecDeque::front) {
@@ -696,7 +793,7 @@ impl Courier {
 
     /// Délai avant le prochain créneau ou la suite d'un créneau en cours (`None` : rien à faire).
     pub fn next_in_ms(&self, now: u64) -> Option<u64> {
-        if !self.owed.is_empty() {
+        if !self.owed.is_empty() || !self.kept.is_empty() {
             return Some(0);
         }
         self.due.values().min().map(|t| t.saturating_sub(now))
@@ -720,9 +817,9 @@ impl Courier {
     /// le début d'un créneau échu (une file), puis indique quand revenir. L'appelant enregistre l'état
     /// ([`Courier::save`]) entre deux appels : un blob n'est acquitté auprès du relais qu'ensuite.
     pub fn tick(&mut self, net: &mut dyn Network, now: u64) -> Tick {
+        let mut got = self.direct(net);
         // Suite d'un créneau : ordre fixe (octets de l'identifiant), indépendant du contenu.
         if let Some(id) = self.owed.keys().min_by_key(|id| *id.as_bytes()).copied() {
-            let mut got = Collected::default();
             got.add(self.owed_exchange(net, &id), self.is_fast(&id));
             self.dirty = true;
             return Tick {
@@ -738,7 +835,6 @@ impl Courier {
             .filter(|(_, t)| **t <= now)
             .min_by_key(|(_, t)| **t)
             .map(|(s, t)| (*s, *t));
-        let mut got = Collected::default();
         if let Some((slot, due)) = next {
             match slot {
                 Slot::Recv(id) => {
@@ -761,6 +857,11 @@ impl Courier {
                         self.back_off(id, now);
                     }
                     Deposit::Failed => self.schedule(slot, now),
+                    Deposit::Absent => {
+                        let mean = self.table.send_mode(&id).send_mean_ms().unwrap_or(0);
+                        let wait = exp_delay_ms(mean.max(DIRECT_RETRY_MEAN_MS));
+                        self.due.insert(slot, now.saturating_add(wait));
+                    }
                 },
                 Slot::Spare(p) => {
                     self.due.remove(&slot);
@@ -1081,7 +1182,18 @@ impl Courier {
             },
             None => return Deposit::Usual,
         };
+        let direct = self.table.is_direct(id);
+        if direct {
+            net.visiting(true);
+        }
         let sent = net.request(&relay, Command::Send { send_id: *id, blob }, Some(&key));
+        if direct {
+            net.visiting(false);
+        }
+        // Téléphone du contact injoignable : essais espacés, vrai blob ou factice.
+        if direct && sent != Ok(Response::Ok) {
+            return Deposit::Absent;
+        }
         // Échec (relais injoignable, file refusée) : le vrai blob reste en tête et repart au prochain
         // créneau ; après un changement de file (`Move`), le principal le reprend (`TakePending`).
         if sent != Ok(Response::Ok) && real.is_some() {
@@ -1111,6 +1223,7 @@ impl Courier {
         for a in self.acks.values_mut() {
             a.saved = true;
         }
+        self.kept.append(&mut self.arrived);
         Ok(out)
     }
 
@@ -1191,7 +1304,7 @@ impl Courier {
                 return Err(Malformed);
             }
         }
-        let n = r.count(MAX_QUEUES)?;
+        let n = r.count(MAX_QUEUES.saturating_mul(2).saturating_add(MAX_HOSTS))?;
         let mut total = 0usize;
         for _ in 0..n {
             let id = r.recv_id()?;
@@ -1252,7 +1365,7 @@ impl Courier {
         if c.inbox
             .keys()
             .chain(c.acks.keys())
-            .any(|id| c.recv_target(id).is_none())
+            .any(|id| !c.receives(id))
         {
             return Err(Malformed);
         }

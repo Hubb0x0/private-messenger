@@ -40,6 +40,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.Content
+import uniffi.pm_ffi.DirectStatus
 
 @RunWith(RobolectricTestRunner::class)
 // API 36 : la plus récente prise en charge par Robolectric stable (4.18.1 échoue sur 37, l'API ciblée) ;
@@ -1574,6 +1575,72 @@ class AppTest {
         assertFalse(state.contacts.single().fast)
         assertEquals("setContactFast:false", state.calls.last { it.startsWith("setContactFast") })
         rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+    }
+
+    private fun setDirect(contact: String, direct: DirectStatus, paused: Boolean = false) {
+        state.update(contact) { it.copy(direct = direct, directPaused = paused) }
+        state.events += uniffi.pm_ffi.MessengerEvent.DirectChanged(contact)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun direct_mode_needs_a_verified_contact_and_an_explicit_choice_after_the_warning() {
+        onboard()
+        val alice = addContact()
+        rule.onNodeWithTag("direct-mark").assertDoesNotExist()
+        click("menu")
+        click("direct")
+        rule.onNodeWithTag("direct-warning").assertTextContains("à quels moments", substring = true)
+        rule.onNodeWithTag("direct-warning").assertTextContains("plus faciles à relier", substring = true)
+        rule.onNodeWithTag("direct-unverified").assertExists()
+        rule.onNodeWithTag("direct-start").assertDoesNotExist()
+        click("direct-close")
+
+        // Vérifié : le bouton existe, mais fermer sans appuyer ne propose rien.
+        state.update(alice) { it.copy(verified = true) }
+        setDirect(alice, DirectStatus.OFF)
+        click("menu")
+        click("direct")
+        rule.onNodeWithTag("direct-start").assertExists()
+        click("direct-close")
+        assertFalse("startDirect" in state.calls)
+        // Désactivé : le facteur n'est jamais interrogé à ce sujet.
+        assertFalse("directWaiting" in state.calls)
+
+        // Proposition du contact : rien ne change sans un appui.
+        setDirect(alice, DirectStatus.PROPOSED)
+        assertFalse("startDirect" in state.calls)
+        click("direct-mark")
+        val syncs = state.calls.count { it == "syncCourier" }
+        click("direct-start")
+        assertEquals(DirectStatus.ACTIVE, state.contacts.single().direct)
+        assertTrue(state.calls.count { it == "syncCourier" } > syncs)
+        rule.onNodeWithTag("direct-mark").assertTextContains("votre contact voit", substring = true)
+        click("direct-mark")
+        click("direct-stop")
+        assertEquals(DirectStatus.OFF, state.contacts.single().direct)
+        rule.onNodeWithTag("direct-mark").assertDoesNotExist()
+    }
+
+    @Test
+    fun when_the_contact_stops_direct_mode_sending_waits_for_the_user() {
+        onboard()
+        val alice = addContact()
+        state.update(alice) { it.copy(verified = true) }
+        state.directWaiting = 2u
+        setDirect(alice, DirectStatus.OFF, paused = true)
+        rule.onNodeWithTag("direct-mark").assertTextContains("envoi suspendu", substring = true)
+        rule.onNodeWithTag("direct-mark").assertTextContains("contact : 2", substring = true)
+        rule.runOnUiThread { model.send(alice, "non", null) }
+        rule.waitForIdle()
+        assertTrue(model.error.orEmpty().contains("Envoi suspendu"))
+        assertFalse("resumeRelay" in state.calls)
+        click("direct-mark")
+        rule.onNodeWithTag("direct-paused-text").assertExists()
+        click("direct-resume")
+        assertFalse(state.contacts.single().directPaused)
+        rule.onNodeWithTag("direct-mark").assertDoesNotExist()
     }
 
     @Test

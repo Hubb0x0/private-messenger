@@ -2,12 +2,12 @@
 //!
 //! Ils voyagent chiffrés par libsignal, comme les messages applicatifs, et ont la même taille fixe
 //! ([`APP_MESSAGE_LEN`]) : le relais ne peut pas les distinguer d'un message ordinaire. Leurs types
-//! (8 à 10, 15, 16) ne sont jamais acceptés par [`crate::message::AppMessage::decode`], et inversement.
+//! (8 à 10, 15, 16, 22, 23) ne sont jamais acceptés par [`crate::message::AppMessage::decode`], et inversement.
 //!
 //! | octets | champ |
 //! |---|---|
 //! | 0 | version (= 1) |
-//! | 1 | type : 8 demande, 9 acceptation, 10 prêt, 15 file déplacée, 16 renouvellement |
+//! | 1 | type : 8 demande, 9 acceptation, 10 prêt, 15 file déplacée, 16 renouvellement, 22 mode direct, 23 fin du mode direct |
 //! | 2..4 | réservé (zéros) |
 //! | 4.. | charge utile, puis zéros jusqu'à la fin |
 //!
@@ -17,7 +17,8 @@
 //! d'envoi (32 o) (red team RT-13 : notre file de réception a disparu, elle est remplacée) ;
 //! renouvellement = vide (« remplace la file où je t'écris » : le contact répond par une file déplacée,
 //! au plus une fois par jour et par contact ; bouton « renouveler toutes mes files » et rotation
-//! périodique).
+//! périodique) ; mode direct = mêmes champs que file déplacée, pour la boîte tenue par le téléphone ;
+//! fin du mode direct = vide. Ces deux types portent, comme file déplacée, un numéro d'annonce.
 
 use pm_proto::secrets::AUTH_SEED_LEN;
 use pm_proto::{PUB_LEN, QUEUE_ID_LEN, SendId};
@@ -33,13 +34,17 @@ const KIND_ACCEPT: u8 = 9;
 const KIND_READY: u8 = 10;
 const KIND_MOVE: u8 = 15;
 const KIND_RENEW: u8 = 16;
+const KIND_DIRECT: u8 = 22;
+const KIND_DIRECT_STOP: u8 = 23;
 const HEADER_LEN: usize = 4;
 
 /// Indique si un message déchiffré est un message de poignée de main (d'après son type).
 pub fn is_handshake(plain: &[u8]) -> bool {
     matches!(
         plain.get(1),
-        Some(&(KIND_REQUEST..=KIND_READY | KIND_MOVE | KIND_RENEW))
+        Some(
+            &(KIND_REQUEST..=KIND_READY | KIND_MOVE | KIND_RENEW | KIND_DIRECT | KIND_DIRECT_STOP)
+        )
     )
 }
 
@@ -86,6 +91,26 @@ pub enum Handshake {
     /// remplacer à son tour sa file de réception pour nous, ce qui rend inutile la graine d'envoi que
     /// le facteur saisi détenait pour elle. Sans contenu ; servie au plus une fois par jour.
     Renew,
+    /// Mode direct (partie 2, module 4) : voici la boîte que mon téléphone tient pour toi. Une
+    /// proposition, ou l'accord donné à celle du contact ; sans effet tant que l'autre n'a pas donné la
+    /// sienne.
+    Direct {
+        /// Adresse onion du téléphone.
+        relay: RelayAddress,
+        /// Identifiant de dépôt.
+        send_id: SendId,
+        /// Clé de la boîte.
+        queue_key: QueueKey,
+        /// Graine d'envoi.
+        sender_seed: Zeroizing<[u8; AUTH_SEED_LEN]>,
+        /// Numéro d'annonce, croissant (partagé avec [`Handshake::DirectStop`]).
+        seq: u16,
+    },
+    /// Fin du mode direct, ou refus d'une proposition.
+    DirectStop {
+        /// Numéro d'annonce.
+        seq: u16,
+    },
 }
 
 impl std::fmt::Debug for Handshake {
@@ -96,6 +121,8 @@ impl std::fmt::Debug for Handshake {
             Handshake::Ready => "Handshake::Ready",
             Handshake::Move { .. } => "Handshake::Move(<masqué>)",
             Handshake::Renew => "Handshake::Renew",
+            Handshake::Direct { .. } => "Handshake::Direct(<masqué>)",
+            Handshake::DirectStop { .. } => "Handshake::DirectStop",
         })
     }
 }
@@ -122,9 +149,18 @@ impl Handshake {
                 queue_key,
                 sender_seed,
                 seq,
+            }
+            | Handshake::Direct {
+                relay,
+                send_id,
+                queue_key,
+                sender_seed,
+                seq,
             } => {
                 let [hi, lo] = seq.to_be_bytes();
-                out.extend_from_slice(&[KIND_MOVE, hi, lo]);
+                let direct = matches!(self, Handshake::Direct { .. });
+                let kind = if direct { KIND_DIRECT } else { KIND_MOVE };
+                out.extend_from_slice(&[kind, hi, lo]);
                 push_queue(&mut out, relay, send_id, queue_key)?;
                 out.extend_from_slice(sender_seed.as_slice());
             }
@@ -134,6 +170,10 @@ impl Handshake {
             }
             Handshake::Ready => out.extend_from_slice(&[KIND_READY, 0, 0]),
             Handshake::Renew => out.extend_from_slice(&[KIND_RENEW, 0, 0]),
+            Handshake::DirectStop { seq } => {
+                let [hi, lo] = seq.to_be_bytes();
+                out.extend_from_slice(&[KIND_DIRECT_STOP, hi, lo]);
+            }
         }
         out.resize(APP_MESSAGE_LEN, 0);
         Ok(out)
@@ -148,9 +188,10 @@ impl Handshake {
         let [version, kind, r0, r1] = header else {
             return Err(Error::Malformed);
         };
-        // Les deux octets suivant le type sont nuls, sauf pour `Move` : son numéro d'annonce (≥ 1).
+        // Les deux octets suivant le type sont nuls, sauf pour les annonces numérotées (≥ 1).
         let seq = u16::from_be_bytes([*r0, *r1]);
-        if *version != VERSION || (seq == 0) == (*kind == KIND_MOVE) {
+        let numbered = matches!(*kind, KIND_MOVE | KIND_DIRECT | KIND_DIRECT_STOP);
+        if *version != VERSION || (seq == 0) == numbered {
             return Err(Error::Malformed);
         }
         let msg = match Some(kind) {
@@ -165,18 +206,29 @@ impl Handshake {
                     sender_pub: *sender_pub,
                 }
             }
-            Some(&KIND_MOVE) => {
+            Some(&(KIND_MOVE | KIND_DIRECT)) => {
                 let (relay, send_id, queue_key, r) = read_queue(rest)?;
                 let (seed, r) = r
                     .split_first_chunk::<AUTH_SEED_LEN>()
                     .ok_or(Error::Malformed)?;
                 rest = r;
-                Handshake::Move {
-                    relay,
-                    send_id,
-                    queue_key,
-                    sender_seed: Zeroizing::new(*seed),
-                    seq,
+                let sender_seed = Zeroizing::new(*seed);
+                if *kind == KIND_DIRECT {
+                    Handshake::Direct {
+                        relay,
+                        send_id,
+                        queue_key,
+                        sender_seed,
+                        seq,
+                    }
+                } else {
+                    Handshake::Move {
+                        relay,
+                        send_id,
+                        queue_key,
+                        sender_seed,
+                        seq,
+                    }
                 }
             }
             Some(&KIND_ACCEPT) => {
@@ -190,6 +242,7 @@ impl Handshake {
             }
             Some(&KIND_READY) => Handshake::Ready,
             Some(&KIND_RENEW) => Handshake::Renew,
+            Some(&KIND_DIRECT_STOP) => Handshake::DirectStop { seq },
             _ => return Err(Error::Malformed),
         };
         if rest.iter().any(|&b| b != 0) {
@@ -261,6 +314,14 @@ mod tests {
                 seq: 0x0102,
             },
             Handshake::Renew,
+            Handshake::Direct {
+                relay: RelayAddress::new("tel.onion:5223").unwrap(),
+                send_id: SendId::from_bytes([4; 32]),
+                queue_key: QueueKey::random().unwrap(),
+                sender_seed: Zeroizing::new([8; 32]),
+                seq: 0x0102,
+            },
+            Handshake::DirectStop { seq: 0x0102 },
         ]
     }
 
@@ -270,7 +331,10 @@ mod tests {
     fn only_a_move_carries_a_sequence_number_and_never_zero() {
         for h in samples() {
             let mut e = h.encode().unwrap().to_vec();
-            let is_move = matches!(h, Handshake::Move { .. });
+            let is_move = matches!(
+                h,
+                Handshake::Move { .. } | Handshake::Direct { .. } | Handshake::DirectStop { .. }
+            );
             assert_eq!((e[2], e[3]) != (0, 0), is_move);
             if is_move {
                 assert_eq!((e[2], e[3]), (1, 2));
@@ -307,7 +371,10 @@ mod tests {
             assert!(Handshake::decode(&bad).is_err());
             // Octets réservés : nuls, sauf pour `Move` dont ils portent le numéro d'annonce (G6 ; voir
             // `only_a_move_carries_a_sequence_number_and_never_zero`).
-            if !matches!(h, Handshake::Move { .. }) {
+            if !matches!(
+                h,
+                Handshake::Move { .. } | Handshake::Direct { .. } | Handshake::DirectStop { .. }
+            ) {
                 let mut bad = e.to_vec();
                 bad[2] = 1;
                 assert!(Handshake::decode(&bad).is_err());

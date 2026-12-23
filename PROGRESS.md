@@ -1922,10 +1922,29 @@ Après trois échecs sur un point : noté, puis suivant.
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
   [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
-  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
+  [x] mode direct (branche `claude/mod-direct`) ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
+
+## Partie 2, module 4 — Mode direct entre téléphones
+Statut : vérifié en local, CI et émulateur à faire (branche `claude/mod-direct`, désactivé par défaut)
+Plan : boîte par contact servie par un service onion du facteur ; accord des deux côtés par la session chiffrée ; aucune
+bascule automatique ; attaque de corrélation au rythme réel ; écran avec avertissement.
+Fichiers touchés : `transport/src/{host,tor,lib}.rs`, `courier/src/{table,ipc,courier}.rs`,
+`core/src/messenger/direct.rs`, `core/src/{handshake,courier}.rs`, `ffi/src/`, application Android, documentation.
+Risques sécurité : présence visible du contact, corrélation par le réseau (RT-30) ; connexions entrantes dans le facteur.
+Correction d'un test pendant l'écriture : le relais simulé restait dans la même heure, son quota finissait par refuser.
+Vérifications locales (2026-12-23) : boucle complète verte (9 étapes) ; 135 tests Robolectric ; APK de publication conforme,
+52 219 298 octets (+1 353 928). Fuzzing, environ 331 s par cible, aucun plantage : ouverture de session 3 282 281
+exécutions, `courier_ipc` 23 155 (lent : grosses trames), `courier_state` 1 087 337.
+RT-30 mesuré : en Discret, 92 % des téléphones reliés en une heure et 100 % en six heures, contre 0 à 5 % par relais.
+Mutants : première passe sur le facteur (145), le transport (45), le cœur (143) et `pm-ffi` (68), tests ajoutés, puis
+seconde passe sur le cœur (106), les survivants du facteur (15) et `tor.rs` (20). Restent : des méthodes par défaut
+remplacées par leur propre valeur, un affichage `Debug`, deux attentes sans fin (détectées par dépassement de temps). Ne se
+testent qu'avec un vrai Tor : l'appel du filtre des connexions dans `tor.rs` (sa règle, elle, est testée) et, dans
+`pm-ffi`, le lien avec le service onion.
+Non vérifié ici : le service onion réel d'Arti (publication, visite, réponse). Il faut deux émulateurs ou téléphones.
 
 ## Partie 1.3 — Photos et vocaux dans les groupes
 Statut : vérifié en local, CI et émulateur à faire

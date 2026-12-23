@@ -90,6 +90,7 @@ import uniffi.pm_ffi.ContactView
 import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.CourierMode
 import uniffi.pm_ffi.CoverWakes
+import uniffi.pm_ffi.DirectStatus
 import uniffi.pm_ffi.IntroductionState
 import uniffi.pm_ffi.IntroductionView
 import uniffi.pm_ffi.MessageView
@@ -572,11 +573,13 @@ private fun ContactRow(contact: ContactView, onClick: () -> Unit) {
         }
         val ephemeral = stringResource(R.string.contacts_state_ephemeral, duration(contact.ephemeralSecs.toLong()))
         val fastMark = stringResource(R.string.conversation_fast_mark)
+        val directText = directLabel(contact)?.let { stringResource(it) }
         val states = buildList {
             if (!contact.connected) add(pending)
             add(trust)
             if (contact.ephemeralSecs > 0u) add(ephemeral)
             if (contact.fast) add(fastMark)
+            if (directText != null) add(directText)
         }
         Text(
             states.joinToString(" · "),
@@ -693,6 +696,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var sharing by remember { mutableStateOf(false) }
     var confirmingFast by remember { mutableStateOf(false) }
     var introducing by remember { mutableStateOf(false) }
+    var directDialog by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     val attachmentName = stringResource(R.string.conversation_attachment_filename)
@@ -742,6 +746,13 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         },
                         modifier = Modifier.testTag("fast-toggle"),
                     )
+                    if (contact?.connected == true) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.direct_menu)) },
+                            onClick = { menu = false; directDialog = true },
+                            modifier = Modifier.testTag("direct"),
+                        )
+                    }
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_attach)) }, onClick = {
                         menu = false
                         pick.launch(arrayOf("*/*"))
@@ -773,6 +784,22 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp).testTag("fast-mark"),
             )
+        }
+        contact?.let { directLabel(it) }?.let { label ->
+            // Marque permanente tant que le mode direct n'est pas désactivé ; mène aux choix possibles.
+            Column(Modifier.fillMaxWidth().clickable { directDialog = true }.padding(horizontal = 16.dp).testTag("direct-mark")) {
+                Text(
+                    stringResource(label),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (model.directWaiting > 0u) {
+                    Text(
+                        stringResource(R.string.direct_waiting, model.directWaiting.toInt()),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
         if (contact != null && contact.introducedBy != null && !contact.verified) {
             // Bandeau permanent jusqu'à la vérification par QR : mène à l'écran du numéro de sécurité.
@@ -915,6 +942,7 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             dismissButton = { TextButton(onClick = { introducing = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
+    if (directDialog && contact != null) DirectDialog(model, contact) { directDialog = false }
     if (confirmingFast) {
         AlertDialog(
             onDismissRequest = { confirmingFast = false },
@@ -948,6 +976,66 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
+}
+
+/** Texte de l'état du mode direct ; `null` quand il est désactivé (défaut). */
+private fun directLabel(contact: ContactView): Int? = when {
+    contact.direct == DirectStatus.ACTIVE -> R.string.direct_active
+    // L'envoi est suspendu : passe avant une nouvelle proposition éventuelle.
+    contact.directPaused -> R.string.direct_paused
+    contact.direct == DirectStatus.OFFERED -> R.string.direct_offered
+    contact.direct == DirectStatus.PROPOSED -> R.string.direct_proposed
+    else -> null
+}
+
+/**
+ * Mode direct entre téléphones : l'avertissement est toujours affiché avant de proposer ou d'accepter ;
+ * rien ne change sans un appui ici, et rien ne repasse par les relais sans un appui ici.
+ */
+@Composable
+private fun DirectDialog(model: AppModel, contact: ContactView, close: () -> Unit) {
+    val state = contact.direct
+    val canStart = contact.verified && (state == DirectStatus.OFF || state == DirectStatus.PROPOSED)
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.direct_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                directLabel(contact)?.let { Text(stringResource(it), fontWeight = FontWeight.Bold) }
+                if (contact.directPaused) Text(stringResource(R.string.direct_paused_text), Modifier.testTag("direct-paused-text"))
+                Text(stringResource(R.string.direct_warning), Modifier.testTag("direct-warning"))
+                if (!contact.verified) {
+                    Text(
+                        stringResource(R.string.direct_needs_verification),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("direct-unverified"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                if (canStart) {
+                    val label = if (state == DirectStatus.PROPOSED) R.string.direct_accept else R.string.direct_propose
+                    TextButton(onClick = { close(); model.startDirect(contact.id) }, Modifier.testTag("direct-start")) {
+                        Text(stringResource(label))
+                    }
+                }
+                if (contact.directPaused) {
+                    TextButton(onClick = { close(); model.resumeRelay(contact.id) }, Modifier.testTag("direct-resume")) {
+                        Text(stringResource(R.string.direct_resume))
+                    }
+                }
+                if (state != DirectStatus.OFF) {
+                    val label = if (state == DirectStatus.PROPOSED) R.string.direct_decline else R.string.direct_stop
+                    TextButton(onClick = { close(); model.stopDirect(contact.id) }, Modifier.testTag("direct-stop")) {
+                        Text(stringResource(label))
+                    }
+                }
+                TextButton(onClick = close, Modifier.testTag("direct-close")) { Text(stringResource(R.string.common_cancel)) }
+            }
+        },
+    )
 }
 
 @Composable

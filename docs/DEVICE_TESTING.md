@@ -335,3 +335,18 @@ Deux relais de test dans la liste, au moins trois contacts et un groupe.
    propose le second relais. « Annuler » : rien n'est créé. Recommencer, accepter : l'invitation s'affiche.
 2. Vérifier dans les réglages que le relais habituel n'a pas changé, et que le contact invité aboutit.
 3. Mode avion : chaque relais de la liste est proposé une fois, puis l'erreur s'affiche.
+
+## 20. Mode direct entre téléphones (partie 2, module 4)
+
+Deux téléphones, contact vérifié des deux côtés. **Jamais essayé** : à faire avant toute activation.
+
+1. Proposer sur A, accepter sur B. Attendre quelques minutes (publication des services onion). La ligne rouge « Direct »
+   apparaît des deux côtés.
+2. Écrire de A à B : noter le délai. Couper le relais (`emulator-relays.sh down`) : les messages passent toujours.
+3. Mettre B en mode avion, écrire de A : « En attente du téléphone de votre contact : 1 ». Rien n'arrive par le relais.
+   Remettre B en ligne : le message arrive.
+4. B arrête : sur A, « envoi suspendu » ; écrire est refusé. « Reprendre par les relais » : tout arrive, dans l'ordre.
+5. Écran éteint, téléphone débranché, immobile, 8 heures : le contact peut-il encore déposer (Doze) ?
+6. Batterie et données sur 24 h : sans mode direct, puis avec 1 et 8 conversations directes
+   (`adb shell dumpsys batterystats`, compteurs réseau de l'application).
+7. Changer les ponts pendant que le mode direct est actif : la boîte redevient joignable.

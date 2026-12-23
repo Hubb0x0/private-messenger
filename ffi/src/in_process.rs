@@ -25,6 +25,16 @@ pub struct InProcessRelay {
     crash_after_send: Arc<AtomicBool>,
     /// Vrai : le prochain acquittement accepté est suivi d'un arrêt brutal simulé (M1).
     crash_after_ack: Arc<AtomicBool>,
+    /// Boîtes tenues par les téléphones du test (mode direct), par adresse.
+    doors: Doors,
+}
+
+type Doors = Arc<Mutex<std::collections::HashMap<String, Door>>>;
+
+/// Boîte d'un téléphone et blobs déposés que son facteur n'a pas encore pris.
+struct Door {
+    entry: pm_courier::HostEntry,
+    mail: std::collections::VecDeque<pm_proto::Blob>,
 }
 
 impl std::fmt::Debug for InProcessRelay {
@@ -54,6 +64,7 @@ impl InProcessRelay {
             reachable: Arc::new(AtomicBool::new(true)),
             crash_after_send: Arc::new(AtomicBool::new(false)),
             crash_after_ack: Arc::new(AtomicBool::new(false)),
+            doors: Doors::default(),
         }))
     }
 
@@ -176,15 +187,92 @@ struct CourierNet {
     link: Link,
     tickets: std::collections::HashMap<u64, (Command, pm_proto::SessionNonce)>,
     next: u64,
+    doors: Doors,
+    /// Adresses tenues par ce téléphone.
+    held: Vec<String>,
+}
+
+fn door_address(onion: &pm_courier::Seed) -> Option<RelayAddress> {
+    let key = AuthKey::from_seed(&mut onion.expose().to_owned()).public();
+    let name: String = key.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    RelayAddress::new(&format!("{name}.onion:5223")).ok()
+}
+
+/// Vrai si cette adresse est de la forme donnée par [`door_address`] : un téléphone, joignable ou non. Tout
+/// autre nom, même en `.onion`, est un relais.
+fn is_door(relay: &RelayAddress) -> bool {
+    relay
+        .as_str()
+        .strip_suffix(".onion:5223")
+        .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+impl CourierNet {
+    fn doors(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Door>> {
+        self.doors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl pm_courier::Network for CourierNet {
+    fn address(&mut self, onion: &pm_courier::Seed) -> Option<RelayAddress> {
+        door_address(onion)
+    }
+
+    fn host(&mut self, boxes: &[pm_courier::HostEntry]) {
+        let wanted: Vec<_> = boxes
+            .iter()
+            .filter_map(|b| Some((door_address(&b.onion)?.as_str().to_owned(), b)))
+            .collect();
+        let held = wanted.iter().map(|(a, _)| a.clone()).collect();
+        let old = std::mem::replace(&mut self.held, held);
+        let mut doors = self.doors();
+        doors.retain(|a, _| !old.contains(a) || wanted.iter().any(|(w, _)| w == a));
+        for (address, entry) in wanted {
+            doors.entry(address).or_insert_with(|| Door {
+                entry: entry.clone(),
+                mail: std::collections::VecDeque::new(),
+            });
+        }
+    }
+
+    fn arrival(&mut self) -> Option<pm_courier::Arrival> {
+        let held = self.held.clone();
+        let mut doors = self.doors();
+        held.iter().find_map(|a| {
+            let door = doors.get_mut(a)?;
+            Some(pm_courier::Arrival {
+                recv_id: door.entry.recv_id,
+                blob: door.mail.pop_front()?,
+                ticket: 0,
+            })
+        })
+    }
+
     fn request(
         &mut self,
         relay: &RelayAddress,
         command: Command,
         key: Option<&AuthKey>,
     ) -> std::result::Result<Response, pm_courier::Unreachable> {
+        if is_door(relay) {
+            // Téléphone d'un contact : joignable seulement s'il tient cette boîte.
+            let mut doors = self.doors();
+            let door = doors
+                .get_mut(relay.as_str())
+                .ok_or(pm_courier::Unreachable)?;
+            return match command {
+                Command::Send { send_id, blob }
+                    if send_id == door.entry.send_id
+                        && key.is_some_and(|k| k.public() == door.entry.sender_pub) =>
+                {
+                    door.mail.push_back(blob);
+                    Ok(Response::Ok)
+                }
+                _ => Err(pm_courier::Unreachable),
+            };
+        }
         self.link
             .request(relay, command, key)
             .map_err(|_| pm_courier::Unreachable)
@@ -248,6 +336,8 @@ impl InProcessRelay {
                 link: *link(self),
                 tickets: std::collections::HashMap::new(),
                 next: 0,
+                doors: Arc::clone(&self.doors),
+                held: Vec::new(),
             }),
         )
     }

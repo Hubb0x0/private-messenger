@@ -40,6 +40,9 @@ interface CourierEngine {
     /** Lance le démarrage de Tor s'il n'est pas prêt, sans attendre. */
     fun warmUp() = Unit
 
+    /** Mode direct : [ring] est appelé (depuis un fil réseau) quand un contact dépose un blob ici. */
+    fun onMail(ring: () -> Unit) = Unit
+
     /**
      * Fixe les ponts Tor simples (texte vide : aucun). Renvoie le nombre de ponts retenus, ou `null`
      * si le texte est refusé (rien ne change alors).
