@@ -1876,7 +1876,9 @@ Aucune nouvelle fonction avant la fin. Ordre : RT-21 ; mutants et boucle complè
 l'ordinateur du propriétaire ; message par Tor entre deux émulateurs puis tous les scénarios ; fusion dans
 `main` seulement quand tout est vert.
 
-## Options à décider à la fin (rien n'est codé)
+## Options à décider à la fin
+Mise à jour (2026-12-23) : tout est codé, sauf le retrait du type « accusé ». Les modules attendent une décision, avec
+une recommandation pour chacun : `docs/studies/PARTIE_2_BILAN.md`.
 - Écran de réponse à un message.
 - Retrait du type « accusé ».
 - Réglage pour désactiver les vocaux.
@@ -1921,9 +1923,10 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
-  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
-  puis un tableau « garder / améliorer / abandonner ».
+  [x] coffre leurre ; [x] ponts obfs4 ; [x] voix anonymisée (application compagnon sans Internet) ;
+  [x] mode direct ; [x] Bluetooth ; [x] mixnet (prototype hors de l'application, non intégré : aucun gain mesuré contre le relais).
+  Tous vérifiés en local, CI et émulateur à faire. Tableau « garder / améliorer / abandonner » :
+  `docs/studies/PARTIE_2_BILAN.md`.
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
 
