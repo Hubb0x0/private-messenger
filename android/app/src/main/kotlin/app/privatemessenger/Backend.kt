@@ -47,7 +47,11 @@ class RustBackendFactory(
 ) : BackendFactory {
     private val vault = File(dir, "vault")
 
-    override fun exists(): Boolean = secrets.exists()
+    /**
+     * Le secret d'appareil est écrit en premier et l'en-tête du coffre en dernier : sans en-tête, la création a été
+     * interrompue et on peut recommencer. Un coffre de l'ancienne disposition compte aussi : jamais écrasé.
+     */
+    override fun exists(): Boolean = secrets.exists() && HEADERS.any { File(vault, it).isFile }
 
     override fun create(passphrase: ByteArray): Backend = make { secret, channel ->
         PrivateMessenger.create(vault.path, passphrase, secret, channel)
@@ -84,5 +88,10 @@ class RustBackendFactory(
         } finally {
             secret.fill(0)
         }
+    }
+
+    private companion object {
+        /** `pm_core::slots::HEADER_FILE`, `pm_core::store::PARAMS_FILE`. */
+        val HEADERS = listOf("vault.slots", "vault.params")
     }
 }

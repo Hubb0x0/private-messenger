@@ -100,12 +100,22 @@ fn serve(dir: &Path, s: &Store, queues: u8) {
     let save = |c: &mut Courier| std::fs::write(&state, &*c.save().unwrap()).unwrap();
     while c.take_dirty() {
         save(&mut c);
+        c.saved(true);
     }
     // Un créneau du facteur plus tard : dans l'application, une durée tirée au sort (30 s à quelques
     // minutes en moyenne), très supérieure à celle d'une mise de côté. Ici, en réduction.
     let wait = -f64::ln(rand::random::<f64>().max(1e-9)) * 60.0;
     std::thread::sleep(std::time::Duration::from_micros((wait * 1000.0) as u64));
     save(&mut c);
+}
+
+/// Une fois sur deux, l'application est tuée pendant la dernière écriture du coffre : le journal reste, en-tête à zéro
+/// (relecture, RT-36).
+fn killed(dir: &Path, slot: Slot) {
+    if rand::random() {
+        let journal = format!("{}-journal", SLOT_FILES[slot.index()]);
+        std::fs::write(dir.join(journal), [0u8; 512]).unwrap();
+    }
 }
 
 /// Un téléphone. Le propriétaire ouvre le leurre en dernier (conseil donné dans l'application).
@@ -120,20 +130,27 @@ fn phone(dir: &Path, hidden: bool) -> DeviceSecret {
         (true, true) => (&decoy, Some(&real)),
         (true, false) => (&real, Some(&decoy)),
     };
-    drop(create(dir, first, second, &device, kdf, PAGES).unwrap());
+    let (s, _) = create(dir, first, second, &device, kdf, PAGES).unwrap();
+    s.set_pref("relay", Some("relais.test:5223")).unwrap();
+    drop(s);
     for round in 0..3 {
         if hidden {
-            let (s, _) = open(dir, &real, &device).unwrap();
+            let (s, slot) = open(dir, &real, &device).unwrap();
             for i in 0..12 {
                 s.set_pref(&format!("p{round}-{i}"), Some(&"v".repeat(900)))
                     .unwrap();
             }
             serve(dir, &s, 9);
+            drop(s);
+            killed(dir, slot);
         }
-        let (s, _) = open(dir, &pass(b"leurre"), &device).unwrap();
+        let (s, slot) = open(dir, &pass(b"leurre"), &device).unwrap();
+        s.set_pref("relay", Some("relais.test:5223")).unwrap();
         s.set_pref("p", Some(&"v".repeat(300 * (round + 1))))
             .unwrap();
         serve(dir, &s, 2);
+        drop(s);
+        killed(dir, slot);
     }
     device
 }
@@ -154,6 +171,7 @@ fn changed(path: &Path) -> f64 {
 
 /// Tout ce que le programme mesure sur l'emplacement que le leurre n'ouvre pas, et sur les fichiers.
 fn features(dir: &Path, device: &DeviceSecret) -> Vec<f64> {
+    let journals = SLOT_FILES.map(|f| dir.join(format!("{f}-journal")).exists());
     let (decoy, slot) = open(dir, &pass(b"leurre"), device).unwrap();
     let free = decoy.free_bytes().unwrap() as f64;
     drop(decoy);
@@ -227,6 +245,8 @@ fn features(dir: &Path, device: &DeviceSecret) -> Vec<f64> {
         f64::from(theirs.mode()),
         std::fs::read_dir(dir).unwrap().count() as f64,
         if slot == Slot::A { 0.0 } else { 1.0 },
+        // Journal au nom de l'autre emplacement, avant l'ouverture.
+        f64::from(u8::from(journals[slot.other().index()])),
     ]);
     out
 }

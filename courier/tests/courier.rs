@@ -1960,6 +1960,7 @@ type Kept = Vec<(Seed, Vec<u8>)>;
 struct Shelf {
     kept: std::sync::Arc<std::sync::Mutex<Kept>>,
     full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    no_room: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settled: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
@@ -1972,6 +1973,9 @@ impl pm_courier::Parking for Shelf {
         kept.retain(|(o, _)| o != owner);
         kept.push((owner.clone(), state.to_vec()));
         true
+    }
+    fn ready(&mut self) -> bool {
+        !self.no_room.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn unpark(&mut self, owner: &Seed) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         let kept = self.kept.lock().unwrap();
@@ -2069,11 +2073,43 @@ fn a_parked_state_is_erased_only_once_the_reclaimed_one_is_saved() {
     assert!(kept(1) && kept(2));
     assert!(c.take_dirty(), "à enregistrer");
     assert!(kept(1), "pas encore écrit");
+    // RT-36 : redemander l'état ne prouve pas que le précédent a été écrit ; un échec le fait redemander.
     c.take_dirty();
+    assert!(kept(1), "personne n'a dit que c'était écrit");
+    c.saved(false);
+    assert!(kept(1), "pas écrit");
+    assert!(c.take_dirty(), "redemandé");
+    c.saved(true);
+    assert!(!kept(1) && kept(2));
+    // Un autre coffre s'ouvre entre la demande et la réponse : celle-ci ne le concerne pas.
+    assert_eq!(claim(&mut c, &mut net, 2), Reply::Ok);
+    assert!(c.take_dirty());
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
+    c.saved(true);
+    assert!(kept(1) && kept(2));
+    assert!(c.take_dirty());
+    c.saved(true);
     assert!(!kept(1) && kept(2));
     // Le même coffre qui se rouvre ne déplace rien.
     assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
     assert!(!c.take_dirty() && !kept(1));
+}
+
+/// RT-36 : la place du second coffre est réservée dès le premier, ou le premier est refusé.
+#[test]
+fn without_room_to_put_a_vault_aside_even_the_first_is_refused() {
+    let mut net = FakeNet::new();
+    let shelf = Shelf::default();
+    let mut c = Courier::new().with_parking(Box::new(shelf.clone()));
+    shelf
+        .no_room
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Refused);
+    assert!(c.served().is_none());
+    shelf
+        .no_room
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(claim(&mut c, &mut net, 1), Reply::Ok);
 }
 
 #[test]

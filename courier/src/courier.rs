@@ -207,6 +207,8 @@ pub trait Parking {
     /// Enregistre durablement `state`, chiffré par `owner`, sans toucher à ce que garde `next`. Faux si
     /// c'est impossible : rien ne change alors.
     fn park(&mut self, owner: &Seed, next: &Seed, state: &[u8]) -> bool;
+    /// Vrai si la place nécessaire existe déjà ou vient d'être réservée.
+    fn ready(&mut self) -> bool;
     /// État gardé pour `owner`, s'il y en a un.
     fn unpark(&mut self, owner: &Seed) -> Option<Zeroizing<Vec<u8>>>;
     /// Efface ce qui est gardé pour `owner` (repris et enregistré depuis).
@@ -287,8 +289,10 @@ fn flag(b: u8) -> Decoded<bool> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reclaimed {
     No,
+    /// Repris, pas encore remis à l'appelant.
     Unsaved,
-    Saved,
+    /// Remis à l'appelant, qui n'a pas encore dit s'il l'a écrit.
+    Taken,
 }
 
 fn random_blob() -> Option<Blob> {
@@ -344,10 +348,13 @@ impl Courier {
             self.dirty = true;
             return true;
         };
-        let parked = self.table.owner.is_none()
-            || self
-                .snapshot()
-                .is_ok_and(|s| parking.park(&self.table.owner, &owner, &s));
+        // Place réservée dès le premier coffre, qu'un autre existe ou non : découvrir qu'elle manque au moment
+        // de changer de coffre laisserait le second sans facteur (relecture, RT-36).
+        let parked = parking.ready()
+            && (self.table.owner.is_none()
+                || self
+                    .snapshot()
+                    .is_ok_and(|s| parking.park(&self.table.owner, &owner, &s)));
         if parked {
             let mut next = parking
                 .unpark(&owner)
@@ -374,19 +381,31 @@ impl Courier {
     }
 
     /// Vrai (puis remis à faux) si l'état a changé ou si un créneau a eu lieu depuis le dernier appel :
-    /// il faut l'enregistrer (à chaque créneau, réel ou factice, pour ne pas trahir les vrais dépôts).
+    /// il faut l'enregistrer (à chaque créneau, réel ou factice, pour ne pas trahir les vrais dépôts), puis
+    /// dire si c'est fait ([`Courier::saved`]).
     pub fn take_dirty(&mut self) -> bool {
-        // Second appel depuis la reprise : l'état repris au premier est écrit.
-        if self.reclaimed == Reclaimed::Saved {
-            if let Some(p) = self.parking.as_mut() {
-                p.forget(&self.table.owner);
-            }
-            self.reclaimed = Reclaimed::No;
-        }
-        if self.reclaimed == Reclaimed::Unsaved {
-            self.reclaimed = Reclaimed::Saved;
+        if self.dirty && self.reclaimed == Reclaimed::Unsaved {
+            self.reclaimed = Reclaimed::Taken;
         }
         std::mem::take(&mut self.dirty)
+    }
+
+    /// L'état demandé par le dernier [`Courier::take_dirty`] est écrit sur le stockage (`done`), ou n'a pas pu
+    /// l'être : il est alors redemandé, et ce qui était gardé de côté pour le coffre servi le reste.
+    pub fn saved(&mut self, done: bool) {
+        if !done {
+            self.dirty = true;
+        }
+        if self.reclaimed == Reclaimed::Taken {
+            self.reclaimed = if done {
+                if let Some(p) = self.parking.as_mut() {
+                    p.forget(&self.table.owner);
+                }
+                Reclaimed::No
+            } else {
+                Reclaimed::Unsaved
+            };
+        }
     }
 
     /// Nombre de blobs relevés en attente du déverrouillage.

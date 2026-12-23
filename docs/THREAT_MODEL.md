@@ -549,7 +549,7 @@ téléphone déverrouillé ou accès système), sans pouvoir réécrire le keyst
   jour, et aucun effacement depuis) est acceptée sans rien dire ; un adversaire capable de remettre
   aussi l'ancien contenu du keystore n'est pas détecté.
 - **Nouvelle métadonnée locale** : un fichier `vault_epochs` hors du coffre et une clé du keystore, changée
-  à chaque avance. Depuis le module « coffre leurre », l'époque part d'un nombre tiré au sort et chaque
+  à chaque avance et à chaque ouverture, avec une date neutralisée (RT-36). Depuis le module « coffre leurre », l'époque part d'un nombre tiré au sort et chaque
   entrée est scellée par son coffre : sans le coffre ouvert, le fichier ne dit plus rien. Rien ne sort de
   l'appareil.
 - **Non vérifié sur appareil** : destruction réelle d'une clé du keystore (StrongBox, TEE), comportement
@@ -593,6 +593,8 @@ neufs, ne fait pas mieux que le hasard (`redteam/tests/decoy_vault.rs`, `docs/RE
   système (root) ou une copie brute du stockage, la répartition des blocs de `a.db` et `b.db` peut montrer
   que les deux ont été réécrits au fil du temps. **Non mesuré**, et sans parade dans l'application : contre un laboratoire
   équipé, considérez que le second coffre peut être découvert.
+- **Un arrêt brutal pendant une écriture** laisse un journal au nom de l'emplacement qui écrivait, jusqu'à
+  l'ouverture suivante (RT-36).
 - **Deux copies à deux dates.** Comparer les fichiers montre quel emplacement a changé.
 - **Les minutes qui suivent un changement de coffre.** Jusqu'au créneau suivant du facteur (2 min 30 en
   moyenne en Discret), les dates des boîtes portent encore la trace du changement.
@@ -615,4 +617,6 @@ stockage et une capacité limitée à 64 Mio par coffre.
 
 **Nouvelle surface** : un coffre de taille fixe peut se remplir. Un contact pourrait l'essayer exprès : les
 pièces jointes reçues ne sont plus gardées quand il reste moins de 8 Mio, et les envois inachevés
-sont limités à 2 Mio en tout ; les messages texte continuent d'arriver (RT-25).
+sont limités à 2 Mio en tout (RT-25). Sous 4 Mio, une conversation qui occupe déjà 512 Kio de textes reçus n'en
+ajoute plus : ces messages-là sont **perdus**, ce que l'écran annonce, pour que ceux des autres arrivent encore (RT-36).
+Plusieurs contacts complices, huit au moins, peuvent encore remplir le coffre.

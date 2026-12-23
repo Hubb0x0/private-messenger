@@ -431,6 +431,8 @@
     <string name="second_vault_title">Second vault</string>
     <string name="second_vault_settings">A second vault, opened with another passphrase, can only be created at first launch. The app reserves the same space for everyone, whether there is one or not, and cannot tell whether another vault exists. Only the last vault opened receives and sends.</string>
     <string name="error_second_same">The two vaults must have different passphrases.</string>
+    <string name="notice_not_kept">Vault almost full: a received message was not kept, its conversation already takes a lot of space. Clear its history to receive more.</string>
+    <string name="error_device_full">Not enough space on this phone. The app reserves about 300 MB when it is set up. Free some space, then try again.</string>
     <string name="error_storage_full">This vault is full. Clear the history of a conversation to get space back.</string>
     <string name="conversation_missing">Attachment received but not kept: the vault is full. Clear a history, then ask for it again.</string>
     <string name="history_clear">Clear the history here</string>

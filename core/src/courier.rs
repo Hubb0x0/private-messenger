@@ -89,6 +89,22 @@ impl<C: Channel> ChannelLink<C> {
         }
     }
 
+    /// À la création du compte : le facteur réserve sa place. [`Error::StorageFull`] s'il ne peut pas ; un facteur
+    /// injoignable n'est pas une erreur ici (la demande sera refaite avant toute autre).
+    pub fn reserve(&mut self) -> Result<()> {
+        let Some(owner) = self.owner.clone() else {
+            return Ok(());
+        };
+        match self.exchange(&Request::Claim { owner }) {
+            Ok(Reply::Ok) => {
+                self.claimed = true;
+                Ok(())
+            }
+            Ok(_) => Err(Error::StorageFull),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// Fait servir ce coffre par le facteur, s'il ne le sert pas déjà.
     fn claim(&mut self) -> Result<()> {
         let Some(owner) = self.owner.clone().filter(|_| !self.claimed) else {

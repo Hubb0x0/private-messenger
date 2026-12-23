@@ -20,7 +20,11 @@ import android.security.keystore.StrongBoxUnavailableException
 import app.privatemessenger.BuildConfig
 import app.privatemessenger.R
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
@@ -66,6 +70,8 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
 
     override fun takeState(): ByteArray? = inner.takeState()
 
+    override fun stateSaved(done: Boolean) = inner.stateSaved(done)
+
     override fun fast(): Boolean = inner.mode() == CourierMode.FAST
 
     override fun expectedPerHour(): Long = inner.expectedSlotsPerHour().toLong()
@@ -91,18 +97,33 @@ class SealedFile(private val file: File, private val alias: String) {
         }.getOrNull()
     }
 
-    fun write(plain: ByteArray) {
+    /** Remplace le contenu ; `false` si le stockage ou le keystore a refusé (l'ancien contenu est alors intact). */
+    fun write(plain: ByteArray): Boolean = try {
+        replace(plain)
+    } catch (e: IOException) {
+        false
+    } catch (e: GeneralSecurityException) {
+        false
+    } catch (e: ProviderException) {
+        false
+    }
+
+    private fun replace(plain: ByteArray): Boolean {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val sealed = byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(plain)
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".tmp")
-        tmp.writeBytes(sealed)
+        FileOutputStream(tmp).use {
+            it.write(sealed)
+            it.fd.sync()
+        }
         if (!tmp.renameTo(file)) {
             tmp.delete()
-            return
+            return false
         }
         file.setLastModified(0)
+        return true
     }
 
     fun delete() {
@@ -218,7 +239,11 @@ class FacteurService : Service() {
 
                 override fun notifyFast(set: Boolean?): Boolean {
                     if (set != null) {
-                        if (set) runCatching { notifyFastFile.createNewFile() } else notifyFastFile.delete()
+                        if (set) runCatching {
+                            notifyFastFile.createNewFile()
+                            // Remis à chaque ouverture : sa date dirait quand on a changé de coffre.
+                            notifyFastFile.setLastModified(0)
+                        } else notifyFastFile.delete()
                         notifyFast = notifyFastFile.exists()
                     }
                     return notifyFast
@@ -333,10 +358,13 @@ class FacteurService : Service() {
     private fun persist() {
         synchronized(writeLock) {
             val bytes = engine.takeState() ?: return
+            var done = false
             try {
-                state.write(bytes)
+                done = state.write(bytes)
             } finally {
                 bytes.fill(0)
+                // Non écrit : redemandé au prochain passage, et rien de ce qui est de côté n'est effacé (RT-36).
+                engine.stateSaved(done)
             }
         }
     }

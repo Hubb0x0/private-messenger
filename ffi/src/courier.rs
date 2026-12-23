@@ -418,6 +418,13 @@ impl CourierService {
         Ok(Some(saved.to_vec()))
     }
 
+    /// L'état rendu par le dernier [`CourierService::take_state`] est écrit sur le stockage, ou non (il sera
+    /// alors rendu de nouveau).
+    pub fn state_saved(&self, done: bool) -> Result<()> {
+        self.lock()?.courier.saved(done);
+        Ok(())
+    }
+
     /// Rythme en vigueur (choisi par le processus principal avec la table).
     pub fn mode(&self) -> Result<CourierMode> {
         Ok(self.lock()?.courier.mode().into())

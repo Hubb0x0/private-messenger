@@ -27,7 +27,7 @@ use pm_core::messenger::{
 };
 use pm_core::secrets::{DeviceSecret, KEY_LEN, Passphrase};
 use pm_core::session::{CONTACT_ID_LEN, ContactId, Trust};
-use pm_core::slots::{self, EPOCH_PREF, Slot};
+use pm_core::slots::{self, EPOCH_AT_PREF, EPOCH_PREF, Slot};
 use pm_core::store::{Store, StoredGroupMessage, StoredMessage};
 use pm_proto::{CoverRate, QueueLifetime};
 use zeroize::Zeroizing;
@@ -96,6 +96,9 @@ pub enum MessengerError {
     /// Coffre plein : sa taille est fixe. Effacer des messages ou des photos libère de la place.
     #[error("coffre plein")]
     StorageFull,
+    /// Pas assez de place sur le téléphone pour créer les coffres et ce dont le facteur a besoin.
+    #[error("stockage du téléphone insuffisant")]
+    DeviceFull,
     /// Coffre ou état incohérent.
     #[error("données corrompues")]
     Corrupted,
@@ -511,6 +514,8 @@ pub enum MessengerEvent {
         /// Groupe.
         group: String,
     },
+    /// Coffre presque plein : un texte reçu n'a pas été gardé, sa conversation y prend déjà plus que sa part.
+    NotKept,
     /// Le relais de réveil a oublié l'inscription : réveils désactivés (à réactiver si souhaité).
     WakeLost,
     /// Une présentation de contacts attend un geste de l'utilisateur
@@ -571,8 +576,6 @@ impl std::fmt::Debug for PrivateMessenger {
 /// Préfixe des réglages tenus par la bibliothèque elle-même : l'application ne peut ni les lire ni les
 /// écrire par [`PrivateMessenger::set_preference`].
 const RESERVED_PREF_PREFIX: &str = "vault.";
-/// Instant (secondes) de la dernière avance de l'époque.
-const EPOCH_AT_PREF: &str = "vault.epoch_at";
 /// Capacité de chaque emplacement, en pages : 64 Mio (8 Mio pour les tests des liaisons).
 const PAGES: u32 = if cfg!(feature = "in-process-relay") {
     2048
@@ -811,15 +814,34 @@ impl PrivateMessenger {
         slots::open(Path::new(dir), &p, &d).map_err(found)
     }
 
+    /// Crée les deux emplacements et fait réserver sa place au facteur : tout l'espace dont un second coffre
+    /// aurait besoin est pris maintenant, ou la création échoue ([`MessengerError::DeviceFull`]).
+    fn create_with(
+        dir: &str,
+        passphrase: &[u8],
+        second: Option<&[u8]>,
+        device_secret: &[u8],
+        courier: Arc<dyn CourierChannel>,
+    ) -> Result<Arc<Self>> {
+        let full = |e| match e {
+            MessengerError::StorageFull => MessengerError::DeviceFull,
+            e => e,
+        };
+        let made = Self::create_vault(dir, passphrase, second, device_secret).map_err(full)?;
+        let mut link = Self::courier_link(&made.0, courier)?;
+        link.reserve().map_err(|e| full(e.into()))?;
+        Self::with_link(made, Box::new(link))
+    }
+
     /// Lien vers le facteur, marqué par ce coffre.
     fn courier_link(
         store: &Store,
         courier: Arc<dyn CourierChannel>,
-    ) -> Result<Box<dyn MessengerLink>> {
-        Ok(Box::new(pm_core::courier::ChannelLink::with_owner(
+    ) -> Result<pm_core::courier::ChannelLink<courier::Foreign>> {
+        Ok(pm_core::courier::ChannelLink::with_owner(
             courier::Foreign(courier),
             pm_courier::Seed::from_bytes(&*slots::secret_pref(store, slots::COURIER_PREF)?),
-        )))
+        ))
     }
 }
 
@@ -1054,6 +1076,13 @@ fn record_group(
     if store.has_group_message(&group, &message.id())? {
         return Ok(None);
     }
+    // Un groupe a sa part ; tous ensemble, la moitié de ce qui est ainsi partagé.
+    if !text_fits(store, message.encode()?.len(), || {
+        Ok(store.received_group_text_bytes(Some(&group))? < share()
+            && store.received_group_text_bytes(None)? < share().saturating_mul(4))
+    })? {
+        return Ok(Some(MessengerEvent::NotKept));
+    }
     let name = messenger
         .group_members(&group)
         .ok()
@@ -1097,6 +1126,21 @@ fn has_room(store: &Store, len: usize) -> Result<bool> {
     Ok(store.free_bytes()? >= needed)
 }
 
+/// Vrai si un texte reçu de `len` octets peut entrer dans l'historique. Tant qu'il reste plus de la moitié de la
+/// réserve, toujours ; ensuite, seulement si sa conversation (`used`) n'y prend pas déjà plus d'un seizième de
+/// la réserve : un contact ou un groupe ne peut pas la vider à lui seul et faire taire les autres (RT-36).
+fn text_fits(store: &Store, len: usize, used: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    let needed = u64::try_from(len)
+        .unwrap_or(u64::MAX)
+        .saturating_add(reserved_bytes() / 2);
+    Ok(store.free_bytes()? >= needed || used()?)
+}
+
+/// Part de la réserve garantie à une conversation.
+fn share() -> u64 {
+    reserved_bytes() / 16
+}
+
 fn record_event(
     store: &Store,
     messenger: &Messenger,
@@ -1136,6 +1180,14 @@ fn record_event(
         },
         Event::Message { contact, message } => {
             let id = hex(contact.as_bytes());
+            // Une modification peut agrandir un message : même limite. Une suppression passe toujours.
+            if !matches!(message.body(), Body::Delete { .. })
+                && !text_fits(store, message.encode()?.len(), || {
+                    Ok(store.received_text_bytes(&contact)? < share())
+                })?
+            {
+                return Ok(Some(MessengerEvent::NotKept));
+            }
             match message.body() {
                 // Un contact ne modifie et n'efface que ses propres messages (`outgoing = false`).
                 Body::Edit { target, text } => {
@@ -1285,9 +1337,7 @@ impl PrivateMessenger {
         // Copies reçues de l'application : effacées à la sortie.
         let (passphrase, device_secret) =
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
-        let made = Self::create_vault(&vault_dir, &passphrase, None, &device_secret)?;
-        let link = Self::courier_link(&made.0, courier)?;
-        Self::with_link(made, link)
+        Self::create_with(&vault_dir, &passphrase, None, &device_secret, courier)
     }
 
     /// [`PrivateMessenger::create`], avec un **second coffre** indépendant (autre identité, autres
@@ -1307,9 +1357,13 @@ impl PrivateMessenger {
             Zeroizing::new(second),
             Zeroizing::new(device_secret),
         );
-        let made = Self::create_vault(&vault_dir, &passphrase, Some(&second), &device_secret)?;
-        let link = Self::courier_link(&made.0, courier)?;
-        Self::with_link(made, link)
+        Self::create_with(
+            &vault_dir,
+            &passphrase,
+            Some(&second),
+            &device_secret,
+            courier,
+        )
     }
 
     /// Époque de ce coffre, scellée par lui, à garder par l'appareil dans l'entrée [`Self::slot`]. Illisible
@@ -1374,7 +1428,7 @@ impl PrivateMessenger {
             (Zeroizing::new(passphrase), Zeroizing::new(device_secret));
         let made = Self::open_vault(&vault_dir, &passphrase, &device_secret)?;
         let link = Self::courier_link(&made.0, courier)?;
-        Self::with_link(made, link)
+        Self::with_link(made, Box::new(link))
     }
 
     /// Confie au facteur la table des files et le rythme (au déverrouillage, après chaque changement de

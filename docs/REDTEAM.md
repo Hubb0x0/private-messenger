@@ -45,6 +45,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-25 | Second coffre : un programme qui a tous les fichiers et la phrase du leurre cherche s'il en existe un autre | moyenne | **hasard (50 %)** après trois corrections ; système de fichiers non mesuré | `redteam/tests/decoy_vault.rs`, `ffi/tests/two_vaults.rs` |
+| RT-36 | Relecture indépendante du second coffre : deux traces de l'autre coffre, noms affichés, journal oublié, pertes et blocages | haute (branche non fusionnée) | corrigé, limites écrites | `core/tests/slots_rt36.rs`, `ffi/tests/two_vaults_rt36.rs`, `AppTest.rt36_*`, `UnitTest.rt36_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -785,6 +786,42 @@ Attaque menée pendant la conception du module « coffre leurre » (2026-12-22).
   aurait contourné l'alerte d'ancienne copie (RT-14).
 - **Limite de la mesure** : téléphones simulés sur le système de fichiers de cette machine, pas sur Android ;
   la répartition des blocs (F2FS) n'est pas mesurée. Voir `docs/THREAT_MODEL.md`.
+
+### RT-36 — Relecture indépendante du second coffre (haute, corrigé, avec des limites)
+
+Par un relecteur qui n'avait pas écrit le code. Chaque point a un test vu en échec avant la correction. Aucun ne concerne
+la version sans second coffre, sauf le n° 8, sans perte de données.
+
+1. **Haute. La date de `vault_epochs`** n'avançait que lorsqu'une époque avançait : ouvrir l'autre coffre à midi la
+   plaçait à midi, ce que le coffre montré n'explique pas. Le fichier est réécrit (nouvelle clé) à **chaque** ouverture, et sa
+   date est neutralisée.
+2. **Haute. L'ordre des lignes des réglages** disait quel coffre avait été saisi en second : le premier reçoit son relais à
+   la création du compte, le second plus tard. Tous les réglages à nom fixe sont écrits vides d'avance, dans le même
+   ordre, dans les deux coffres, et jamais supprimés. L'état de la messagerie y est aussi écrit une première fois.
+3. **Moyenne. Des noms du premier coffre à l'écran du second** : les présentations de contacts, et d'autres
+   états (réglages, options, compteurs), survivaient au verrouillage en mémoire. Tout est effacé.
+4. **Moyenne. Un journal SQLite au nom de l'autre emplacement** restait après une écriture tuée (19 essais sur 60). Chaque
+   ouverture efface les journaux sans effet ; ceux qui servent à réparer sont laissés à SQLite. Le verrouillage
+   d'urgence laisse au plus 0,3 s à l'écriture en cours.
+5. **Moyenne. Messages perdus** si l'état du facteur ne pouvait pas être écrit après un changement de coffre : la copie de
+   côté était effacée quand même. Elle ne l'est plus que sur confirmation d'une écriture réussie et synchronisée.
+6. **Moyenne. Un seul contact pouvait bloquer la réception de tous** en remplissant la réserve de textes. Dans la
+   seconde moitié de la réserve (4 Mio), une conversation qui occupe déjà un seizième de la réserve (512 Kio) n'y
+   ajoute plus rien ; les groupes, un quart au plus ensemble. Un message ainsi écarté est annoncé à l'écran.
+7. **Faible à moyenne. Boîtes impossibles à créer** (stockage plein) : l'échec était tu, et le second coffre n'aurait
+   jamais communiqué. L'espace est réservé à la création, pour tout le monde, ou la création est refusée avec un
+   message clair.
+8. **Faible. Création interrompue** : l'application se croyait prête et refusait toute phrase. Sans en-tête de
+   coffre, elle repropose la création.
+
+**Ce qui reste ouvert.**
+- Entre un arrêt brutal pendant une écriture (coupure, processus tué) et l'ouverture suivante, le journal nomme l'emplacement
+  qui écrivait. Rien ne peut l'effacer dans l'intervalle.
+- Le message écarté (n° 6) est perdu, et son expéditeur n'en sait rien. L'annonce ne donne pas la conversation, et ne revient pas
+  si l'application s'arrête avant de l'afficher. Avant, plus rien n'arrivait, de personne.
+- Si l'état du facteur ne peut pas être écrit, il continue ses échanges et peut acquitter un message qui n'est pas
+  encore sur le disque : perdu seulement si le facteur s'arrête aussi à ce moment. Plus ancien que ce module ; **non corrigé**.
+- Répartition des blocs (F2FS) et durée d'ouverture : à mesurer sur un vrai téléphone, **avant toute fusion**.
 
 ## Scénarios essayés sans faille trouvée
 

@@ -545,4 +545,71 @@ class UnitTest {
         val s = stats.snapshot(61_000, 0)
         assertEquals(listOf(1_000L, 0L, 1_000L), listOf(s.elapsedMs, s.slots, s.maxGapMs))
     }
+
+    // --- Relecture indépendante du second coffre (RT-36) : ces tests échouaient avant la correction ---
+
+    /**
+     * L'époque avance au plus une fois par jour ; `vault_epochs` n'est réécrit qu'à une avance, et sa date
+     * n'est jamais neutralisée. Avec un seul coffre, elle suit donc toujours `vault.epoch_at` de ce coffre.
+     * Leurre le matin, vrai coffre à midi, leurre le soir : la date est celle de midi.
+     */
+    @Test
+    fun rt36_the_epoch_file_date_does_not_betray_the_other_vault() {
+        /** Écart, en ms, entre la date du fichier et la dernière avance connue du coffre montré. */
+        fun gap(hidden: Boolean): Long {
+            val file = epochFile()
+            val g = EpochGuard(file, FakeEpochKeys())
+            val shown = TestVault(0, 1_000, noted = false)
+            val other = TestVault(1, 2_000, noted = false)
+            val at = mutableMapOf<TestVault, Long>()
+            // `AppModel.checkEpoch`, avec la règle « une fois par jour » de `touch_vault_epoch`.
+            fun open(v: TestVault) {
+                assertEquals(EpochVerdict.OK, g.check(v))
+                if (v !in at) {
+                    v.epoch += 1
+                    v.noted = true
+                    at[v] = System.currentTimeMillis()
+                }
+                assertTrue(g.record(v))
+            }
+            open(shown)
+            Thread.sleep(1_500)
+            if (hidden) open(other)
+            Thread.sleep(1_500)
+            open(shown)
+            return file.lastModified() - at.getValue(shown)
+        }
+        val (alone, two) = (1..5).map { gap(false) } to (1..5).map { gap(true) }
+        println("écart sans autre coffre : $alone ms ; avec : $two ms")
+        assertTrue("sans autre coffre $alone, avec $two", two.max() - alone.min() < 1_000)
+    }
+
+    /**
+     * Application tuée pendant la création : le secret d'appareil est écrit avant les deux bases, l'en-tête en
+     * dernier. L'application se croit alors créée, demande une phrase et répond toujours une erreur.
+     */
+    @Test
+    fun rt36_an_interrupted_creation_can_be_started_again() {
+        val dir = java.nio.file.Files.createTempDirectory("pm-coffre").toFile()
+        val secrets = object : DeviceSecretStore {
+            var made = false
+            override fun exists() = made
+            override fun create() = ByteArray(32).also { made = true }
+            override fun load() = ByteArray(32)
+            override fun delete() {
+                made = false
+            }
+        }
+        secrets.create()
+        java.io.File(dir, "vault").mkdirs()
+        java.io.File(dir, "vault/a.db").writeBytes(ByteArray(4096))
+        val factory = RustBackendFactory(dir, secrets, FakeCourier())
+        assertFalse(factory.exists())
+        // Un vrai coffre, de l'une ou l'autre disposition, n'est jamais pris pour une création interrompue.
+        for (header in listOf("vault.slots", "vault.params")) {
+            val f = java.io.File(dir, "vault/$header").apply { writeBytes(ByteArray(48)) }
+            assertTrue(header, factory.exists())
+            f.delete()
+        }
+    }
 }

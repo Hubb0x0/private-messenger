@@ -301,7 +301,7 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   `decoy_pauses()` (pauses leurres du facteur, 0 par défaut, 3 au plus).
 - `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
   `handle(requête, maintenant_ms)`, `tick` (un échange par appel), `next_in_ms`, `collect_now` (réveil),
-  `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
+  `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `state_saved` (écrit ou non : sinon rendu de nouveau, RT-36), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
   debug). Seul détenteur du client Tor (`pm-transport`).
 - `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
   (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
@@ -585,7 +585,8 @@ limites affichées avant les champs. La structure, elle, est la même pour tous.
 - `parking::Boxes` : mise de côté de l'état du facteur dans `a.box` et `b.box`. `Request::Claim` : un coffre
   s'ouvre, le facteur passe à lui.
 - Liaisons : `create_two`, `slot`, `epoch_entry`, `read_epoch_entry`, `epoch_noted`, `clear_history`,
-  `clear_group_history`, `CourierService::vault_changes`, erreur `StorageFull`, `Content::Attachment.missing`.
+  `clear_group_history`, `CourierService::vault_changes`, erreurs `StorageFull` et `DeviceFull` (création sans
+  assez de place), événement `NotKept` (texte non gardé, coffre presque plein), `Content::Attachment.missing`.
 - Application : « Effacer l'historique ici » (conversation et groupe, avec confirmation) ; « coffre plein »
   à l'envoi d'une pièce jointe ; mention d'une pièce jointe non gardée ; texte « Second coffre » des réglages,
   identique dans tous les coffres.

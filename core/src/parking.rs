@@ -276,6 +276,10 @@ impl pm_courier::Parking for LazyBoxes {
         self.get().is_some_and(|b| b.park(owner, next, state))
     }
 
+    fn ready(&mut self) -> bool {
+        self.get().is_some()
+    }
+
     fn unpark(&mut self, owner: &Seed) -> Option<Zeroizing<Vec<u8>>> {
         self.get()?.unpark(owner)
     }
@@ -302,6 +306,10 @@ impl pm_courier::Parking for Boxes {
             .and_then(|name| self.write(name, owner, state));
         self.times();
         done.is_ok()
+    }
+
+    fn ready(&mut self) -> bool {
+        true
     }
 
     fn unpark(&mut self, owner: &Seed) -> Option<Zeroizing<Vec<u8>>> {

@@ -123,14 +123,15 @@ class EpochGuard(private val file: File, private val keys: EpochKeys) {
     }
 
     /**
-     * Retient l'époque du coffre si elle dépasse celle de l'appareil : nouvelle clé, nouveau fichier, puis
-     * destruction de la clé précédente. L'entrée de l'autre emplacement est gardée telle quelle. Renvoie
+     * Retient l'époque du coffre, sauf si l'appareil en a vu une plus grande : nouvelle clé, nouveau fichier, puis
+     * destruction de la clé précédente. Le fichier est réécrit à **chaque** ouverture, même quand l'époque n'a pas
+     * avancé, et sa date est neutralisée : écrit seulement aux avances, il gardait la date de l'autre coffre (RT-36). L'entrée de l'autre emplacement est gardée telle quelle. Renvoie
      * `false` si le keystore ou le disque a refusé (rien n'a alors changé) ; un arrêt brutal en cours de
      * route laisse l'ancien état ou le nouveau, jamais un mélange illisible.
      */
     fun record(vault: EpochVault): Boolean {
         val device = deviceEpoch(vault)
-        if (device != null && vault.epoch <= device) return true
+        if (device != null && vault.epoch < device) return true
         try {
             val plain = entries() ?: random(PLAIN_LEN)
             vault.entry().copyInto(plain, vault.slot * ENTRY_LEN)
@@ -148,6 +149,7 @@ class EpochGuard(private val file: File, private val keys: EpochKeys) {
                 tmp.delete()
                 return false
             }
+            file.setLastModified(0)
             keys.retainOnly(name(header))
             return true
         } catch (e: GeneralSecurityException) {

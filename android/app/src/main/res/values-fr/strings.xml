@@ -431,6 +431,8 @@
     <string name="second_vault_title">Second coffre</string>
     <string name="second_vault_settings">Un second coffre, ouvert par une autre phrase de passe, ne peut être créé qu\'au premier lancement. L\'application réserve la même place pour tout le monde, qu\'il y en ait un ou non, et ne peut pas dire si un autre coffre existe. Seul le dernier coffre ouvert reçoit et envoie.</string>
     <string name="error_second_same">Les deux coffres doivent avoir des phrases de passe différentes.</string>
+    <string name="notice_not_kept">Coffre presque plein : un message reçu n\'a pas été gardé, sa conversation y prend déjà beaucoup de place. Effacez son historique pour recevoir la suite.</string>
+    <string name="error_device_full">Pas assez de place sur ce téléphone. L\'application réserve environ 300 Mo à la création. Libérez de la place, puis recommencez.</string>
     <string name="error_storage_full">Ce coffre est plein. Effacez l\'historique d\'une conversation pour retrouver de la place.</string>
     <string name="conversation_missing">Pièce jointe reçue mais non gardée : le coffre est plein. Effacez un historique, puis demandez-la de nouveau.</string>
     <string name="history_clear">Effacer l\'historique ici</string>

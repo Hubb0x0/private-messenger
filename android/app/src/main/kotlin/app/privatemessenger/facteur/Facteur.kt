@@ -28,6 +28,9 @@ interface CourierEngine {
     /** État à enregistrer (après chaque créneau et chaque requête), `null` s'il n'y a rien à écrire. */
     fun takeState(): ByteArray?
 
+    /** L'état rendu par le dernier [takeState] est écrit, ou non (il sera alors rendu de nouveau). */
+    fun stateSaved(done: Boolean) = Unit
+
     /** Rythme « Rapide » (sans factices) : seul cas où une notification sans contenu est permise (A1). */
     fun fast(): Boolean
 

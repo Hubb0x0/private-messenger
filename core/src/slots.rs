@@ -23,6 +23,7 @@
 //! | 12..16 | itérations Argon2id |
 //! | 16..48 | les deux sels |
 
+use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -34,6 +35,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::keys::{KdfParams, SALT_LEN, derive_storage_key};
+use crate::messenger::Messenger;
 use crate::secrets::{DeviceSecret, KEY_LEN, Passphrase, StorageKey};
 use crate::store::{DB_FILE, PARAMS_FILE, Store, read_bounded, write_new_private_file};
 
@@ -51,6 +53,32 @@ pub const COURIER_PREF: &str = "vault.courier";
 pub const EPOCH_KEY_PREF: &str = "vault.epoch_key";
 /// Préférence réservée : époque du coffre.
 pub const EPOCH_PREF: &str = "vault.epoch";
+/// Préférence réservée : instant de la dernière avance de l'époque.
+pub const EPOCH_AT_PREF: &str = "vault.epoch_at";
+/// Tous les réglages à nom fixe, de la bibliothèque et de l'application, écrits vides dans les deux coffres
+/// dès la création et jamais supprimés : l'ordre des lignes dirait sinon dans lequel le relais a été choisi à la
+/// création du compte, donc lequel a été saisi en premier (relecture, RT-36). Une valeur vide se lit comme
+/// absente. La liste de `AppModel.kt` est comparée à celle-ci par un test.
+pub const FIXED_PREFS: [&str; 18] = [
+    EPOCH_AT_PREF,
+    "relay",
+    "local_threats_read",
+    "group_alias",
+    "lock_secs",
+    "noise",
+    "notify_fast",
+    "voice_off",
+    "queue_expiry",
+    "courier_mode",
+    "wake_relay",
+    "wake_cover",
+    "wake_distributor",
+    "wake_token",
+    "wake_endpoint",
+    COURIER_PREF,
+    EPOCH_KEY_PREF,
+    EPOCH_PREF,
+];
 /// Les époques commencent au-delà de cette valeur, au hasard.
 pub const EPOCH_START: u64 = 1 << 32;
 /// Taille d'une entrée d'époque scellée.
@@ -249,6 +277,7 @@ pub fn open(dir: &Path, passphrase: &Passphrase, device: &DeviceSecret) -> Resul
         .collect::<Vec<_>>()
         .try_into()
         .map_err(|_| Error::Corrupted)?;
+    sweep(dir);
     times(dir);
     let (store, slot) = match (a, b) {
         ((s, Ok(store)), _) | (_, (s, Ok(store))) => (store, s),
@@ -288,6 +317,11 @@ fn fresh(
 /// facteur, clé de la mémoire d'époque de l'appareil, et première époque (le nombre ne dit pas depuis combien de temps
 /// le coffre sert, ni qu'il ne sert pas).
 fn prepare(store: &Store) -> Result<()> {
+    for name in FIXED_PREFS {
+        store.set_pref(name, Some(""))?;
+    }
+    // Première écriture de l'état au même moment dans les deux coffres.
+    Messenger::load(store)?.save(store)?;
     for name in [COURIER_PREF, EPOCH_KEY_PREF] {
         let b = random_bytes::<KEY_LEN>()?;
         let text: Zeroizing<String> =
@@ -363,6 +397,24 @@ fn random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
 
 fn fill(b: &mut [u8]) -> Result<()> {
     OsRng.try_fill_bytes(b).map_err(|_| Error::Crypto)
+}
+
+/// Efface les journaux laissés par une écriture tuée avant sa synchronisation (premier octet nul, ou fichier vide).
+/// SQLite ne les rejoue ni ne les efface tant que **ce** coffre n'écrit pas : leur nom dirait que l'autre
+/// emplacement sert (relecture, RT-36). Un journal « chaud », nécessaire à la réparation, n'est jamais touché ; SQLite l'a
+/// déjà rejoué pendant les deux essais. Suppose qu'aucune autre connexion n'écrit dans ces fichiers :
+/// l'application ouvre et ferme ses coffres sur un seul fil.
+fn sweep(dir: &Path) {
+    for f in SLOT_FILES {
+        let path = dir.join(format!("{f}-journal"));
+        let cold = std::fs::File::open(&path).is_ok_and(|mut j| {
+            let mut first = [0u8; 1];
+            matches!(j.read(&mut first), Ok(0)) || first == [0]
+        });
+        if cold {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Met à zéro la date de modification des trois fichiers, toujours ensemble : la date ne dit pas lequel a

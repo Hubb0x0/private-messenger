@@ -258,6 +258,8 @@ fn an_epoch_entry_is_read_only_by_its_own_vault() {
     let relay = InProcessRelay::new().unwrap();
     let phone = Phone::new(&relay);
     let a = phone.create(Some(b"second"));
+    // Le facteur sert le premier coffre dès sa création (place réservée, RT-36).
+    let changes = phone.courier.vault_changes();
     assert!(!a.epoch_noted().unwrap(), "rien encore à comparer");
     let entry = a.epoch_entry().unwrap();
     assert_eq!(entry.len(), pm_core::slots::EPOCH_ENTRY);
@@ -272,7 +274,7 @@ fn an_epoch_entry_is_read_only_by_its_own_vault() {
     for bad in [entry.clone(), entry[..47].to_vec(), Vec::new(), vec![0; 48]] {
         assert_eq!(b.read_epoch_entry(bad).unwrap(), None);
     }
-    assert_eq!(phone.courier.vault_changes(), 1);
+    assert_eq!(phone.courier.vault_changes(), changes + 1);
 }
 
 /// Coffre rempli jusqu'au dernier octet : la relève dit pourquoi elle échoue, et rien n'est perdu.
@@ -320,8 +322,6 @@ fn no_call_leaves_a_date_behind() {
         assert_eq!(m.modified().unwrap(), std::time::UNIX_EPOCH, "{f}");
     }
     // Le même coffre servi deux fois n'est pas un changement ; l'autre en est un.
-    assert_eq!(phone.courier.vault_changes(), 0);
-    a.sync_courier(CourierMode::Balanced).unwrap();
     let first = phone.courier.vault_changes();
     a.sync_courier(CourierMode::Balanced).unwrap();
     assert_eq!(phone.courier.vault_changes(), first);

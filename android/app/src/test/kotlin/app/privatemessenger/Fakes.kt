@@ -84,6 +84,9 @@ class FakeState(val slot: UByte = 0u) {
     /** Appels au cœur qui touchent au réseau, dans l'ordre. */
     val calls = mutableListOf<String>()
 
+    /** Appelé pendant une relève (l'écran est déjà affiché). */
+    var duringPoll: (() -> Unit)? = null
+
     /** La relève échoue (facteur injoignable). */
     var pollFails = false
 
@@ -205,6 +208,7 @@ class FakeBackend(private val s: FakeState) : Backend {
 
     override fun poll(): List<MessengerEvent> {
         open().calls += "poll"
+        s.duringPoll?.invoke()
         if (s.pollFails) throw MessengerException.Network()
         return s.events.toList().also { s.events.clear() }
     }

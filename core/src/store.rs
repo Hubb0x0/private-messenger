@@ -292,6 +292,28 @@ impl Store {
         Ok(u64::from(free).saturating_mul(crate::slots::PAGE))
     }
 
+    /// Place prise par les textes reçus d'un contact (majorée : lignes et pages entamées).
+    pub fn received_text_bytes(&self, contact: &ContactId) -> Result<u64> {
+        self.text_bytes("messages WHERE contact = ?1", [&contact.as_bytes()[..]])
+    }
+
+    /// [`Store::received_text_bytes`] pour un groupe, ou pour tous.
+    pub fn received_group_text_bytes(&self, group: Option<&GroupId>) -> Result<u64> {
+        match group {
+            Some(g) => self.text_bytes("group_messages WHERE grp = ?1", [&g.as_bytes()[..]]),
+            None => self.text_bytes("group_messages WHERE 1", []),
+        }
+    }
+
+    fn text_bytes(&self, what: &str, params: impl rusqlite::Params) -> Result<u64> {
+        let sql = format!(
+            "SELECT coalesce(sum(length(body) + min(length(body), 4096) + 128), 0)
+             FROM {what} AND outgoing = 0"
+        );
+        let n: i64 = self.conn.query_row(&sql, params, |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// Neutralise les dates des fichiers après des écritures (coffre à deux emplacements).
     pub fn settle(&self) {
         if let Some(d) = &self.dir {
@@ -780,7 +802,9 @@ impl Store {
         {
             return Err(Error::InvalidParams);
         }
-        match value {
+        // Un réglage à nom fixe garde sa ligne : la supprimer changerait son rang ([`FIXED_PREFS`]).
+        let fixed = self.dir.is_some() && crate::slots::FIXED_PREFS.contains(&name);
+        match value.or(fixed.then_some("")) {
             Some(v) => self.conn.execute(
                 "INSERT INTO prefs (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = excluded.value",
@@ -793,14 +817,15 @@ impl Store {
         Ok(())
     }
 
-    /// Préférence de l'application.
+    /// Préférence de l'application ; vide vaut absente.
     pub fn pref(&self, name: &str) -> Result<Option<String>> {
         Ok(self
             .conn
             .query_row("SELECT value FROM prefs WHERE name = ?1", [name], |r| {
-                r.get(0)
+                r.get::<_, String>(0)
             })
-            .optional()?)
+            .optional()?
+            .filter(|v| !v.is_empty()))
     }
 
     /// Version 3 (tâche 19) : instantané de l'état de la messagerie.

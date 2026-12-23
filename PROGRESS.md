@@ -1988,3 +1988,13 @@ couverts ensuite par un test (`Boxes::settle`, valeur de `EPOCH_START`). Les neu
 demandent une panne du disque impossible à simuler ici (`store.rs` 245). `pm-ffi` : 6 sur 10 détectés ; les 4 autres (médias et effacement de groupe) sont testés dans `ffi/tests/group_media.rs`,
 que la série ne lançait pas : repassés avec ce fichier, 4 sur 4 détectés. Les deux mutants du cœur visés par les
 derniers tests sont détectés aussi. Boucle complète et construction Android refaites sur la base corrigée par RT-33.
+
+## RT-36 — Relecture indépendante du second coffre, branche `claude/mod-coffre-leurre`
+Statut : vérifié en local, CI et émulateur à faire ; **à ne pas fusionner avant la mesure sur un vrai téléphone**
+Plan : corriger les huit trouvailles, chacune avec son test vu en échec ; étendre l'attaque RT-25 (journal, relais).
+Fichiers touchés : `core/src/{slots,store,parking,courier}.rs`, `courier/src/courier.rs`, `ffi/src/`, `VaultEpoch.kt`,
+`Backend.kt`, `AppModel.kt`, `FacteurService.kt`, tests et documentation. Aucune dépendance.
+Risques sécurité : voir « Ce qui reste ouvert », RT-36.
+Vérifications locales (2026-12-23) : boucle complète verte ; 146 tests Robolectric ; APK de publication conforme à l'audit ;
+attaque RT-25 élargie : 53 % sur 150 téléphones jugés (le hasard donne 50 %). Aucun nouveau format, donc pas de nouveau
+fuzzing. Mutants non repassés sur ces corrections.

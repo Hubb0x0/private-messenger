@@ -2371,3 +2371,24 @@ déjà là). Choix faits sans le propriétaire, toujours le plus prudent :
 - **Les ponts Tor sont communs** : les oublier au changement provoquerait une connexion directe.
 - **Le jeton de réveil, l'option « Rapide » et les compteurs** sont oubliés au changement puis redonnés par le
   coffre ouvert.
+
+## 2026-12-23 — Relecture indépendante du second coffre (RT-36)
+
+Aucune dépendance ajoutée. Choix faits sans le propriétaire, toujours le plus prudent :
+
+- **`vault_epochs` réécrit à chaque ouverture**, donc une clé du keystore créée à chaque ouverture (durée à mesurer sur un
+  vrai téléphone). L'écrire seulement aux avances donnait la date de l'autre coffre.
+- **Réglages écrits d'avance** : une valeur vide vaut absente. La liste du cœur est comparée au code de l'application
+  par un test, pour qu'un réglage ajouté plus tard ne ramène pas la trace.
+- **Textes écartés plutôt que réception bloquée** quand le coffre est presque plein : perdre et annoncer les messages de la
+  conversation qui remplit, plutôt que ne plus rien recevoir de personne.
+- **Création refusée** si le téléphone n'a pas la place des deux coffres et des deux boîtes, même sans second coffre : une
+  différence de comportement dirait sinon qu'il existe.
+- **Attente de 0,3 s au plus** au verrouillage d'urgence, pour ne pas couper une écriture.
+- Tests changés, et pourquoi : `a_parked_state_is_erased_only_once_the_reclaimed_one_is_saved` tenait un second appel de
+  `take_dirty` pour la preuve d'une écriture ; c'était le défaut. Le test de l'ordre des réglages côté
+  application compare maintenant les noms écrits à la liste du cœur, qui fixe l'ordre. La mesure du
+  relecteur par processus tués (19 journaux oubliés sur 60, puis aucun sur 20 après correction) n'est pas gardée : elle
+  lance un programme, ce que la règle D12 interdit ; un test sans hasard couvre le même cas.
+  Deux tests de `ffi/tests/two_vaults.rs` comptaient les changements de coffre depuis zéro ; le facteur sert maintenant
+  le premier dès sa création : ils comptent à partir de là.

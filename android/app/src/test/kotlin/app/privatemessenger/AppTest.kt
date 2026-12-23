@@ -2268,4 +2268,89 @@ class AppTest {
         assertEquals(1, state.contacts.size)
         assertTrue(AppModel.describe({ id, _ -> app.getString(id) }, MessengerException.StorageFull()).contains("plein"))
     }
+
+    // --- Relecture indépendante du second coffre (RT-36) : ces tests échouaient avant la correction ---
+
+    /**
+     * Les présentations en cours du premier coffre (noms de contacts) ne sont pas effacées de l'écran au
+     * verrouillage. Le second s'ouvre : elles y sont affichées pendant la mémoire d'époque, la relève et
+     * l'entretien, qui passent par le facteur et donc par Tor.
+     */
+    @Test
+    fun rt36_the_other_vault_never_shows_the_introductions_of_the_first() {
+        onboardTwo()
+        click("rhythm-done")
+        val bob = addContact("Bob")
+        state.introductions += uniffi.pm_ffi.IntroductionView("i1", uniffi.pm_ffi.IntroductionState.PROPOSED, bob, null, "Zoé la vraie")
+        rule.runOnUiThread { model.pollNow(); model.show(Screen.Contacts) }
+        rule.waitForIdle()
+        assertEquals(1, model.introductions.size)
+        click("lock")
+        // Première ouverture du second (écran du rythme), puis une ouverture ordinaire.
+        type("passphrase", SECOND)
+        click("unlock")
+        click("rhythm-done")
+        click("lock")
+        type("passphrase", PASS)
+        click("unlock")
+        click("lock")
+        val seen = mutableListOf<String>()
+        app.factory.second.duringPoll = {
+            assertEquals(Screen.Contacts, model.screen)
+            seen += model.introductions.map { it.name }
+        }
+        type("passphrase", SECOND)
+        click("unlock")
+        assertEquals("affiché dans le second coffre", emptyList<String>(), seen)
+    }
+
+    /** RT-36 : verrouillé, plus rien du coffre ne reste dans l'état affiché ; le prochain ouvert peut être l'autre. */
+    @Test
+    fun rt36_nothing_of_a_vault_stays_in_memory_once_locked() {
+        onboardTwo()
+        click("rhythm-done")
+        rule.runOnUiThread { model.setRelay(RELAY); model.setLockSecs(300); model.refreshNotifyFast(); model.refreshBridges() }
+        rule.waitForIdle()
+        assertEquals(300L, model.settings.lockSecs)
+        click("lock")
+        assertEquals(Settings(), model.settings)
+        assertTrue(model.introductions.isEmpty())
+        assertNull(model.pendingVerification)
+        assertNull(model.notifyFast)
+        assertNull(model.bridgeCount)
+        assertNull(model.facteurStats)
+    }
+
+    /** RT-36 : un texte non gardé (coffre presque plein) est dit. */
+    @Test
+    fun rt36_a_message_that_was_not_kept_is_announced() {
+        onboard()
+        state.events += uniffi.pm_ffi.MessengerEvent.NotKept
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        assertEquals(app.getString(R.string.notice_not_kept), model.notice)
+    }
+
+    /**
+     * L'ordre de création des réglages (rang de ligne dans la base) dirait quel coffre a été saisi en second. Le cœur
+     * écrit d'avance, dans le même ordre, tous ceux de sa liste : l'application n'en écrit aucun autre.
+     */
+    @Test
+    fun rt36_both_vaults_only_write_settings_created_in_advance() {
+        onboardTwo()
+        click("rhythm-done")
+        click("lock")
+        type("passphrase", SECOND)
+        click("unlock")
+        click("rhythm-done")
+        rule.runOnUiThread { model.setRelay(RELAY) }
+        rule.waitForIdle()
+        click("lock")
+        val core = java.io.File("../../core/src/slots.rs").readText()
+        val fixed = Regex("\"([a-z_.]+)\"").findAll(core.substringAfter("FIXED_PREFS").substringBefore("];")).map { it.groupValues[1] }.toSet()
+        for (written in listOf(state.prefs.keys, app.factory.second.prefs.keys)) {
+            assertTrue("relay" in written)
+            assertEquals(emptySet<String>(), written - fixed)
+        }
+    }
 }

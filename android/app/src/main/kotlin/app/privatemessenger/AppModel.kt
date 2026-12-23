@@ -17,7 +17,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import android.graphics.Bitmap
 import uniffi.pm_ffi.ArchiveView
 import uniffi.pm_ffi.AttachmentType
@@ -509,8 +511,8 @@ class AppModel(
         backend = null
         loops.forEach { it.cancel() }
         loops = emptyList()
-        hideState()
         val mode = settings.mode
+        hideState()
         // Après les appels déjà en file sur `io`.
         scope.launch(io) {
             runCatching { b.syncCourier(mode) }
@@ -533,6 +535,9 @@ class AppModel(
             loops = emptyList()
             hideState()
             runCatching { b.close() }
+            // Une écriture en cours se termine (coupée, elle laisserait un journal au nom de ce coffre), sans que
+            // rien ne puisse retarder le verrouillage au-delà de ce délai.
+            runBlocking { withTimeoutOrNull(EMERGENCY_WAIT_MS) { scope.launch(io) {}.join() } }
         }
         notifier?.clearMessages()
         endProcess()
@@ -541,7 +546,15 @@ class AppModel(
     /** Verrouillage automatique : toujours la fermeture du coffre. */
     private fun autoLock() = lock()
 
+    /** Efface de la mémoire de l'écran tout ce qui vient du coffre : le prochain ouvert peut être l'autre. */
     private fun hideState() {
+        settings = Settings()
+        introductions = emptyList()
+        pendingVerification = null
+        notifyFast = null
+        bridgeCount = null
+        facteurStats = null
+        knownEpoch = -1L
         rollback = null
         inviteFallback = null
         threatsRead = ""
@@ -1640,6 +1653,7 @@ class AppModel(
                     runCatching { withContext(io) { b.setPreference(PREF_GROUP_NAME + event.group, null) } }
                         .onFailure { if (it is CancellationException) throw it }
                 }
+                is MessengerEvent.NotKept -> notice = t(R.string.notice_not_kept)
                 is MessengerEvent.QueueRestored ->
                     notice = t(R.string.notice_queue_restored)
                 is MessengerEvent.Introduction -> notice = t(R.string.notice_introduction)
@@ -1896,6 +1910,10 @@ class AppModel(
 
         const val MAX_IMAGE_SOURCE_BYTES = app.privatemessenger.sandbox.ImageSandbox.MAX_INPUT
 
+        /** Attente la plus longue d'une écriture en cours avant un verrouillage d'urgence. */
+        private const val EMERGENCY_WAIT_MS = 300L
+
+        // Tout réglage à nom fixe est aussi dans `pm_core::slots::FIXED_PREFS` (comparé par un test).
         private const val PREF_RELAY = "relay"
         private const val PREF_THREATS_READ = "local_threats_read"
         private const val PREF_GROUP_NAME = "group_name_"
@@ -1931,6 +1949,7 @@ class AppModel(
                 is MessengerException.Relay -> R.string.error_relay
                 is MessengerException.NotAdmin -> R.string.error_not_admin
                 is MessengerException.GroupFull -> R.string.error_group_full
+                is MessengerException.DeviceFull -> R.string.error_device_full
                 is MessengerException.StorageFull -> R.string.error_storage_full
                 is MessengerException.TooManyPending -> R.string.error_too_many_pending
                 is MessengerException.Corrupted -> R.string.error_corrupted
