@@ -2374,3 +2374,13 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   ni dans le relais. Alternatives : écrire un encodeur (code de plus à vérifier) ; un paquet Python (installation plus lourde).
 - `scripts/pc-power.sh` lit l'alimentation et la veille, sans rien régler. Ce qui est illisible est annoncé, pas supposé bon.
 - L'APK d'essai est remis hors de Git, signé avec une clé de debug jetable : il ne sert qu'aux essais.
+
+## Reprise des essais sur émulateurs (2026-12-23)
+
+- Un résultat est lié à l'empreinte des deux APK : une application changée remet tous les scénarios à faire.
+- Les coffres et le contact sont gardés seulement si quatre choses n'ont pas bougé : application, démarrage des deux
+  relais, installation sur chaque émulateur, dernier scénario réussi. Option prudente : au moindre doute, tout est refait.
+  Alternative écartée : demander au relais s'il a encore ses files ; il faudrait lui ajouter une commande.
+- Les textes envoyés portent un numéro de lancement : un message resté d'un essai précédent ne peut pas faire passer le
+  suivant. C'est plus strict qu'avant ; aucun contrôle n'est retiré.
+- `emulator-run.sh` n'efface plus des relais qu'il n'a pas démarrés : des téléphones peuvent s'en servir.

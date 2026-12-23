@@ -93,7 +93,8 @@ installer ; télécharge les outils Android (la première fois ; les licences de
 à accepter) ; construit l'application et les étapes d'essai ; démarre deux relais `pm-relay` en service
 onion dans Docker ; crée (la première fois) et démarre les deux émulateurs (A : Android 14, B :
 Android 16) ; attend que les deux relais soient joignables par Tor ; lance tous les scénarios ; arrête
-émulateurs et relais.
+les émulateurs. Les relais ne sont effacés que si le script les a démarrés et que tout a réussi : sinon ils
+restent pour la reprise (`scripts/emulator-relays.sh down` les efface).
 
 Pour vérifier l'ordinateur sans rien installer : `scripts/emulator-setup.sh --check`.
 
@@ -109,6 +110,26 @@ ni à un relais que vous hébergeriez sur le même ordinateur : les relais d'ess
 
 ```bash
 PM_E2E_KEEP=1 scripts/emulator-run.sh coffres contact rapide
+```
+
+**Après une coupure ou un échec**, les résultats sont dans `e2e-out/resultats.md`, tenu à jour à chaque
+scénario. Pour continuer :
+
+```bash
+scripts/emulator-run.sh --reprendre     # relance ce qui n'a pas encore réussi
+scripts/emulator-run.sh --suivant       # pareil, en sautant les scénarios en échec
+scripts/emulator-run.sh --continuer     # sans surveillance : passe à la suite après chaque échec
+```
+
+Les coffres et le contact ne sont refaits que si c'est nécessaire : un relais a redémarré (il a perdu ses files,
+gardées en mémoire vive), l'application a changé, un émulateur a été effacé, ou le scénario précédent n'est pas allé au
+bout. Si l'application a changé, tous les scénarios sont à refaire : un résultat ne vaut que pour la version essayée.
+
+Le script **refuse de démarrer sur batterie**, s'arrête entre deux scénarios si le secteur est coupé, et prévient si
+la veille est active. Sous Windows, une fois, dans PowerShell :
+
+```powershell
+powercfg /change standby-timeout-ac 0 ; powercfg /change hibernate-timeout-ac 0
 ```
 
 Pour ne lancer que certains scénarios, donnez leurs noms :
@@ -133,8 +154,8 @@ scripts/emulator-run.sh coffres contact rapide
 | `redemarrage` | Redémarrage de l'émulateur B : le facteur repart, le message envoyé pendant l'arrêt arrive. |
 | `reinstallation` | B est désinstallé puis réinstallé : voir la limite n° 3 ci-dessous. |
 
-Les scénarios s'appuient les uns sur les autres (un contact doit exister avant d'échanger) : en
-choisir un seul n'a de sens qu'après `coffres contact`, avec `PM_E2E_KEEP=1` pour garder l'état.
+Les scénarios s'appuient les uns sur les autres (un contact doit exister avant d'échanger) : si vous en
+choisissez un seul, `coffres` et `contact` sont lancés d'eux-mêmes quand il le faut.
 
 Variables utiles :
 
@@ -174,7 +195,8 @@ Le script s'arrête au premier échec et écrit dans `e2e-out/` :
   et adresses onion retirés) ; la dernière est celle qui a échoué, et la dernière ligne affichée par le
   script nomme le scénario ;
 - `diagnostic-a/` et `diagnostic-b/` : état de chaque émulateur ;
-- `reussis.txt` (si tout a réussi) : la liste des scénarios passés.
+- `resultats.md` : le tableau, avec la raison de chaque échec ; `resultats.tsv` : chaque lancement ;
+- `reussis.txt` : la liste des scénarios réussis avec cette version de l'application.
 
 Pour refaire ce diagnostic à tout moment :
 

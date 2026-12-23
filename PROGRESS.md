@@ -1993,3 +1993,11 @@ Fichiers touchés : `scripts/{test-relays,pc-power,emulator-relays}.sh`, `script
 Risques sécurité : adresses des relais d'essai affichées dans un terminal ; relais jetables, à effacer après l'essai.
 Vérifications : 19 contrôles avec de faux outils (celui du redémarrage vu en échec sans la garde) ; puis vrais conteneurs
 Docker : relais retrouvés sans redémarrage, redémarrage détecté, relais manquant détecté. Tor et Windows : non essayés ici.
+
+## Reprise des essais après une coupure (`claude/essais-reprise`)
+Statut : vérifié en local avec de faux outils ; à essayer sur l'ordinateur du propriétaire
+Fichiers touchés : `scripts/emulator-e2e.sh`, `scripts/emulator-run.sh`, `scripts/tests/e2e-resume-test.sh`,
+`docs/LOCAL_EMULATOR.md`, CI. La branche `claude/essais-locaux` n'est pas modifiée. Aucun code de l'application.
+Test vu en échec avant le code : 25 contrôles sur 30. Après : tous passent, dont coupure brutale en plein scénario,
+relais redémarrés, application changée, batterie, et aucune adresse ni lien d'invitation dans les journaux.
+Risques sécurité : une coupure laisse un journal brut avec un lien d'invitation d'essai ; il est expurgé à la reprise.

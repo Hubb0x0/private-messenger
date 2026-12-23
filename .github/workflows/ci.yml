@@ -41,6 +41,8 @@ jobs:
         run: scripts/ci-retry-test.sh
       - name: Test des relais d'essai et du contrôle d'alimentation (faux outils)
         run: scripts/tests/relays-test.sh
+      - name: Test de la reprise des essais sur émulateurs (faux outils)
+        run: scripts/tests/e2e-resume-test.sh
       - run: cargo build --all-targets --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all --locked

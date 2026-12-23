@@ -3,17 +3,26 @@
 # L'application, le facteur, Tor et les relais sont réels ; les étapes sont celles de
 # android/app/src/androidTest/…/e2e/Steps.kt, lancées une à une sur l'un ou l'autre appareil.
 #
-# Usage : PM_RELAY_1=<a>.onion:5223 PM_RELAY_2=<b>.onion:5223 scripts/emulator-e2e.sh [scénario…]
-#   Sans argument : tous les scénarios, dans l'ordre. Les scénarios après « contact » supposent que
-#   « coffres » et « contact » ont réussi sur ces appareils (l'état est gardé d'un scénario à l'autre).
+# Usage : PM_RELAY_1=<a>.onion:5223 PM_RELAY_2=<b>.onion:5223 scripts/emulator-e2e.sh [--reprendre|--suivant] [scénario…]
+#   Sans scénario : tous, dans l'ordre. L'état (coffres et contact) est gardé d'un scénario à l'autre.
+#   --reprendre : ne lance que ce qui n'a pas encore réussi avec cette version de l'application.
+#   --suivant   : pareil, en sautant aussi les scénarios en échec (pour ne pas buter sur un vrai défaut).
 #   Scénarios : coffres contact rapide isolement verrouille discret ephemere photos vocal files groupe
 #               redemarrage reinstallation
 # Variables : PM_EMU_A, PM_EMU_B (séries adb ; défaut emulator-5554 et emulator-5556),
 #   PM_E2E_OUT (dossier des journaux ; défaut e2e-out), PM_E2E_APK, PM_E2E_TEST_APK.
+#   --mesure-invitation [n] : aucun scénario ; chronomètre n fois (5) une invitation sur une application
+#                 neuve, puis juste après. Efface les coffres des émulateurs. docs/studies/ECHEC_CONTACT_22_12.md
+# Résultats : PM_E2E_OUT/resultats.md, mis à jour au début et à la fin de chaque scénario (il survit donc à une
+#   coupure). Détail des lancements : resultats.tsv.
+# État de départ : « coffres » et « contact » sont refaits d'eux-mêmes dès que rien ne garantit plus qu'ils
+#   tiennent : relais redémarré (il a perdu ses files), application changée ou réinstallée, scénario précédent
+#   en échec ou interrompu.
+# Codes : 0 réussi ; 1 échec ; 2 arguments ; 3 arrêté parce que l'ordinateur est sur batterie.
 # En cas d'échec : journaux et diagnostic dans PM_E2E_OUT, sans contenu de message ni clé (les liens
 # d'invitation et les adresses onion sont retirés).
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 
 : "${PM_RELAY_1:?adresse du premier relais (voir scripts/emulator-relays.sh)}"
 : "${PM_RELAY_2:?adresse du second relais}"
@@ -27,9 +36,18 @@ RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
 ADB="${ANDROID_HOME:+$ANDROID_HOME/platform-tools/}adb"
 ALL=(coffres contact rapide isolement verrouille discret ephemere photos vocal files groupe redemarrage reinstallation)
 
+MODE=""
+case "${1:-}" in
+  --reprendre | --suivant) MODE=${1#--}; shift ;;
+  --mesure-invitation) MODE=mesure; ROUNDS=${2:-5}; shift "$#"
+    [[ "$ROUNDS" =~ ^[1-9][0-9]?$ ]] || { echo "nombre de mesures invalide" >&2; exit 2; } ;;
+  --*) echo "option inconnue : $1" >&2; exit 2 ;;
+esac
+
 mkdir -p "$OUT/etapes"
-N=0
 CURRENT=""
+# Texte propre à ce lancement : un message resté d'un essai précédent ne peut pas être pris pour le nouveau.
+TAG="-$(date +%s)-$$"
 
 say() { echo "[$(date -u +%H:%M:%S)] $*"; }
 redact() {
@@ -37,17 +55,119 @@ redact() {
 }
 name_of() { if [ "$1" = "$A" ]; then echo A; else echo B; fi; }
 
-fail() {
-  say "ÉCHEC du scénario « $CURRENT » : $*"
-  for serial in "$A" "$B"; do
-    scripts/emulator-diagnose.sh "$serial" "$OUT/diagnostic-$(name_of "$serial")" > /dev/null 2>&1 || true
-  done
-  # Les journaux bruts des étapes contiennent le lien d'invitation : seule leur version expurgée reste.
+# Les journaux bruts des étapes contiennent le lien d'invitation : seule leur version expurgée reste.
+clean_logs() {
+  local f
   for f in "$OUT"/etapes/*.brut; do
     [ -e "$f" ] || continue
     redact < "$f" > "${f%.brut}.txt"
     rm -f "$f"
   done
+}
+
+# --- Résultats et état de départ ---
+
+RESULTS="$OUT/resultats.tsv" # instant, application, scénario, résultat, durée (s), détail
+BASE="$OUT/etat-de-depart"   # ce qui doit rester vrai pour garder coffres et contact ; absent : à refaire
+STARTED="" # instant de début du scénario en cours
+FAIL_LOG=""
+
+record() { # scénario résultat [détail]
+  local detail
+  detail=$(printf '%s' "${3:-}" | redact | tr '\t\r\n|' '    ' | cut -c 1-300)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$APP" "$1" "$2" "$(($(date +%s) - STARTED))" "$detail" >> "$RESULTS"
+  table
+}
+last() { # scénario : dernière ligne avec cette version de l'application
+  [ -f "$RESULTS" ] && awk -F '\t' -v app="$APP" -v s="$1" '$2 == app && $3 == s { l = $0 } END { if (l) print l }' "$RESULTS"
+}
+table() {
+  local s line at app result seconds detail
+  {
+    echo "# Essais sur émulateurs"
+    echo
+    echo "Application : ${APP:0:16}, code $(git rev-parse --short HEAD 2> /dev/null || echo inconnu). Mis à jour : $(date '+%Y-%m-%d %H:%M')."
+    echo
+    echo "| Scénario | Résultat | Heure | Durée | Détail |"
+    echo "|---|---|---|---|---|"
+    for s in "${ALL[@]}"; do
+      line=$(last "$s")
+      if [ -z "$line" ]; then echo "| $s | pas lancé | | | |"; continue; fi
+      IFS=$'\t' read -r at result seconds detail <<< "$(cut -f 1,4- <<< "$line")"
+      # Une ligne « début » sans suite : le scénario tourne encore, ou l'ordinateur s'est arrêté.
+      if [ "$result" = début ]; then result="interrompu (ou en cours)"; seconds=""; else seconds="$((seconds / 60)) min $((seconds % 60)) s"; fi
+      echo "| $s | $result | $(date -d "@$at" '+%d/%m %H:%M' 2> /dev/null || date -r "$at" '+%d/%m %H:%M') | $seconds | $detail |"
+    done
+  } > "$OUT/resultats.md.tmp" && mv "$OUT/resultats.md.tmp" "$OUT/resultats.md"
+}
+
+sessions() { scripts/emulator-relays.sh sessions 2> /dev/null | tr '\n' ' '; }
+installed() { "$ADB" -s "$1" shell dumpsys package "$PKG" 2> /dev/null | tr -d '\r' | sed -n 's/.*firstInstallTime=//p' | head -n 1; }
+base_key() { printf 'application=%s\nrelais=%s\nappareils=%s ; %s\n' "$APP" "$(sessions)" "$(installed "$A")" "$(installed "$B")"; }
+
+fresh_base() { # raison
+  say "Coffres et contact refaits : $1"
+  run_one coffres
+  run_one contact
+}
+# Avant tout scénario qui en dépend : coffres et contact sont-ils encore bons ?
+ensure_base() {
+  local now saved
+  [ -f "$BASE" ] || { fresh_base "pas d'état de départ sûr (premier lancement, échec ou interruption)"; return; }
+  saved=$(cat "$BASE")
+  now=$(base_key)
+  if [ "$(sed -n 's/^relais=//p' <<< "$now")" = "" ]; then
+    say "ATTENTION : relais inconnus de scripts/emulator-relays.sh ; impossible de vérifier leurs files."
+  fi
+  [ "$now" = "$saved" ] && return
+  case "$(diff <(echo "$saved") <(echo "$now"))" in
+    *"> application="*) fresh_base "l'application a changé" ;;
+    *"> relais="*) fresh_base "un relais a redémarré et perdu ses files" ;;
+    *) fresh_base "l'application a été réinstallée ou retirée d'un émulateur" ;;
+  esac
+}
+
+on_battery() { [ "$(scripts/pc-power.sh source 2> /dev/null)" = batterie ]; }
+check_power() {
+  on_battery || return 0
+  say "Ordinateur sur batterie : essais arrêtés. Branchez-le, puis relancez avec --reprendre."
+  clean_logs
+  exit 3
+}
+
+run_one() { # scénario
+  local s=$1 key=""
+  check_power
+  CURRENT=$s
+  FAIL_LOG=""
+  say "Scénario « $s »"
+  STARTED=$(date +%s)
+  record "$s" début
+  # Tant que le scénario n'a pas réussi, l'état des appareils n'est pas sûr.
+  [ -f "$BASE" ] && key=$(cat "$BASE")
+  rm -f "$BASE"
+  "sc_$s"
+  case "$s" in
+    coffres) VAULTS=1 ;;
+    contact) base_key > "$BASE" ;;
+    reinstallation) ;; # B a changé d'identité : l'état de départ n'existe plus
+    # La clé d'avant, pas celle de maintenant : un relais redémarré pendant le scénario sera vu au suivant.
+    *) echo "$key" > "$BASE" ;;
+  esac
+  record "$s" réussi
+  STARTED=""
+  say "Scénario « $s » : réussi"
+}
+
+fail() {
+  say "ÉCHEC du scénario « $CURRENT » : $*"
+  local detail=""
+  [ -n "$FAIL_LOG" ] && detail=$(grep -m 1 'Error: ' "$FAIL_LOG" 2> /dev/null | sed 's/.*Error: //')
+  for serial in "$A" "$B"; do
+    scripts/emulator-diagnose.sh "$serial" "$OUT/diagnostic-$(name_of "$serial")" > /dev/null 2>&1 || true
+  done
+  clean_logs
+  if [ -n "$STARTED" ]; then record "$CURRENT" échec "$* $detail"; fi
   say "journaux et diagnostic : $OUT"
   # Les étapes encore en cours en arrière-plan sont arrêtées.
   local pids
@@ -69,17 +189,22 @@ step_command() {
   done
   echo "$cmd $RUNNER"
 }
-step_log() { N=$((N + 1)); printf '%s/etapes/%03d-%s-%s.brut' "$OUT" "$N" "$(name_of "$1")" "$2"; }
+# Numéros à la suite de ceux du dossier : une reprise n'écrase pas les journaux d'avant la coupure.
+N=$(find "$OUT/etapes" -name '[0-9]*' | sed -E 's#.*/0*([0-9]+)-.*#\1#' | sort -n | tail -n 1)
+N=${N:-0}
+step_log() { printf '%s/etapes/%03d-%s-%s.brut' "$OUT" "$N" "$(name_of "$1")" "$2"; }
 step_ok() { grep -q '^OK (1 test)' "$1"; }
 
 step() { # bloquant
   local serial=$1 name=$2
   shift 2
+  N=$((N + 1))
   LAST_LOG=$(step_log "$serial" "$name")
   local cmd
   cmd=$(step_command "$name" "$@") || fail "arguments de l'étape $name"
   say "  $(name_of "$serial") : $name"
   "$ADB" -s "$serial" shell "$cmd" > "$LAST_LOG" 2>&1
+  FAIL_LOG=$LAST_LOG
   step_ok "$LAST_LOG" || fail "étape $name sur $(name_of "$serial")"
 }
 
@@ -89,6 +214,7 @@ start() {
   local key=$1 serial=$2 name=$3
   shift 3
   local log cmd
+  N=$((N + 1))
   log=$(step_log "$serial" "$name")
   cmd=$(step_command "$name" "$@") || fail "arguments de l'étape $name"
   say "  $(name_of "$serial") : $name (en parallèle)"
@@ -100,11 +226,13 @@ start() {
 }
 finish() {
   wait "${BG_PID[$1]}"
+  FAIL_LOG=${BG_LOG[$1]}
   step_ok "${BG_LOG[$1]}" || fail "${BG_WHAT[$1]}"
 }
 # Attend qu'une étape en arrière-plan annonce un état (« linger », « locked ») ou rende une valeur.
 await() { # variable motif minutes
   local key=$1 pattern=$2 limit=$(( $3 * 60 ))
+  FAIL_LOG=${BG_LOG[$key]}
   for _ in $(seq 1 "$limit"); do
     grep -q -- "$pattern" "${BG_LOG[$key]}" 2> /dev/null && return 0
     kill -0 "${BG_PID[$key]}" 2> /dev/null || break
@@ -251,6 +379,8 @@ check_isolation() {
 # --- Scénarios ---
 
 sc_coffres() {
+  install "$A"
+  install "$B"
   # Sans verrouillage d'écran : création refusée avec un message clair, sur toutes les versions
   # d'Android (le keystore d'Android 14 refuse la clé ; au-delà, c'est l'application qui refuse).
   if ! has_pin "$A"; then
@@ -288,13 +418,13 @@ sc_contact() {
 }
 
 sc_rapide() {
-  exchange "$B" "$A" Alice Bob send expect 15 text rapide-1
-  exchange "$A" "$B" Bob Alice send expect 15 text rapide-2
+  exchange "$B" "$A" Alice Bob send expect 15 text "rapide-1$TAG"
+  exchange "$A" "$B" Bob Alice send expect 15 text "rapide-2$TAG"
 }
 
 sc_isolement() {
   # Application ouverte et facteur actif sur B : captures et sockets relevées pendant ce temps.
-  start tx "$B" send contact Alice text isolement-1 linger 10
+  start tx "$B" send contact Alice text "isolement-1$TAG" linger 10
   await tx 'pm_step=linger' 8
   sleep 20
   local failed=() name
@@ -306,17 +436,17 @@ sc_isolement() {
       failed+=("$CHECK_MSG")
     fi
   done
-  step "$A" expect contact Bob text isolement-1 timeout 10
+  step "$A" expect contact Bob text "isolement-1$TAG" timeout 10
   release "$B"
   finish tx
   [ "${#failed[@]}" -eq 0 ] || fail "${failed[*]}"
 }
 
 sc_verrouille() {
-  start rx "$A" lockedReceive contact Bob text verrou-1 timeout 20 grace 20
+  start rx "$A" lockedReceive contact Bob text "verrou-1$TAG" timeout 20 grace 20
   await rx 'pm_step=locked' 8
   # A est verrouillée ; B envoie et reste ouverte trois minutes (en Rapide, A relève toutes les 30 s).
-  step "$B" send contact Alice text verrou-1 linger 3
+  step "$B" send contact Alice text "verrou-1$TAG" linger 3
   release "$A"
   finish rx
 }
@@ -327,8 +457,8 @@ sc_discret() {
   finish a
   finish b
   # Discret : dépôt toutes les 5 minutes en moyenne, relève toutes les 2 min 30 : attente longue.
-  exchange "$B" "$A" Alice Bob send expect 45 text discret-1
-  exchange "$A" "$B" Bob Alice send expect 45 text discret-2
+  exchange "$B" "$A" Alice Bob send expect 45 text "discret-1$TAG"
+  exchange "$A" "$B" Bob Alice send expect 45 text "discret-2$TAG"
   start a "$A" setMode mode FAST
   start b "$B" setMode mode FAST
   finish a
@@ -337,14 +467,14 @@ sc_discret() {
 
 sc_ephemere() {
   step "$A" setEphemeral contact Bob seconds 300 linger 2
-  exchange "$A" "$B" Bob Alice send expect 15 text ephemere-1
-  start a "$A" expectGone contact Bob text ephemere-1 timeout 12
-  start b "$B" expectGone contact Alice text ephemere-1 timeout 12
+  exchange "$A" "$B" Bob Alice send expect 15 text "ephemere-1$TAG"
+  start a "$A" expectGone contact Bob text "ephemere-1$TAG" timeout 12
+  start b "$B" expectGone contact Alice text "ephemere-1$TAG" timeout 12
   finish a
   finish b
   step "$A" setEphemeral contact Bob seconds 0 linger 2
   # Le réglage « désactivé » doit être arrivé chez B avant la suite.
-  exchange "$A" "$B" Bob Alice send expect 15 text ephemere-fin
+  exchange "$A" "$B" Bob Alice send expect 15 text "ephemere-fin$TAG"
 }
 
 sc_photos() {
@@ -359,17 +489,17 @@ sc_vocal() {
 sc_files() {
   # A renouvelle toutes ses files et reste ouverte le temps de l'annoncer.
   step "$A" renewQueues linger 3
-  exchange "$B" "$A" Alice Bob send expect 20 text files-1
-  exchange "$A" "$B" Bob Alice send expect 20 text files-2
+  exchange "$B" "$A" Alice Bob send expect 20 text "files-1$TAG"
+  exchange "$A" "$B" Bob Alice send expect 20 text "files-2$TAG"
 }
 
 sc_groupe() {
   step "$B" groupConsent contact Alice alias Bob linger 3
-  start g "$A" groupCreate contact Bob name Essai alias Alice text groupe-1 timeout 20 linger 30
-  step "$B" groupExpect text groupe-1 reply groupe-2 timeout 30 linger 3
+  start g "$A" groupCreate contact Bob name Essai alias Alice text "groupe-1$TAG" timeout 20 linger 30
+  step "$B" groupExpect text "groupe-1$TAG" reply "groupe-2$TAG" timeout 30 linger 3
   release "$A"
   finish g
-  step "$A" groupExpectReply text groupe-2 timeout 20
+  step "$A" groupExpectReply text "groupe-2$TAG" timeout 20
 }
 
 sc_redemarrage() {
@@ -400,7 +530,7 @@ sc_redemarrage() {
     || fail "le processus principal a été lancé par le redémarrage"
   prepare "$A"
   # Après le redémarrage, la conversation fonctionne encore.
-  exchange "$B" "$A" Alice Bob send expect 20 text redemarrage-1
+  exchange "$B" "$A" Alice Bob send expect 20 text "redemarrage-1$TAG"
 }
 
 sc_reinstallation() {
@@ -409,7 +539,7 @@ sc_reinstallation() {
   grant "$B"
   step "$B" createVault relay "$PM_RELAY_2" relay2 "$PM_RELAY_1" mode FAST
   # A écrit encore à l'ancien B : rien n'arrive chez le nouveau B, qui n'a aucun contact.
-  start tx "$A" send contact Bob text reinstallation-1 linger 3
+  start tx "$A" send contact Bob text "reinstallation-1$TAG" linger 3
   step "$B" expectNoContact wait 2
   release "$A"
   finish tx
@@ -429,6 +559,32 @@ sc_reinstallation() {
   step "$A" reinstalledContactIsANewUnverifiedContact old Bob new BobNeuf
 }
 
+# --- Mesure de la première invitation ---
+
+measure_one() { # tour départ(neuf|gardé)
+  local file="$OUT/mesures-invitation.tsv" skew
+  # Écart d'horloge : après une veille, un émulateur peut retarder, et Tor refuse alors ses documents.
+  skew=$(( $("$ADB" -s "$A" shell date +%s | tr -d '\r') - $(date +%s) ))
+  step "$A" measureInvite
+  field() { sed -n "s/^INSTRUMENTATION_STATUS: $1=//p" "$LAST_LOG" | tr -d '\r' | tail -n 1 | redact | tr '\t' ' '; }
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%d/%m %H:%M')" "$1" "$2" "$skew" "$(field pm_t_tor_pret)" "$(field pm_relais1)" "$(field pm_relais2)" >> "$file"
+  tail -n 1 "$file"
+}
+measure_invites() {
+  local round
+  rm -f "$BASE" # les coffres vont être effacés
+  printf 'heure\ttour\tdépart\técart horloge (s)\tTor prêt (ms)\trelais 1\trelais 2\n' >> "$OUT/mesures-invitation.tsv"
+  for round in $(seq 1 "$ROUNDS"); do
+    check_power
+    say "Mesure $round sur $ROUNDS"
+    sc_coffres # exactement ce qui précédait l'échec du 22/12
+    measure_one "$round" neuf
+    measure_one "$round" gardé
+  done
+  clean_logs
+  say "Mesures : $OUT/mesures-invitation.tsv"
+}
+
 # --- Déroulement ---
 
 scenarios=("$@")
@@ -438,28 +594,52 @@ for s in "${scenarios[@]}"; do
 done
 
 CURRENT=préparation
+check_power
 [ -f "$APK" ] && [ -f "$TEST_APK" ] || fail "APK absents : lancer d'abord PM_EMULATOR_ABI=x86_64 scripts/android-build.sh assembleDebug assembleDebugAndroidTest"
-prepare "$A"
-prepare "$B"
-# Une nouvelle série complète repart d'une installation vierge ; sinon l'état des appareils est gardé.
-if [ "${scenarios[0]}" = "coffres" ]; then
-  install "$A"
-  install "$B"
+APP=$(cat "$APK" "$TEST_APK" | { sha256sum 2> /dev/null || shasum -a 256; } | cut -d ' ' -f 1)
+# Journaux bruts laissés par une coupure.
+clean_logs
+if [ "$MODE" = mesure ]; then
+  prepare "$A"
+  prepare "$B"
+  measure_invites
+  exit 0
+fi
+if [ -z "$MODE" ] && [ "${scenarios[0]}" = coffres ] && [ -f "$RESULTS" ]; then
+  # Nouvelle série : les résultats précédents sont gardés à part.
+  mv "$RESULTS" "$OUT/resultats-$(date +%Y%m%d-%H%M%S).tsv"
+  rm -f "$BASE"
+fi
+table
+
+if [ -n "$MODE" ]; then
+  todo=()
+  for s in "${scenarios[@]}"; do
+    case "$MODE/$(last "$s" | cut -f 4)" in
+      */réussi) ;;
+      suivant/échec) say "« $s » sauté : en échec la dernière fois" ;;
+      *) todo+=("$s") ;;
+    esac
+  done
+  scenarios=("${todo[@]}")
+fi
+if [ "${#scenarios[@]}" -eq 0 ]; then
+  say "Rien à lancer. Résultats : $OUT/resultats.md"
+  exit 0
 fi
 
-passed=()
+prepare "$A"
+prepare "$B"
+VAULTS=""
 for s in "${scenarios[@]}"; do
-  CURRENT=$s
-  say "Scénario « $s »"
-  "sc_$s"
-  passed+=("$s")
-  say "Scénario « $s » : réussi"
+  case "$s" in
+    coffres) run_one coffres ;;
+    # Sans coffres neufs, un contact existant fausserait l'essai.
+    contact) if [ -n "$VAULTS" ]; then run_one contact; else fresh_base "un contact s'essaie sur des coffres neufs"; fi ;;
+    *) ensure_base; run_one "$s" ;;
+  esac
 done
 
-for f in "$OUT"/etapes/*.brut; do
-  [ -e "$f" ] || continue
-  redact < "$f" > "${f%.brut}.txt"
-  rm -f "$f"
-done
-printf '%s\n' "${passed[@]}" > "$OUT/reussis.txt"
-say "Tous les scénarios demandés ont réussi : ${passed[*]}"
+clean_logs
+for s in "${ALL[@]}"; do [ "$(last "$s" | cut -f 4)" = réussi ] && echo "$s"; done > "$OUT/reussis.txt"
+say "Scénarios demandés réussis : ${scenarios[*]}. Tableau : $OUT/resultats.md"
