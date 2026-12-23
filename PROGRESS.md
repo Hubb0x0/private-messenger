@@ -1977,3 +1977,19 @@ Test du verrou vu en échec sans lui. Essai statistique : 5 et 6 processus en é
 Risques sécurité : aucun nouveau ; l'ancien échec était franc, sans lecture ni écriture en clair.
 Note : `claude/mod-coffre-leurre`, `claude/mod-obfs4`, `claude/mod-voix` et `claude/mod-mixnet` recevront la correction
 à la fusion.
+
+# Consigne du propriétaire (2026-12-23) — essais de ce soir
+
+Le comportement de l'application ne change pas sur `claude/redteam`, sauf faille haute. Ordre :
+1. paquet d'essai téléphone et tablette ; 2. reprise des essais après une coupure (`claude/essais-reprise`) ; 3. échec de
+« contact » du 22/12 : hypothèses, sans correction ; 4. relecture indépendante d'obfs4 et du coffre leurre ; 5. fusion
+d'obfs4 préparée sur `claude/integration`.
+
+## Paquet d'essai téléphone et tablette
+Statut : scripts vérifiés en local ; à essayer sur l'ordinateur du propriétaire et de vrais appareils
+Plan : APK de debug arm64 remis hors de Git ; relais seuls avec QR codes ; guide d'une page.
+Fichiers touchés : `scripts/{test-relays,pc-power,emulator-relays}.sh`, `scripts/tests/relays-test.sh`,
+`docs/FIRST_DEVICE_TEST.md`. Aucun code de l'application ni du relais.
+Risques sécurité : adresses des relais d'essai affichées dans un terminal ; relais jetables, à effacer après l'essai.
+Vérifications : 19 contrôles avec de faux outils (celui du redémarrage vu en échec sans la garde) ; puis vrais conteneurs
+Docker : relais retrouvés sans redémarrage, redémarrage détecté, relais manquant détecté. Tor et Windows : non essayés ici.

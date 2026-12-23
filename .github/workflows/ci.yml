@@ -39,6 +39,8 @@ jobs:
       - run: cargo fmt --all --check
       - name: Test du script de nouvelles tentatives (pannes de réseau seulement, nombre borné)
         run: scripts/ci-retry-test.sh
+      - name: Test des relais d'essai et du contrôle d'alimentation (faux outils)
+        run: scripts/tests/relays-test.sh
       - run: cargo build --all-targets --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
