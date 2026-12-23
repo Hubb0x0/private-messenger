@@ -274,3 +274,168 @@ fn a_broken_helper_or_bridge_never_leads_to_a_direct_connection() {
     assert!(seen.lock().unwrap().is_empty() && received.lock().unwrap().is_empty());
     assert!(links.iter().all(|l| !l.connector().is_bootstrapped()));
 }
+
+// --- Relecture indépendante (RT-35) ---
+
+/// Processus `pm-obfs4` encore en marche dont ce processus est le parent.
+fn helpers() -> Vec<u32> {
+    let me = std::process::id().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            // « pid (nom) état parent … »
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let Some((head, tail)) = stat.rsplit_once(") ") else {
+                return false;
+            };
+            let f: Vec<&str> = tail.split(' ').collect();
+            head.ends_with("(pm-obfs4") && f[0] != "Z" && f[1] == me
+        })
+        .collect()
+}
+
+/// Ponts retirés, changés ou réseau bloqué : le client Tor est abandonné (`TorNet::link`), son programme
+/// doit s'arrêter aussi.
+#[test]
+fn rt35_the_helper_stops_when_its_tor_client_is_dropped() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let before = helpers();
+    let dir = tempfile::tempdir().unwrap();
+    let (relay_addr, received) = relay();
+    std::fs::create_dir(dir.path().join("pont")).unwrap();
+    let bridge = bridge(&dir.path().join("pont"), relay_addr);
+    let line = format!(
+        "obfs4 {} {FINGERPRINT} cert={} iat-mode=0",
+        bridge.1, bridge.2
+    );
+    let link = start(&dir.path().join("a"), &line, Some(programs().0.clone()));
+    wait("rien n'arrive au bout du pont", 60, || {
+        received.lock().unwrap().len() > 100
+    });
+    let mine: Vec<u32> = helpers()
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert_eq!(mine.len(), 1);
+    drop(link);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && helpers().contains(&mine[0]) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !helpers().contains(&mine[0]),
+        "pm-obfs4 tourne encore 20 s après l'abandon du client Tor"
+    );
+}
+
+/// Programme tué en pleine marche : aucune connexion directe, et il est relancé.
+#[test]
+fn rt35_a_helper_killed_while_running_is_replaced_without_a_direct_connection() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let before = helpers();
+    let dir = tempfile::tempdir().unwrap();
+    let (relay_addr, received) = relay();
+    std::fs::create_dir(dir.path().join("pont")).unwrap();
+    let bridge = bridge(&dir.path().join("pont"), relay_addr);
+    let line = format!(
+        "obfs4 {} {FINGERPRINT} cert={} iat-mode=0",
+        bridge.1, bridge.2
+    );
+    let link = start(&dir.path().join("a"), &line, Some(programs().0.clone()));
+    wait("rien n'arrive au bout du pont", 60, || {
+        received.lock().unwrap().len() > 100
+    });
+    let new =
+        |old: &[u32]| -> Vec<u32> { helpers().into_iter().filter(|p| !old.contains(p)).collect() };
+    let first = new(&before);
+    assert_eq!(first.len(), 1);
+    assert!(
+        Command::new("kill")
+            .args(["-9", &first[0].to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let killed = Instant::now();
+    received.lock().unwrap().clear();
+    let mut old = before.clone();
+    old.extend(&first);
+    let end = Instant::now() + Duration::from_secs(400);
+    while Instant::now() < end && received.lock().unwrap().len() < 100 {
+        assert_eq!(outside(), Vec::<String>::new());
+        TorConnector::start_in_background(
+            &link,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        thread::sleep(Duration::from_millis(500));
+    }
+    println!("relancé après {:?}", killed.elapsed());
+    assert!(received.lock().unwrap().len() >= 100, "jamais relancé");
+    assert_eq!(new(&old).len(), 1);
+}
+
+/// docs/THREAT_MODEL.md : les lignes de pont sont dans un fichier scellé par le keystore. Tor ne doit donc pas
+/// les laisser en clair à côté, surtout après leur retrait.
+#[test]
+fn rt35_no_bridge_is_left_in_clear_after_it_is_removed() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (relay_addr, received) = relay();
+    std::fs::create_dir(dir.path().join("pont")).unwrap();
+    let bridge = bridge(&dir.path().join("pont"), relay_addr);
+    let line = format!(
+        "obfs4 {} {FINGERPRINT} cert={} iat-mode=0",
+        bridge.1, bridge.2
+    );
+    let tor = dir.path().join("a");
+    let link = start(&tor, &line, Some(programs().0.clone()));
+    wait("rien n'arrive au bout du pont", 60, || {
+        received.lock().unwrap().len() > 100
+    });
+    // Témoin : tant que le pont sert, Tor l'écrit bien en clair.
+    let addr = bridge.1.to_string();
+    wait("Tor n'a pas écrit son état", 30, || in_clear(&tor, &addr));
+    drop(link);
+    // Ponts retirés : nouveau client, sans pont, sur les mêmes dossiers (jamais démarré : aucun réseau).
+    let plain = tor_link(&TorDirs::under(&tor)).unwrap();
+    // L'ancien client finit de s'arrêter en arrière-plan : il ne doit rien réécrire.
+    thread::sleep(Duration::from_secs(3));
+    drop(plain);
+    assert!(!in_clear(&tor, &addr), "adresse du pont en clair");
+    assert!(!in_clear(&tor, &bridge.2), "certificat du pont en clair");
+}
+
+/// Vrai si un fichier sous `dir` contient `what`.
+fn in_clear(dir: &Path, what: &str) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let path = e.path();
+            if path.is_dir() {
+                return in_clear(&path, what);
+            }
+            std::fs::read(&path).is_ok_and(|b| b.windows(what.len()).any(|w| w == what.as_bytes()))
+        })
+}
+
+/// Lignes que `pm-obfs4` refuserait toujours : refusées dès la saisie.
+#[test]
+fn rt35_lines_the_helper_can_never_accept_are_refused() {
+    let cert = "A".repeat(70);
+    let mut accepted = Vec::new();
+    for bad in [
+        // Zone IPv6 : écartée de l'empreinte ici, refusée par `isAllowed`.
+        format!("obfs4 [fe80::1%5]:443 {FINGERPRINT} cert={cert} iat-mode=0"),
+        format!("obfs4 [fe80::1%0]:443 {FINGERPRINT} cert={cert} iat-mode=0"),
+    ] {
+        if Bridges::parse(&bad).is_ok() {
+            accepted.push(bad);
+        }
+    }
+    assert_eq!(accepted, Vec::<String>::new());
+}

@@ -119,12 +119,15 @@ func start(t *testing.T, env []string, files []*os.File, args ...string) *runnin
 	return r
 }
 
+// pm : secret de l'installation, réglage de plus que le facteur ajoute à la ligne du pont.
+const pm = ";pm=0123456789abcdef0123456789abcdef"
+
 func token(t *testing.T, addr, cert, iat string) string {
 	a, err := netip.ParseAddrPort(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bridgeToken(a, cert, iat)
+	return bridgeToken(a, cert, iat, pm[len(";pm="):])
 }
 
 // socks : demande SOCKS5 avec les arguments du transport ; rend le code de réponse.
@@ -172,7 +175,7 @@ func socks(t *testing.T, proxy, target, args string) (net.Conn, byte) {
 func TestTrafficGoesThroughAnAllowedBridge(t *testing.T) {
 	addr, cert := startBridge(t, echo(t))
 	r := start(t, ptEnv(), nil, token(t, addr, cert, "0"))
-	c, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0")
+	c, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0"+pm)
 	if code != 0 {
 		t.Fatalf("refusé : %d", code)
 	}
@@ -191,20 +194,22 @@ func TestAnythingButAnAllowedBridgeIsRefused(t *testing.T) {
 	r := start(t, ptEnv(), nil, token(t, addr, cert, "0"))
 	port := addr[strings.LastIndex(addr, ":"):]
 	for name, c := range map[string][2]string{
-		"autre pont":       {other, "cert=" + otherCert + ";iat-mode=0"},
-		"autre certificat": {addr, "cert=" + otherCert + ";iat-mode=0"},
-		"autre adresse":    {other, "cert=" + cert + ";iat-mode=0"},
-		"autre réglage":    {addr, "cert=" + cert + ";iat-mode=1"},
-		"argument en plus": {addr, "cert=" + cert + ";iat-mode=0;x=y"},
-		"argument double":  {addr, "cert=" + cert + ";iat-mode=0;iat-mode=0"},
-		"sans certificat":  {addr, "iat-mode=0"},
-		"nom d'hôte (DNS)": {"localhost" + port, "cert=" + cert + ";iat-mode=0"},
+		"autre pont":       {other, "cert=" + otherCert + ";iat-mode=0" + pm},
+		"autre certificat": {addr, "cert=" + otherCert + ";iat-mode=0" + pm},
+		"autre adresse":    {other, "cert=" + cert + ";iat-mode=0" + pm},
+		"autre réglage":    {addr, "cert=" + cert + ";iat-mode=1" + pm},
+		"argument en plus": {addr, "cert=" + cert + ";iat-mode=0;x=y" + pm},
+		"argument double":  {addr, "cert=" + cert + ";iat-mode=0;iat-mode=0" + pm},
+		"sans secret":      {addr, "cert=" + cert + ";iat-mode=0"},
+		"autre secret":     {addr, "cert=" + cert + ";iat-mode=0;pm=" + strings.Repeat("0", 32)},
+		"sans certificat":  {addr, "iat-mode=0" + pm},
+		"nom d'hôte (DNS)": {"localhost" + port, "cert=" + cert + ";iat-mode=0" + pm},
 	} {
 		if _, code := socks(t, r.socks, c[0], c[1]); code == 0 {
 			t.Errorf("%s : accepté", name)
 		}
 	}
-	if _, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0"); code != 0 {
+	if _, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0"+pm); code != 0 {
 		t.Error("le vrai pont est refusé ensuite")
 	}
 }
@@ -262,7 +267,7 @@ func TestItSaysNothingAndInheritsNothing(t *testing.T) {
 	addr, cert := startBridge(t, echo(t))
 	state := t.TempDir()
 	r := start(t, append(ptEnv(), "TOR_PT_STATE_LOCATION="+state), []*os.File{secret}, token(t, addr, cert, "0"))
-	if _, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0"); code != 0 {
+	if _, code := socks(t, r.socks, addr, "cert="+cert+";iat-mode=0"+pm); code != 0 {
 		t.Fatal(code)
 	}
 	if len(r.lines) != 3 || strings.Contains(strings.Join(r.lines, " "), cert) {
@@ -358,10 +363,10 @@ func TestTheFilterKeepsHostileCodeAwayFromTheVault(t *testing.T) {
 // Valeurs communes avec transport/src/tor.rs (`the_token_matches_the_helper`).
 func TestTokenMatchesTheCourier(t *testing.T) {
 	const cert = "ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw"
-	if got := token(t, "192.0.2.66:443", cert, "0"); got != "781065879b1284e3b71793256013b1614946eff36284cdb945db605098aa62ed" {
+	if got := token(t, "192.0.2.66:443", cert, "0"); got != "be1446a91c1acfbe0a0a583f173e31524e1e7a52aa92a35f20d1718b88994579" {
 		t.Error(got)
 	}
-	if got := token(t, "[2001:db8::42]:9001", cert, "1"); got != "5936f648570e668be634a4e50681394abcb520858a557fba7eb556d3e045bf50" {
+	if got := token(t, "[2001:db8::42]:9001", cert, "1"); got != "b7b6efec8d2a85ec9248329348b01953efd8ba3d74f281bf02e772d6a42d3118" {
 		t.Error(got)
 	}
 }

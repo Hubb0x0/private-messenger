@@ -529,7 +529,9 @@ Ce que la sauvegarde protège et ne protège pas :
   (« un pont connaît votre adresse IP »).
 - **Sur l'appareil** : les lignes sont dans un fichier du facteur scellé par le keystore (même clé que
   son état) ; elles ne sont ni journalisées ni réaffichées. Qui lit ce fichier avec les droits de
-  l'application apprend quels ponts sont utilisés.
+  l'application apprend quels ponts sont utilisés. Tor garde aussi leurs adresses (et le `cert` d'obfs4) **en clair**
+  dans son propre dossier pendant qu'ils servent ; ce dossier est effacé quand les ponts changent ou sont retirés
+  (RT-35). Effacer un fichier ne garantit pas que la mémoire du téléphone n'en garde aucune trace.
 - Ne change rien à ce que voient les relais de messagerie (règle F18, RT-15, RT-17 inchangés).
 - **Non vérifié** : aucune connexion réelle par un pont n'a été faite (ni ici, ni sur émulateur, ni sur
   téléphone) ; seuls l'analyse des lignes, la construction du client Arti hors ligne et le parcours du
@@ -554,11 +556,12 @@ dans l'APK ; Tor le lance dans un processus à part.
 | | Lire la mémoire du facteur, le déboguer ou lui envoyer un signal |
 
 - **Comment** : filtre seccomp en liste d'autorisation, posé avant toute lecture du réseau ; `NO_NEW_PRIVS` ; mémoire
-  non lisible par les autres processus ; aucun descripteur hérité. S'il ne peut pas se protéger, il s'arrête.
+  non lisible par les autres processus ; fichiers et connexions hérités fermés. S'il ne peut pas se protéger, il s'arrête.
 - **Ce qui reste** : même identifiant Android que l'application (Android ne donne d'identifiant isolé qu'à ses propres
   services) : la séparation repose sur le filtre. Il écoute sur un port local : une autre application du téléphone
-  peut voir que ce port est ouvert, donc deviner l'usage d'un pont obfs4 ; elle ne peut pas s'en servir sans l'un des
-  jetons aléatoires des ponts.
+  peut voir que ce port est ouvert, donc deviner l'usage d'un pont obfs4 ; elle ne peut ni s'en servir ni vérifier
+  quel pont est utilisé, même en connaissant la ligne du pont : il lui manque un secret tiré au hasard à
+  l'installation. En ouvrant sans cesse des connexions, elle peut encore gêner Tor : panne, jamais connexion directe.
 - **Non vérifié** : lancement et filtre sur un vrai téléphone ; vrai pont public. L'essai de bout en bout utilise le
   vrai Tor (Arti), le vrai programme et un vrai serveur obfs4, tous sur cette machine.
 

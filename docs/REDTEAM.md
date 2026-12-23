@@ -43,6 +43,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
 | RT-28 | Programme obfs4 compromis : lire les fichiers de l'application, lancer un programme, attaquer le facteur | haute si possible | bloqué (15 attaques possibles sans le filtre, 0 avec) | `bridge-helper/main_test.go`, `transport/tests/obfs4.rs` |
+| RT-35 | Relecture indépendante des ponts obfs4 : signal à un autre processus malgré le filtre, programme jamais arrêté, port local, ponts en clair | moyenne | corrigé | `bridge-helper/isolation_test.go`, `transport/tests/obfs4.rs::rt35_*` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
@@ -734,7 +735,7 @@ montré la perte. Présent aussi sans ce module.
 - **Attaque** (`bridge-helper/main_test.go`) : le programme, une fois protégé, essaie lui-même d'ouvrir un fichier,
   d'en créer un, de lancer un programme, de créer un processus, d'ouvrir une prise UNIX, UDP ou netlink, d'écouter,
   de déboguer ou de tuer un autre processus, d'obtenir de la mémoire exécutable… **Sans** le filtre, 15 de ces
-  attaques réussissent (vu en échec) ; **avec**, aucune.
+  attaques réussissent (vu en échec) ; **avec**, aucune. Il en manquait une seizième, trouvée par la relecture (RT-35).
 - **Repli** (`transport/tests/obfs4.rs`) : un espion local note toutes les connexions pendant que le vrai client Tor
   démarre par un pont obfs4. Seul le pont est joint. Programme absent ou pont muet : aucune connexion du tout.
 - **Défaut trouvé en route** : compilé avec le C du système, le filtre pouvait tuer le programme au hasard au démarrage
@@ -742,6 +743,24 @@ montré la perte. Présent aussi sans ce module.
   300 démarrages sur 300 réussis.
 - **Reste** : une connexion TCP vers une adresse choisie par l'attaquant reste possible (il révèle ainsi l'IP) ; port
   local visible des autres applications ; jamais essayé sur un vrai téléphone.
+
+### RT-35 — Relecture indépendante des ponts obfs4 (moyenne au plus, corrigé)
+
+Relecture du 2026-12-23 par un relecteur qui n'a pas écrit le code. Aucune connexion directe trouvée, y compris quand le
+programme est tué en marche. Chaque point a un test, vu en échec avant la correction.
+
+| Gravité | Trouvaille | Correction |
+|---|---|---|
+| moyenne | Malgré le filtre, un programme compromis pouvait faire **tuer** le facteur par le noyau (`fcntl` : propriétaire et signal d'une prise). Ni lecture ni clé. | `fcntl` limité à cinq commandes sans effet hors du programme |
+| moyenne | Ponts retirés ou changés : l'ancien programme restait en marche jusqu'à l'arrêt du facteur. | il écrit une ligne vide de sens toutes les 15 s quand Tor ne s'en sert plus ; Arti remarque l'abandon et le ferme |
+| basse | 32 connexions muettes d'une autre application privaient Tor du pont. | places à part pour les connexions sans pont désigné ; la plus ancienne cède |
+| basse | Connaître la ligne du pont suffisait pour se servir du port local, donc pour savoir quel pont est utilisé. | secret tiré au hasard à l'installation, inclus dans l'empreinte |
+| basse | Adresse et certificat du pont en clair dans l'état de Tor, même après leur retrait (ponts simples aussi). | dossier à part, effacé quand les ponts changent |
+| basse | Adresse IPv6 avec zone acceptée, jamais utilisable. | refusée à la saisie |
+
+**Reste** : une autre application peut encore gêner Tor en ouvrant sans cesse des connexions ; les ponts sont en clair
+pendant leur usage ; après la mort du programme, Arti peut mettre plusieurs minutes à le relancer (239 s vues une fois) ;
+filtre jamais essayé sur un vrai téléphone.
 
 ### RT-26 — Ponts illisibles : retour silencieux à une connexion directe (haute, corrigé)
 

@@ -289,9 +289,8 @@ Avec une vraie ligne obfs4 (par exemple demandée à `bridges.torproject.org` de
    processus de plus.
 2. Capture réseau : uniquement l'adresse du pont.
 3. `adb shell cat /proc/<pid>/status | grep -E "Seccomp|NoNewPrivs"` : `Seccomp: 2`, `NoNewPrivs: 1`.
-4. Retirer le pont : le processus disparaît. Forcer l'arrêt de l'application : il disparaît aussi.
+4. Retirer le pont : le processus disparaît en moins d'une minute après la relève suivante. Forcer l'arrêt de l'application : il disparaît aussi.
 5. Tuer le seul processus `pm_obfs4` : aucune connexion directe n'apparaît.
-5. Ligne obfs4 collée : refus avec message clair, rien ne change.
 
 ## 15. Ancienne copie du coffre (tout coder en local, B6)
 

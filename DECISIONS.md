@@ -2374,3 +2374,14 @@ les écritures ; aucun point d'entrée de test n'est ajouté au code.
 | `tor-ptmgr` et ses dépendances (option `pt-client` d'Arti) | voir `Cargo.lock` | MIT OU Apache-2.0 | lance et surveille le programme | écrire ce dialogue |
 
 `cargo audit` ne voit pas le Go : `govulncheck` et `go mod verify` font l'équivalent en CI.
+
+## Ponts obfs4 : corrections de la relecture (RT-35, 2026-12-23)
+
+- **Arrêt du programme** : une ligne écrite toutes les 15 s quand il ne sert plus, plutôt qu'un arrêt après un délai sans
+  connexion. Ce dernier l'arrêterait aussi pendant une panne de réseau, et Arti met parfois des minutes à le relancer.
+- **Dossier de Tor propre aux ponts**, au nom tiré au hasard. Coût : l'annuaire de Tor est téléchargé de nouveau à chaque
+  changement de ponts. Alternative écartée : retirer les seules lignes des ponts des fichiers d'Arti ; leur format n'est
+  pas une interface stable.
+- **Secret du port local** gardé dans ce dossier, pas recréé à chaque démarrage : Arti croirait sinon à un autre pont et
+  oublierait ses gardes. Il ne protège que contre les autres applications, qui ne lisent pas ce dossier.
+- L'empreinte d'un pont change de format (secret ajouté) : valeurs attendues des deux tests croisés recalculées.

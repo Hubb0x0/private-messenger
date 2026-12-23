@@ -564,7 +564,8 @@ Tor), dans son propre processus.
   fichiers nommés ainsi. Il vient de `bridge-helper/` (Go), est compilé avec l'application, et son empreinte est
   versionnée (`bridge-helper/arm64.sha256`) et vérifiée par la construction et par l'audit de l'APK. Il ne connaît
   que les ponts demandés, désignés par une empreinte, n'ouvre aucun fichier, n'écrit aucun journal et s'arrête
-  avec Tor. Les bibliothèques sont désormais extraites à l'installation (`useLegacyPackaging`) : Android n'exécute
+  avec Tor, ou peu après le retrait des ponts. Avec des ponts, Tor range son état dans un dossier à part, effacé
+  dès que les ponts changent (RT-35). Les bibliothèques sont désormais extraites à l'installation (`useLegacyPackaging`) : Android n'exécute
   un programme que depuis ce dossier, en lecture seule pour l'application.
 - **Ancienne copie du coffre annoncée à l'ouverture** (B6, RT-14 ; `VaultEpoch.kt`, liaisons
   `vault_epoch`, `touch_vault_epoch`, `advance_vault_epoch`) : le coffre porte une époque qui avance à

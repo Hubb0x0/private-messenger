@@ -7,7 +7,8 @@
 //!   délai (`STARTUP_TIMEOUT`) ; aucun abonné `tracing` n'est installé : Arti ne journalise
 //!   rien.
 //! - État d'Arti (gardes, cache d'annuaire public) dans les dossiers fournis, à placer dans le stockage
-//!   privé de l'application.
+//!   privé de l'application. Avec des ponts, dossiers à part, effacés dès que les ponts changent : Arti y
+//!   garde leurs adresses en clair.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -45,38 +46,107 @@ pub const MAX_BRIDGES_TEXT: usize = 4096;
 #[derive(Clone, Default)]
 pub struct Bridges {
     lines: Vec<BridgeConfigBuilder>,
-    /// Empreintes des ponts obfs4 (une par ligne), vide pour des ponts simples.
-    tokens: Vec<String>,
+    /// Ponts obfs4 (un par ligne), vide pour des ponts simples.
+    obfs4: Vec<Obfs4>,
+    /// Lignes retenues, pour reconnaître les mêmes ponts d'un démarrage à l'autre.
+    text: String,
+}
+
+/// Ce que le programme auxiliaire vérifie d'un pont obfs4.
+#[derive(Clone)]
+struct Obfs4 {
+    addr: SocketAddr,
+    cert: String,
+    iat: String,
 }
 
 /// Empreinte d'un pont obfs4, seule donnée passée en argument au programme auxiliaire : il ne joint que
-/// les ponts dont il a l'empreinte. Même calcul dans `bridge-helper/main.go`, `bridgeToken`.
-fn bridge_token(addr: SocketAddr, cert: &str, iat: &str) -> String {
+/// les ponts dont il a l'empreinte. `secret` est propre à l'installation : connaître la ligne du pont ne
+/// suffit pas à se servir du programme. Même calcul dans `bridge-helper/main.go`, `bridgeToken`.
+fn bridge_token(bridge: &Obfs4, secret: &str) -> String {
     use sha2::{Digest, Sha256};
-    use std::fmt::Write;
-    let ip = match addr.ip() {
+    let ip = match bridge.addr.ip() {
         IpAddr::V4(ip) => ip.to_ipv6_mapped(),
         IpAddr::V6(ip) => ip,
     };
     let mut h = Sha256::new();
     h.update(b"pm-obfs4/1\n");
     h.update(ip.octets());
-    h.update(addr.port().to_be_bytes());
-    h.update(cert);
+    h.update(bridge.addr.port().to_be_bytes());
+    h.update(&bridge.cert);
     h.update(b"\n");
-    h.update(iat);
-    h.finalize().iter().fold(String::new(), |mut out, b| {
+    h.update(&bridge.iat);
+    h.update(b"\n");
+    h.update(secret);
+    hex(&h.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out
     })
 }
 
+/// Fichier qui dit à quels ponts appartient un dossier : 16 octets au hasard, puis une empreinte des lignes.
+const OWNER_FILE: &str = "ponts";
+const SECRET_LEN: usize = 16;
+
+fn owner(secret: &[u8], text: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"pm-ponts/1\n");
+    h.update(secret);
+    h.update(text);
+    [secret, h.finalize().as_slice()].concat()
+}
+
+/// Dossier d'Arti pour ces ponts, et secret de l'installation pour le programme auxiliaire. Efface les
+/// dossiers de tous les autres ponts : Arti y écrit leurs adresses en clair (RT-35).
+///
+/// Chaque dossier a un nom au hasard : l'ancien client Tor, qui finit de s'arrêter en arrière-plan, ne peut
+/// pas réécrire d'anciennes adresses dans le nouveau.
+fn bridge_dir(root: &Path, bridges: &Bridges) -> NetResult<(PathBuf, String)> {
+    use std::fs;
+    let mut found = None;
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = entry.path();
+        let kept = fs::read(dir.join(OWNER_FILE)).ok().and_then(|bytes| {
+            let secret = bytes.get(..SECRET_LEN)?;
+            (found.is_none() && bytes == owner(secret, &bridges.text)).then(|| hex(secret))
+        });
+        match kept {
+            Some(secret) => found = Some((dir, secret)),
+            // Un échec laisse une trace, jamais une connexion directe ; nouvel essai au prochain démarrage.
+            None => drop(fs::remove_dir_all(&dir)),
+        }
+    }
+    if let Some(found) = found {
+        return Ok(found);
+    }
+    let secret: [u8; SECRET_LEN] = rand::random();
+    let dir = root.join(hex(&rand::random::<[u8; 8]>()));
+    let mut create = fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+    create.create(&dir).map_err(|_| NetError)?;
+    fs::write(dir.join(OWNER_FILE), owner(&secret, &bridges.text)).map_err(|_| NetError)?;
+    Ok((dir, hex(&secret)))
+}
+
 /// Lit `adresse:port empreinte cert=… iat-mode=…` (ce qui suit le mot `obfs4`) : exactement ces quatre
 /// éléments, dans cet ordre.
-fn obfs4_token(rest: &str) -> NetResult<String> {
+fn parse_obfs4(rest: &str) -> NetResult<Obfs4> {
     let mut words = rest.split_ascii_whitespace();
     let mut next = || words.next().ok_or(NetError);
-    let addr: SocketAddr = next()?.parse().map_err(|_| NetError)?;
+    let addr = next()?;
+    // Adresse avec zone (`fe80::1%5`) : le programme auxiliaire la refuserait toujours.
+    if addr.contains('%') {
+        return Err(NetError);
+    }
+    let addr: SocketAddr = addr.parse().map_err(|_| NetError)?;
     let _fingerprint = next()?;
     let cert = next()?.strip_prefix("cert=").ok_or(NetError)?;
     let iat = next()?.strip_prefix("iat-mode=").ok_or(NetError)?;
@@ -89,7 +159,11 @@ fn obfs4_token(rest: &str) -> NetResult<String> {
     {
         return Err(NetError);
     }
-    Ok(bridge_token(addr, cert, iat))
+    Ok(Obfs4 {
+        addr,
+        cert: cert.to_owned(),
+        iat: iat.to_owned(),
+    })
 }
 
 impl std::fmt::Debug for Bridges {
@@ -118,7 +192,7 @@ impl Bridges {
                 .unwrap_or(line)
                 .trim_start();
             if let Some(rest) = line.strip_prefix("obfs4 ") {
-                out.tokens.push(obfs4_token(rest)?);
+                out.obfs4.push(parse_obfs4(rest)?);
             } else if !line.starts_with(|c: char| c.is_ascii_digit() || c == '[') {
                 // Un pont simple commence par une adresse (un chiffre, ou `[` pour IPv6), jamais par
                 // un nom de transport.
@@ -126,8 +200,10 @@ impl Bridges {
             }
             out.lines
                 .push(line.parse::<BridgeConfigBuilder>().map_err(|_| NetError)?);
+            out.text.push_str(line);
+            out.text.push('\n');
         }
-        if !out.tokens.is_empty() && out.tokens.len() != out.lines.len() {
+        if !out.obfs4.is_empty() && out.obfs4.len() != out.lines.len() {
             return Err(NetError);
         }
         Ok(out)
@@ -135,7 +211,7 @@ impl Bridges {
 
     /// Vrai si ces ponts ont besoin du programme `pm-obfs4`.
     pub fn need_helper(&self) -> bool {
-        !self.tokens.is_empty()
+        !self.obfs4.is_empty()
     }
 
     /// Nombre de ponts.
@@ -156,6 +232,8 @@ pub struct TorDirs {
     pub state: PathBuf,
     /// Cache d'annuaire (consensus public).
     pub cache: PathBuf,
+    /// Dossier des ponts : remplace les deux précédents quand il y a des ponts, effacé sinon.
+    pub bridge_root: PathBuf,
     /// Ponts ; vide par défaut.
     pub bridges: Bridges,
     /// Programme `pm-obfs4` ; absent par défaut (les ponts obfs4 sont alors refusés).
@@ -163,11 +241,12 @@ pub struct TorDirs {
 }
 
 impl TorDirs {
-    /// `base/tor-state` et `base/tor-cache`.
+    /// `base/tor-state`, `base/tor-cache` et `base/tor-ponts`.
     pub fn under(base: &Path) -> Self {
         Self {
             state: base.join("tor-state"),
             cache: base.join("tor-cache"),
+            bridge_root: base.join("tor-ponts"),
             bridges: Bridges::default(),
             obfs4_helper: None,
         }
@@ -209,13 +288,25 @@ impl TorConnector {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let _guard = runtime.enter();
-        let mut builder = TorClientConfigBuilder::from_directories(&dirs.state, &dirs.cache);
+        let (state, cache, secret) = if dirs.bridges.is_empty() {
+            // Sans effet s'il n'existe pas ; s'il résiste, nouvel essai au prochain démarrage.
+            let _ = std::fs::remove_dir_all(&dirs.bridge_root);
+            (dirs.state.clone(), dirs.cache.clone(), String::new())
+        } else {
+            let (dir, secret) = bridge_dir(&dirs.bridge_root, &dirs.bridges)?;
+            (dir.join("tor-state"), dir.join("tor-cache"), secret)
+        };
+        let mut builder = TorClientConfigBuilder::from_directories(state, cache);
         if !dirs.bridges.is_empty() {
             // Ponts exigés : jamais de repli silencieux vers une connexion directe à Tor (c'est
             // justement ce que l'utilisateur veut cacher ou ce qui est bloqué).
             builder.bridges().enabled(BoolOrAuto::Explicit(true));
             for bridge in &dirs.bridges.lines {
-                builder.bridges().bridges().push(bridge.clone());
+                let mut bridge = bridge.clone();
+                if dirs.bridges.need_helper() {
+                    bridge.push_setting("pm", secret.clone());
+                }
+                builder.bridges().bridges().push(bridge);
             }
         }
         if dirs.bridges.need_helper() {
@@ -226,7 +317,13 @@ impl TorConnector {
             transport
                 .protocols(vec!["obfs4".parse().map_err(|_| NetError)?])
                 .path(CfgPath::new_literal(path))
-                .arguments(dirs.bridges.tokens.clone());
+                .arguments(
+                    dirs.bridges
+                        .obfs4
+                        .iter()
+                        .map(|b| bridge_token(b, &secret))
+                        .collect(),
+                );
             builder.bridges().transports().push(transport);
         }
         let config = builder.build().map_err(|_| NetError)?;
@@ -405,15 +502,23 @@ mod tests {
     /// Valeurs communes avec `bridge-helper/main_test.go` (`TestTokenMatchesTheCourier`).
     #[test]
     fn the_token_matches_the_helper() {
-        let v4 = bridge_token("192.0.2.66:443".parse().unwrap(), CERT, "0");
-        let v6 = bridge_token("[2001:db8::42]:9001".parse().unwrap(), CERT, "1");
+        let token = |addr: &str, iat: &str| {
+            let bridge = Obfs4 {
+                addr: addr.parse().unwrap(),
+                cert: CERT.to_owned(),
+                iat: iat.to_owned(),
+            };
+            bridge_token(&bridge, "0123456789abcdef0123456789abcdef")
+        };
+        let v4 = token("192.0.2.66:443", "0");
+        let v6 = token("[2001:db8::42]:9001", "1");
         assert_eq!(
             v4,
-            "781065879b1284e3b71793256013b1614946eff36284cdb945db605098aa62ed"
+            "be1446a91c1acfbe0a0a583f173e31524e1e7a52aa92a35f20d1718b88994579"
         );
         assert_eq!(
             v6,
-            "5936f648570e668be634a4e50681394abcb520858a557fba7eb556d3e045bf50"
+            "b7b6efec8d2a85ec9248329348b01953efd8ba3d74f281bf02e772d6a42d3118"
         );
     }
 
@@ -424,6 +529,20 @@ mod tests {
         let dirs = TorDirs::under(dir.path()).with_bridges(Bridges::parse(&good).unwrap());
         assert!(tor_link(&dirs).is_err());
         assert!(tor_link(&dirs.with_obfs4_helper(Some("/absent".into()))).is_ok());
+    }
+
+    /// Mêmes ponts : même dossier (les gardes restent). Autres ponts ou plus de pont : tout est effacé.
+    #[test]
+    fn bridge_state_is_kept_for_the_same_bridges_only() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("tor-ponts");
+        let (a, b) = (Bridges::parse(A).unwrap(), Bridges::parse(B).unwrap());
+        let first = bridge_dir(&root, &a).unwrap();
+        assert_eq!(first, bridge_dir(&root, &a).unwrap());
+        let second = bridge_dir(&root, &b).unwrap();
+        assert!(second.0.exists() && !first.0.exists() && first.1 != second.1);
+        tor_link(&TorDirs::under(base.path())).unwrap();
+        assert!(!root.exists());
     }
 
     #[test]
