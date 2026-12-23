@@ -65,7 +65,7 @@ class EnglishTest {
         rule.onNodeWithTag("mode-BALANCED").assertTextContains("Balanced")
         rule.onNodeWithTag("mode-FAST").assertTextContains("Fast")
         click("rhythm-done")
-        rule.onNodeWithText("Your first contact").assertExists()
+        rule.onNodeWithText("Show or scan a code").assertExists()
         click("tutorial-skip")
         rule.onNode(hasText("Chats") and isHeading()).assertExists()
         rule.onNodeWithTag("poll").assertContentDescriptionEquals("Collect")

@@ -2405,3 +2405,16 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   sections, trombone). Les étapes d'émulateur (`Steps.kt`) suivent le nouveau premier lancement ; elles compilent ici mais
   n'ont pas été jouées.
 - **Aucune dépendance ajoutée** : icônes et dessins sont des tracés écrits pour l'application.
+
+## Disposition d'après l'image des seize écrans (branche `claude/design`, 2026-12-23)
+
+- **Seule la disposition change** ; la liste des écarts, corrigés ou non, est dans `docs/ECARTS_IMAGE.md`.
+- **Bouton en bas sans être fixe** : sur un petit écran ou en grand texte, il défile avec le contenu. Fixe, il aurait caché
+  des avertissements.
+- **Pas de bouton « Oui, ils sont identiques »** : la vérification reste le scan du code, contrôlé par le téléphone.
+- **Nom du champ au-dessus** (phrase de passe, verrou) : l'indication reste dans le champ, transparente, pour TalkBack.
+- **Textes ajoutés** : « Étape n sur 4 », « Mes contacts ». « Étape n sur 3 » du tutoriel devient « Page n sur 3 », pour ne pas
+  confondre les deux. Le titre « Votre premier contact » disparaît : chaque page a déjà le sien.
+- **Tests adaptés, sans rien affaiblir** : le numéro de sécurité est contrôlé case par case (douze, dans l'ordre, entières) au lieu
+  d'un seul texte ; `ThemeTest` contrôle le nom écrit au-dessus quand celui du champ est transparent ; l'avis « photo lente » d'un groupe
+  est atteint en faisant défiler, la carte de photo étant plus haute ; le titre anglais du tutoriel est celui de la page.

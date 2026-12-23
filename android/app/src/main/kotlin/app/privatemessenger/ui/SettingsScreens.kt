@@ -48,7 +48,14 @@ internal fun SettingsScreen(model: AppModel) {
             ActionIcon(AppIcons.Lock, stringResource(R.string.contacts_lock), "lock") { model.lock() }
         }
         Page {
+            ActionCard(AppIcons.Qr, stringResource(R.string.tutorial_show), "settings-code", enabled = !model.busy) { model.invite() }
             Column {
+                MenuRow(AppIcons.Clock, stringResource(R.string.settings_rhythm_title), "rhythm-open", stringResource(R.string.settings_rhythm_state, modeLabel(s.mode)), "rhythm-state") {
+                    model.show(Screen.Rhythm(first = false))
+                }
+                MenuRow(AppIcons.Chats, stringResource(R.string.settings_messages), "section-messages", stringResource(R.string.settings_messages_text)) {
+                    model.show(Screen.SettingsPage(SettingsSection.MESSAGES))
+                }
                 MenuRow(AppIcons.Lock, stringResource(R.string.settings_security), "section-security", stringResource(R.string.settings_security_text)) {
                     model.show(Screen.SettingsPage(SettingsSection.SECURITY))
                 }
@@ -59,15 +66,6 @@ internal fun SettingsScreen(model: AppModel) {
                     if (s.relayWarning) stringResource(R.string.settings_relays_one) else stringResource(R.string.settings_relays_count, s.relays.size),
                     alert = s.relayWarning,
                 ) { model.show(Screen.SettingsPage(SettingsSection.RELAYS)) }
-                MenuRow(AppIcons.Clock, stringResource(R.string.settings_rhythm_title), "rhythm-open", stringResource(R.string.settings_rhythm_state, modeLabel(s.mode)), "rhythm-state") {
-                    model.show(Screen.Rhythm(first = false))
-                }
-                MenuRow(AppIcons.Chats, stringResource(R.string.settings_messages), "section-messages", stringResource(R.string.settings_messages_text)) {
-                    model.show(Screen.SettingsPage(SettingsSection.MESSAGES))
-                }
-                MenuRow(AppIcons.Refresh, stringResource(R.string.settings_queues), "section-queues", stringResource(R.string.settings_queues_text)) {
-                    model.show(Screen.SettingsPage(SettingsSection.QUEUES))
-                }
                 MenuRow(
                     AppIcons.Bell,
                     stringResource(R.string.settings_wake_title),
@@ -79,6 +77,9 @@ internal fun SettingsScreen(model: AppModel) {
                     },
                     "wake-state",
                 ) { model.show(Screen.Wake) }
+                MenuRow(AppIcons.Refresh, stringResource(R.string.settings_queues), "section-queues", stringResource(R.string.settings_queues_text)) {
+                    model.show(Screen.SettingsPage(SettingsSection.QUEUES))
+                }
                 MenuRow(AppIcons.Network, stringResource(R.string.bridges_title), "section-bridges", bridgesState(model), alert = model.bridgeCount == SavedBridges.BLOCKED) {
                     model.show(Screen.SettingsPage(SettingsSection.BRIDGES))
                 }

@@ -225,14 +225,21 @@ class DesignTest {
         nav.onboard(PASS, RELAY)
         val alice = contact("Alice")
         rule.runOnUiThread { model.show(Screen.Safety(alice)) }
-        val node = rule.onNodeWithTag("digits").performScrollTo()
-        val layouts = mutableListOf<TextLayoutResult>()
-        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
-        assertEquals("0123456789".repeat(6), layout.layoutInput.text.text.filter(Char::isDigit))
-        assertFalse("numéro coupé en bas", layout.didOverflowHeight)
-        for (l in 0 until layout.lineCount) assertTrue("ligne $l coupée", layout.getLineRight(l) - layout.getLineLeft(l) <= layout.size.width + 1f)
-        assertFalse((0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        rule.onNodeWithTag("digits").performScrollTo()
+        val tiles = rule.onAllNodes(androidx.compose.ui.test.hasTestTag("digits-tile"), useUnmergedTree = true)
+        val width = rule.activity.window.decorView.width
+        val seen = StringBuilder()
+        for (i in 0 until tiles.fetchSemanticsNodes().size) {
+            val bounds = tiles[i].performScrollTo().fetchSemanticsNode().boundsInRoot
+            assertTrue("case $i hors de l'écran", bounds.left >= 0f && bounds.right <= width)
+            val layouts = mutableListOf<TextLayoutResult>()
+            tiles[i].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            seen.append(layout.layoutInput.text.text)
+            assertEquals("case $i sur une ligne", 1, layout.lineCount)
+            assertFalse("case $i coupée", layout.didOverflowHeight || layout.didOverflowWidth || layout.isLineEllipsized(0))
+        }
+        assertEquals("0123456789".repeat(6), seen.toString())
     }
 
     @Test
@@ -289,6 +296,118 @@ class DesignTest {
         click("accept")
         assertTrue(nav.present("contact-name-label"))
         assertFalse(nav.present("invite-input-label"))
+    }
+
+    // --- Disposition (image des seize écrans) ---
+
+    private fun box(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    /** Le bouton principal est en bas de l'écran quand il y a la place, jamais au milieu. */
+    private fun atTheBottom(tag: String) {
+        val height = rule.activity.window.decorView.height
+        assertTrue("$tag : ${box(tag).bottom} sur $height", box(tag).bottom > height * 0.9f && box(tag).bottom <= height)
+    }
+
+    @Test
+    fun the_main_button_is_at_the_bottom_of_each_first_screen() {
+        for (tag in listOf("welcome-next", "relay-intro-next")) {
+            atTheBottom(tag)
+            click(tag)
+        }
+        atTheBottom("passphrase-next")
+        assertTrue("le titre du champ est au-dessus", box("passphrase-label").bottom <= box("passphrase-next").top)
+        nav.onboard(PASS, RELAY)
+        click("lock")
+        atTheBottom("unlock")
+        assertTrue(nav.present("passphrase-label"))
+    }
+
+    /** Petit écran, texte doublé : le bouton du bas ne cache rien, on l'atteint en faisant défiler. */
+    @Test
+    @Config(qualifiers = "fr-w320dp-h568dp", fontScale = 2f)
+    fun nothing_is_hidden_behind_the_bottom_button_on_a_small_phone() {
+        click("welcome-next")
+        click("relay-intro-next")
+        rule.onNodeWithTag("screen-lock-warning").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("passphrase-next").performScrollTo().assertIsDisplayed()
+        assertTrue(box("screen-lock-warning").bottom <= box("passphrase-next").top)
+        // Une indication trop longue est écrite au-dessus du champ, jamais dessus.
+        nav.onboard(PASS, RELAY)
+        val at = IntArray(2)
+        rule.onNodeWithTag("search-label", useUnmergedTree = true).performScrollTo()
+        nav.field("search").getLocationInWindow(at)
+        assertTrue(rule.onNodeWithTag("search-label", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow.bottom <= at[1])
+    }
+
+    @Test
+    fun the_four_steps_are_shown_and_the_arrow_goes_back() {
+        click("welcome-next")
+        assertFalse(nav.present("progress"))
+        click("relay-intro-next")
+        rule.onNodeWithTag("progress").assertContentDescriptionEquals("Étape 1 sur 4")
+        click("back")
+        assertTrue(nav.present("relay-intro-next"))
+        click("relay-intro-next")
+        nav.type("passphrase", PASS)
+        nav.type("confirm", PASS)
+        click("passphrase-next")
+        rule.onNodeWithTag("progress").assertContentDescriptionEquals("Étape 2 sur 4")
+        nav.type("relay", RELAY)
+        click("create")
+        rule.onNodeWithTag("progress").assertContentDescriptionEquals("Étape 3 sur 4")
+        click("rhythm-done")
+        rule.onNodeWithTag("progress").assertContentDescriptionEquals("Étape 4 sur 4")
+    }
+
+    @Test
+    fun the_safety_number_is_laid_out_in_three_columns_read_line_by_line() {
+        nav.onboard(PASS, RELAY)
+        val alice = contact("Alice")
+        rule.runOnUiThread { model.show(Screen.Safety(alice)) }
+        rule.waitForIdle()
+        val tiles = rule.onAllNodes(androidx.compose.ui.test.hasTestTag("digits-tile"), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+        assertEquals(12, tiles.size)
+        for ((i, t) in tiles.withIndex()) {
+            assertEquals("colonne de $i", tiles[i % 3].left, t.left, 1f)
+            assertEquals("ligne de $i", tiles[i - i % 3].top, t.top, 1f)
+        }
+        assertTrue(tiles[0].right < tiles[1].left && tiles[0].bottom < tiles[3].top)
+    }
+
+    @Test
+    fun the_paper_clip_is_inside_the_field_and_the_time_beside_a_short_message() {
+        nav.onboard(PASS, RELAY)
+        val alice = contact("Alice")
+        receive(alice, "oui")
+        receive(alice, "un texte bien plus long ".repeat(4).trim())
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        val field = box("composer-field")
+        val clip = box("attach")
+        assertTrue("dedans", clip.left >= field.left && clip.right <= field.right && clip.top >= field.top && clip.bottom <= field.bottom)
+        assertTrue("à droite", clip.center.x > field.center.x)
+        assertTrue("micro à côté", box("voice-record").left >= field.right)
+        val texts = rule.onAllNodes(androidx.compose.ui.test.hasTestTag("message-text"), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+        val times = rule.onAllNodes(androidx.compose.ui.test.hasTestTag("message-time"), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+        assertTrue("sur la même ligne", times[0].left >= texts[0].right && times[0].top < texts[0].bottom)
+        for (i in 0..1) assertTrue("jamais l'un sur l'autre", times[i].bottom > texts[i].top)
+    }
+
+    @Test
+    fun contacts_and_settings_start_with_the_code_and_their_actions() {
+        nav.onboard(PASS, RELAY)
+        contact("Alice")
+        click("tab-contacts")
+        val rows = listOf("invite", "accept", "contacts-group", "contact-Alice").map { box(it).top }
+        assertEquals(rows.sorted(), rows)
+        click("contacts-group")
+        rule.onNodeWithTag("groups-less-discreet").assertIsDisplayed()
+        assertTrue(nav.present("group-create"))
+        click("settings")
+        val order = listOf("settings-code", "rhythm-open", "section-messages", "section-security", "section-relays", "wake-open").map { box(it).top }
+        assertEquals(order.sorted(), order)
+        click("settings-code")
+        assertTrue(model.screen is Screen.Invite)
     }
 
     private fun contrast(a: Color, b: Color): Float {

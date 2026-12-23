@@ -174,7 +174,9 @@ internal fun ChatsScreen(model: AppModel) {
                         ThreatBanner(model)
                         BatteryBanner(model)
                         val search = remember { FieldHandle() }
-                        IncognitoField(search, stringResource(R.string.chats_search_hint), "search") { model.searchFor(it.toString()) }
+                        IncognitoField(search, stringResource(R.string.chats_search_hint), "search", icon = AppIcons.Search, round = true) {
+                            model.searchFor(it.toString())
+                        }
                         Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Filter(model, ChatFilter.ALL, R.string.filter_all, "filter-all")
                             Filter(model, ChatFilter.UNREAD, R.string.filter_unread, "filter-unread")
@@ -250,6 +252,7 @@ private fun Filter(model: AppModel, value: ChatFilter, label: Int, tag: String) 
         selected = selected,
         onClick = { model.selectFilter(value) },
         label = { Text(stringResource(label)) },
+        shape = CircleShape,
         modifier = Modifier.heightIn(min = TOUCH).testTag(tag),
     )
 }
@@ -376,11 +379,14 @@ internal fun trustText(contact: ContactView): String {
 @Composable
 private fun TrustLine(contact: ContactView) {
     val colors = MaterialTheme.colorScheme
-    Text(
-        trustText(contact),
-        style = MaterialTheme.typography.bodySmall,
-        color = if (contact.identityChanged) colors.error else colors.onSurfaceVariant,
-    )
+    val ink = if (contact.identityChanged) colors.error else colors.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Le bouclier coché dit « vérifié », et rien d'autre.
+        if (contact.verified && !contact.identityChanged) {
+            Icon(AppIcons.ShieldVerified, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
+        }
+        Text(trustText(contact), style = MaterialTheme.typography.bodySmall, color = ink)
+    }
 }
 
 @Composable
@@ -391,13 +397,23 @@ internal fun ContactsScreen(model: AppModel) {
         }
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "head") {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MainButton(stringResource(R.string.contacts_invite), "invite", enabled = !model.busy) { model.invite() }
-                    SideButton(stringResource(R.string.contacts_accept_invitation), "accept") { model.show(Screen.Accept) }
-                    if (model.pending > 0) Hint(stringResource(R.string.contacts_pending, model.pending))
+                Column {
+                    ActionRow(AppIcons.Qr, stringResource(R.string.contacts_invite), "invite", enabled = !model.busy) { model.invite() }
+                    ActionRow(AppIcons.Scan, stringResource(R.string.contacts_accept_invitation), "accept") { model.show(Screen.Accept) }
+                    // Mène à la liste des groupes : l'avertissement « moins discrets » y est lu avant de créer.
+                    ActionRow(AppIcons.Contacts, stringResource(R.string.groups_create), "contacts-group") {
+                        model.selectFilter(ChatFilter.GROUPS)
+                        model.show(Screen.Chats)
+                    }
+                    if (model.pending > 0) {
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Hint(stringResource(R.string.contacts_pending, model.pending)) }
+                    }
                 }
             }
             items(model.introductions, key = { "intro-" + it.id }) { intro -> IntroductionRow(model, intro) }
+            if (model.contacts.isNotEmpty()) {
+                item(key = "mine") { Box(Modifier.padding(horizontal = 16.dp)) { Section(stringResource(R.string.contacts_mine)) } }
+            }
             items(model.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { contact ->
                 ListRow(contact.name, "contact-${contact.name}", onClick = { model.show(Screen.Conversation(contact.id)) }) { TrustLine(contact) }
             }

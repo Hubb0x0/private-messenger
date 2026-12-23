@@ -43,6 +43,7 @@
     <string name="contacts_courier_starting">Facteur : démarrage…</string>
     <string name="contacts_courier_active">Facteur : actif (dépôts et relèves par Tor)</string>
     <string name="contacts_courier_unreachable">Facteur : injoignable</string>
+    <string name="contacts_mine">Mes contacts</string>
     <string name="contacts_invite">Inviter</string>
     <string name="contacts_accept_invitation">Accepter une invitation</string>
     <string name="contacts_pending">Invitations en attente de réponse : %1$d</string>
@@ -436,8 +437,8 @@
     <string name="battery_text">Android arrête les applications en veille. Sans exemption, vos messages ne partent et n\'arrivent que lorsque l\'application est ouverte. L\'exemption augmente un peu la consommation de batterie.</string>
     <string name="battery_granted">Exemption accordée.</string>
     <string name="battery_later">Continuer sans l\'exemption</string>
-    <string name="tutorial_title">Votre premier contact</string>
-    <string name="tutorial_page">Étape %1$d sur %2$d</string>
+    <string name="tutorial_page">Page %1$d sur %2$d</string>
+    <string name="progress_step">Étape %1$d sur %2$d</string>
     <string name="tutorial_skip">Passer</string>
     <string name="tutorial_next">Suivant</string>
     <string name="tutorial_done">Terminer</string>

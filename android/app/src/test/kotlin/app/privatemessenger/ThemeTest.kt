@@ -59,7 +59,14 @@ class ThemeTest {
                     assertTrue("$tag, $what : contraste $c", c >= min)
                 }
                 atLeast(4.5f, "texte", Color(field.currentTextColor))
-                atLeast(4.5f, "indication", Color(field.currentHintTextColor))
+                val hint = Color(field.currentHintTextColor)
+                if (hint.alpha == 0f) {
+                    // Le nom du champ est écrit au-dessus, dans la couleur du texte ; dedans il ne sert qu'à TalkBack.
+                    assertTrue("$tag : nom au-dessus", nav.present("$tag-label"))
+                    atLeast(4.5f, "nom du champ", colors.onSurface)
+                } else {
+                    atLeast(4.5f, "indication", hint)
+                }
                 atLeast(4.5f, "texte sélectionné", Color(field.currentTextColor), Color(field.highlightColor).compositeOver(ground))
                 atLeast(3f, "curseur et poignées", field.themeColor(android.R.attr.colorAccent))
             }

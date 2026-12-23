@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,9 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,7 +56,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +71,7 @@ import uniffi.pm_ffi.Content
 import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.QuoteView
 import uniffi.pm_ffi.QuotedContent
+import kotlin.math.ceil
 
 @Composable
 internal fun ConversationScreen(model: AppModel, contactId: String) {
@@ -384,8 +390,18 @@ private fun MessageBubble(
                     Text(sender, color = colors.primary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                 }
                 message.quote?.let { Quote(it) }
+                val time: @Composable () -> Unit = {
+                    Text(
+                        message.expiresAt?.let { stringResource(R.string.conversation_time_expires, clockTime(message.at.toLong()), time(it.toLong())) }
+                            ?: clockTime(message.at.toLong()),
+                        style = MaterialTheme.typography.labelSmall,
+                        // Sur la bulle envoyée, la couleur secondaire manquerait de contraste en mode sombre.
+                        color = if (message.outgoing) colors.onSurface else colors.onSurfaceVariant,
+                        modifier = Modifier.testTag("message-time"),
+                    )
+                }
                 when (val c = message.content) {
-                    is Content.Text -> Text(c.text, color = colors.onSurface)
+                    is Content.Text -> TimedText(c.text, Modifier.align(Alignment.End), time)
                     is Content.EphemeralTimer -> Text(
                         if (c.seconds == 0u) stringResource(R.string.conversation_ephemeral_disabled)
                         else stringResource(R.string.conversation_ephemeral_set, duration(c.seconds.toLong())),
@@ -403,14 +419,7 @@ private fun MessageBubble(
                         }
                     }
                 }
-                Text(
-                    message.expiresAt?.let { stringResource(R.string.conversation_time_expires, clockTime(message.at.toLong()), time(it.toLong())) }
-                        ?: clockTime(message.at.toLong()),
-                    style = MaterialTheme.typography.labelSmall,
-                    // Sur la bulle envoyée, la couleur secondaire manquerait de contraste en mode sombre.
-                    color = if (message.outgoing) colors.onSurface else colors.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.End).testTag("message-time"),
-                )
+                if (message.content !is Content.Text) Box(Modifier.align(Alignment.End)) { time() }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (replyable(message)) {
@@ -430,6 +439,36 @@ private fun MessageBubble(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Texte d'un message, puis son heure : au bout de la dernière ligne si elle y tient, sinon dessous, à droite. */
+@Composable
+private fun TimedText(text: String, modifier: Modifier, time: @Composable () -> Unit) {
+    // Rempli pendant la mesure du texte, lu juste après dans la même mesure : pas un état Compose.
+    val lines = remember { arrayOfNulls<TextLayoutResult>(1) }
+    Layout(
+        content = {
+            Text(text, Modifier.testTag("message-text"), color = MaterialTheme.colorScheme.onSurface, onTextLayout = { lines[0] = it })
+            time()
+        },
+        modifier = modifier,
+    ) { parts, limits ->
+        val loose = limits.copy(minWidth = 0, minHeight = 0)
+        val body = parts[0].measure(loose)
+        val hour = parts[1].measure(loose)
+        val last = lines[0]?.takeIf { it.lineCount > 0 }
+        val gap = 8.dp.roundToPx()
+        // Texte de droite à gauche : la place libre est de l'autre côté, l'heure va dessous.
+        val fits = last != null && last.getParagraphDirection(maxOf(0, last.layoutInput.text.length - 1)) == ResolvedTextDirection.Ltr
+        val beside = if (fits) ceil(last.getLineRight(last.lineCount - 1)).toInt() + gap + hour.width else Int.MAX_VALUE
+        val inline = beside <= limits.maxWidth
+        val width = maxOf(limits.minWidth, body.width, if (inline) beside else hour.width)
+        val height = if (inline) maxOf(body.height, hour.height) else body.height + hour.height + 4.dp.roundToPx()
+        layout(width, height) {
+            body.placeRelative(0, 0)
+            hour.placeRelative(width - hour.width, height - hour.height)
         }
     }
 }
@@ -523,6 +562,27 @@ private fun OpenRow(icon: ImageVector, text: String, tag: String, onMenu: () -> 
     }
 }
 
+/** Photo reçue, pas encore ouverte : une carte à toucher. L'appui long va au menu, comme pour [OpenRow]. */
+@Composable
+private fun PhotoCard(text: String, onMenu: () -> Unit, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .width(240.dp)
+            .heightIn(min = 140.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.primaryContainer)
+            .combinedClickable(onLongClick = onMenu, onClick = onClick)
+            .testTag("image-open")
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+    ) {
+        Icon(AppIcons.Photo, contentDescription = null, tint = colors.primary, modifier = Modifier.size(32.dp))
+        Text(text, color = colors.primary, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    }
+}
+
 /**
  * Pièce jointe. Une image n'est **jamais affichée d'office** : l'utilisateur la touche pour l'ouvrir, et
  * elle est alors décodée dans le processus isolé (`AppModel.openImage`). Ce fichier ne décode rien.
@@ -547,7 +607,7 @@ private fun AttachmentView(
                     modifier = Modifier.width(240.dp).testTag("image-opened"),
                 )
             } else {
-                OpenRow(AppIcons.Photo, stringResource(R.string.conversation_photo_open, c.data.size / 1024 + 1), "image-open", onMenu, onOpen)
+                PhotoCard(stringResource(R.string.conversation_photo_open, c.data.size / 1024 + 1), onMenu, onOpen)
             }
         AttachmentType.VOICE -> {
             // Message vocal : rien n'est décodé avant l'appui ; pas d'enregistrement dans un fichier (le
@@ -615,7 +675,7 @@ private fun ViewOnceNotice(model: AppModel) {
 }
 
 /**
- * Saisie : trombone, champ incognito, puis micro ou « Envoyer ». Le micro laisse la place à « Envoyer » dès
+ * Saisie : champ incognito avec le trombone dedans, à droite, puis micro ou « Envoyer ». Le micro laisse la place à « Envoyer » dès
  * qu'un texte est écrit ; sans vocaux (réglage ou téléphone), « Envoyer » est toujours là.
  */
 @Composable
@@ -635,25 +695,25 @@ private fun Composer(
     var written by remember { mutableStateOf(false) }
     var attaching by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-        Box {
-            ActionIcon(AppIcons.Attach, stringResource(R.string.conversation_attach_menu), "attach", enabled = !model.recording) { attaching = true }
-            DropdownMenu(expanded = attaching, onDismissRequest = { attaching = false }) {
-                DropdownMenuItem(
-                    text = { Text(attachLabel) },
-                    leadingIcon = { Icon(AppIcons.File, contentDescription = null) },
-                    onClick = { attaching = false; onAttach() },
-                    modifier = Modifier.testTag(attachTag),
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(if (model.viewOnce) R.string.conversation_view_once_yes else R.string.conversation_view_once_no)) },
-                    leadingIcon = { Icon(AppIcons.Once, contentDescription = null) },
-                    onClick = { attaching = false; model.toggleViewOnce() },
-                    modifier = Modifier.testTag("view-once-toggle"),
-                )
+        Box(Modifier.weight(1f).testTag("composer-field"), contentAlignment = Alignment.BottomEnd) {
+            IncognitoField(input, hint, fieldTag, multiLine = true, roomEnd = 36.dp) { written = it.isNotBlank() }
+            Box {
+                ActionIcon(AppIcons.Attach, stringResource(R.string.conversation_attach_menu), "attach", enabled = !model.recording) { attaching = true }
+                DropdownMenu(expanded = attaching, onDismissRequest = { attaching = false }) {
+                    DropdownMenuItem(
+                        text = { Text(attachLabel) },
+                        leadingIcon = { Icon(AppIcons.File, contentDescription = null) },
+                        onClick = { attaching = false; onAttach() },
+                        modifier = Modifier.testTag(attachTag),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (model.viewOnce) R.string.conversation_view_once_yes else R.string.conversation_view_once_no)) },
+                        leadingIcon = { Icon(AppIcons.Once, contentDescription = null) },
+                        onClick = { attaching = false; model.toggleViewOnce() },
+                        modifier = Modifier.testTag("view-once-toggle"),
+                    )
+                }
             }
-        }
-        Box(Modifier.weight(1f)) {
-            IncognitoField(input, hint, fieldTag, multiLine = true) { written = it.isNotBlank() }
         }
         Box(Modifier.padding(start = 6.dp)) {
             if (model.canRecord && mayRecord && !written) {

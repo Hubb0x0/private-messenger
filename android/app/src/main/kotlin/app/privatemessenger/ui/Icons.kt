@@ -52,6 +52,7 @@ internal object AppIcons {
     val Relay = icon("relay", "M4 5h16v6H4zM4 13h16v6H4zM7.5 8v.01M7.5 16v.01M11 8h5M11 16h5")
     val Phone = icon("phone", "M7.5 3h9v18h-9zM11 18h2")
     val Qr = icon("qr", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2M20 14v6h-6v-2")
+    val Scan = icon("scan", "M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4M4 12h16")
     val Archive = icon("archive", "M4 5h16v4H4zM5.5 9v10h13V9M10 13h4")
     val Bell = icon("bell", "M6 17h12l-1.5 -2.5V10a4.5 4.5 0 0 0 -9 0v4.5zM10.5 20h3")
     val Save = icon("save", "M12 4v10M8 10.5l4 4l4 -4M5 19h14")

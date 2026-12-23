@@ -481,7 +481,7 @@ class AppTest {
         assertTrue(state.histories[alice].isNullOrEmpty())
 
         click("safety")
-        rule.onNodeWithTag("digits").assertTextContains("01234 56789", substring = true)
+        rule.onNodeWithTag("digits").assertTextEquals(*"0123456789".repeat(6).chunked(5).toTypedArray())
         click("accept-key")
         assertFalse(state.contacts.single().identityChanged)
     }
@@ -1968,7 +1968,7 @@ class AppTest {
         val sent = state.groupMedia.single()
         assertFalse(String(sent, Charsets.ISO_8859_1).contains("GPS="))
         assertTrue(sent.size <= AppModel.GROUP_MEDIA_BYTES)
-        rule.onNodeWithTag("group-media-slow").assertIsDisplayed()
+        rule.onNodeWithTag("group-media-slow").performScrollTo().assertIsDisplayed()
 
         // Ni fichier, ni autre format d'image ; photo illisible : rien ne part.
         rule.runOnUiThread { model.sendGroupPhoto(id, "application/pdf", original) }

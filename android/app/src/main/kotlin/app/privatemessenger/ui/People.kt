@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.privatemessenger.AppModel
 import app.privatemessenger.QrPolicy
@@ -37,11 +43,14 @@ import uniffi.pm_ffi.Content
 @Composable
 internal fun InviteScreen(model: AppModel, link: String, fingerprint: String) {
     Column(Modifier.fillMaxSize()) {
-        TopBar(stringResource(R.string.invite_title), onBack = { model.back() })
+        StepBar({ model.back() })
         Page {
-            Text(stringResource(R.string.invite_explanation))
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                QrImage(link.toByteArray(Charsets.ISO_8859_1))
+            BigTitle(stringResource(R.string.invite_title))
+            Card {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    QrImage(link.toByteArray(Charsets.ISO_8859_1))
+                }
+                Text(stringResource(R.string.invite_explanation), Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             }
             if (fingerprint.isNotEmpty()) {
                 Section(stringResource(R.string.invite_own_fingerprint))
@@ -132,8 +141,9 @@ internal fun SafetyScreen(model: AppModel, contactId: String) {
     val contact = model.contacts.firstOrNull { it.id == contactId }
     var scanning by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(stringResource(R.string.safety_title), onBack = { model.back() }, subtitle = contact?.name)
+        StepBar({ model.back() })
         Page {
+            BigTitle(stringResource(R.string.safety_title))
             when {
                 contact?.identityChanged == true -> Notice(stringResource(R.string.safety_key_changed), "safety-state", alert = true)
                 contact?.verified == true -> Notice(stringResource(R.string.safety_verified), "safety-state", icon = AppIcons.ShieldVerified)
@@ -141,14 +151,14 @@ internal fun SafetyScreen(model: AppModel, contactId: String) {
             }
             Text(stringResource(R.string.safety_explanation, contact?.name ?: stringResource(R.string.safety_contact_default)))
             model.safety?.let { number ->
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    // Toujours les soixante chiffres : en grande police, les lignes se replient, rien n'est coupé.
-                    Text(
-                        number.digits.chunked(5).chunked(4).joinToString("\n") { it.joinToString(" ") },
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.testTag("digits"),
-                    )
+                Card {
+                    contact?.let {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(it.name, 40)
+                            Text(it.name, Modifier.padding(start = 12.dp), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Digits(number.digits)
                 }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { QrImage(number.qr) }
             }
@@ -167,6 +177,31 @@ internal fun SafetyScreen(model: AppModel, contactId: String) {
             }
             if (contact?.identityChanged == true) {
                 MainButton(stringResource(R.string.safety_accept_key), "accept-key") { model.acceptIdentityChange(contactId) }
+            }
+        }
+    }
+}
+
+/**
+ * Les soixante chiffres, toujours tous : douze cases de cinq, lues ligne par ligne. Trois colonnes, ou deux quand le
+ * texte est très agrandi ; chaque case garde ses cinq chiffres sur une ligne.
+ */
+@Composable
+private fun Digits(digits: String) {
+    val columns = if (largeFont()) 2 else 3
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("digits"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        digits.chunked(5).chunked(columns).forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                line.forEach { group ->
+                    Text(
+                        group,
+                        Modifier.weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)).padding(vertical = 10.dp).testTag("digits-tile"),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

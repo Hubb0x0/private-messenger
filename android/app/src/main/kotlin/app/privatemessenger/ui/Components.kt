@@ -2,9 +2,11 @@
 package app.privatemessenger.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,9 +35,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -145,15 +150,134 @@ internal fun TopBar(
 @Composable
 internal fun largeFont(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
-/** Contenu défilable, limité en largeur sur une tablette. */
+/**
+ * Contenu défilable, limité en largeur sur une tablette. [bottom] : boutons placés en bas de l'écran quand il
+ * y a la place ; sinon ils suivent le contenu et défilent avec lui (petit écran, grand texte), sans rien cacher.
+ */
 @Composable
-internal fun Page(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+internal fun Page(bottom: (@Composable ColumnScope.() -> Unit)? = null, center: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = READING).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            content = content,
-        )
+            Modifier.widthIn(max = READING).fillMaxSize().verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight).padding(20.dp),
+            verticalArrangement = if (bottom == null) Arrangement.Top else Arrangement.SpaceBetween,
+        ) {
+            // Contenu centré : une bande vide au-dessus équilibre celle qui précède les boutons.
+            if (center) Spacer(Modifier.height(1.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+            if (bottom != null) {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    content = bottom,
+                )
+            }
+        }
+    }
+}
+
+/** Haut d'une page de départ : retour, puis avancement ([step] sur quatre). Le titre est au centre, dans la page. */
+@Composable
+internal fun StepBar(onBack: () -> Unit, step: Int? = null) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 4.dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ActionIcon(AppIcons.Back, stringResource(R.string.common_back), "back", onClick = onBack)
+        Spacer(Modifier.weight(1f))
+        if (step != null) {
+            val text = stringResource(R.string.progress_step, step, STEPS)
+            Row(
+                Modifier.semantics { contentDescription = text }.testTag("progress"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (n in 1..STEPS) {
+                    Spacer(Modifier.size(if (n == step) 28.dp else 10.dp, 8.dp).background(if (n <= step) colors.primary else colors.outlineVariant, CircleShape))
+                }
+            }
+        }
+    }
+}
+
+/** Phrase de passe, relais, rythme, premier contact. */
+private const val STEPS = 4
+
+/** Grand titre au centre de la page. */
+@Composable
+internal fun BigTitle(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** Encadré clair. */
+@Composable
+internal fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
+}
+
+/** Carte qui se touche : icône à gauche, puis le geste. [main] : le geste conseillé, entouré. */
+@Composable
+internal fun ActionCard(icon: ImageVector, text: String, tag: String, enabled: Boolean = true, main: Boolean = false, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .background(colors.surfaceVariant, shape)
+            .then(if (main) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .clip(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .testTag(tag)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SquareIcon(icon, 40)
+        Text(text, Modifier.weight(1f).padding(start = 14.dp), color = if (enabled) colors.onSurface else colors.onSurfaceVariant, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** Icône dans un carré arrondi. */
+@Composable
+internal fun SquareIcon(icon: ImageVector, size: Int) {
+    Box(
+        Modifier.size(size.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape((size / 4).dp)),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size((size / 2).dp)) }
+}
+
+/** Bouton sans cadre, sous un bouton principal. */
+@Composable
+internal fun LinkButton(text: String, tag: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = TOUCH).testTag(tag)) {
+        Text(text, textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** Geste d'une liste : icône ronde pleine, puis le texte. */
+@Composable
+internal fun ActionRow(icon: ImageVector, text: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = colors.onPrimary)
+        }
+        Text(text, Modifier.weight(1f).padding(start = 14.dp), color = if (enabled) colors.onSurface else colors.onSurfaceVariant, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -321,7 +445,7 @@ internal fun SwitchRow(
     }
 }
 
-/** Ligne d'un sommaire : icône, titre, état, flèche. */
+/** Ligne d'un sommaire : icône, titre, état. */
 @Composable
 internal fun MenuRow(
     icon: ImageVector,
@@ -337,8 +461,8 @@ internal fun MenuRow(
         Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = onClick).testTag(tag).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundIcon(icon, 40)
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Icon(icon, contentDescription = null, tint = colors.onSurfaceVariant)
+        Column(Modifier.weight(1f).padding(start = 20.dp)) {
             Text(title, fontWeight = FontWeight.Medium)
             if (text != null) {
                 Text(
@@ -349,7 +473,6 @@ internal fun MenuRow(
                 )
             }
         }
-        Icon(AppIcons.Next, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }
 

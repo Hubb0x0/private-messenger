@@ -43,6 +43,7 @@
     <string name="contacts_courier_starting">Courier: starting…</string>
     <string name="contacts_courier_active">Courier: active (drop-offs and collections over Tor)</string>
     <string name="contacts_courier_unreachable">Courier: unreachable</string>
+    <string name="contacts_mine">My contacts</string>
     <string name="contacts_invite">Invite</string>
     <string name="contacts_accept_invitation">Accept an invitation</string>
     <string name="contacts_pending">Invitations awaiting a reply: %1$d</string>
@@ -436,8 +437,8 @@
     <string name="battery_text">Android stops apps while the phone sleeps. Without the exemption, your messages are only sent and received while the app is open. The exemption uses a little more battery.</string>
     <string name="battery_granted">Exemption granted.</string>
     <string name="battery_later">Continue without the exemption</string>
-    <string name="tutorial_title">Your first contact</string>
-    <string name="tutorial_page">Step %1$d of %2$d</string>
+    <string name="tutorial_page">Page %1$d of %2$d</string>
+    <string name="progress_step">Step %1$d of %2$d</string>
     <string name="tutorial_skip">Skip</string>
     <string name="tutorial_next">Next</string>
     <string name="tutorial_done">Finish</string>

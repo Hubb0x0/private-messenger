@@ -2044,3 +2044,19 @@ Vérifications (2026-12-23) :
   lecture : la marge blanche fait partie de l'image.
 - Compilés, non joués : les étapes d'émulateur (`Steps.kt`).
 - Non vérifié sur un vrai appareil : lecture par TalkBack, clavier, caméra, encoches et navigation par gestes, fluidité.
+
+## Disposition d'après l'image (branche `claude/design`)
+Statut : FAIT (vérifié en local ; CI et émulateur à faire)
+Plan :
+- **Existe déjà** : tous les écrans et toutes les fonctions.
+- **Manque** : la disposition de l'image, reçue le 2026-12-23.
+- **Proposition** : Kotlin et ressources seulement ; corriger la disposition, lister le reste sans y toucher.
+Risques sécurité : avertissement caché par un bouton fixe ; chiffres du numéro coupés ou mal ordonnés ; phrase de passe copiée
+entre deux étapes ; appui long sur une photo qui l'ouvrirait.
+Tests prévus : bouton en bas, avancement, douze cases, trombone et heure, contacts et réglages (`DesignTest`), 56 images × 5.
+
+Résultat : 587 tests Rust et 166 tests Android passent, 0 avertissement, audit, deny et semgrep propres, APK conforme. Six nouveaux
+tests de disposition, vus en échec avant le code. 56 images dans cinq formats relues.
+
+## Étude « horloge et coche » (docs/studies/HORLOGE_COCHE.md)
+Statut : à valider par le propriétaire ; aucun code.

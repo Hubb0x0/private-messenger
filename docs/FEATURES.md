@@ -848,6 +848,8 @@ de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dan
 Interface seulement : ni la cryptographie, ni le protocole, ni le relais ne changent. Aucune dépendance, permission ou
 connexion en plus. Police du système ; clair ou sombre selon le téléphone. Icônes dessinées pour l'application.
 
+- **Disposition** : celle de l'image du propriétaire ; écarts restants dans [ECARTS_IMAGE.md](ECARTS_IMAGE.md). Sur les premiers
+  écrans et au verrou, le bouton principal est en bas, ou suit le contenu et défile avec lui si l'écran est petit.
 - **Trois onglets** : Discussions, Contacts, Réglages. Les autres écrans ont une flèche de retour.
 - **Discussions** : conversations et groupes, du plus récent au plus ancien ; initiale, extrait du dernier message, heure,
   nombre de non lus ; filtres Toutes / Non lues / Groupes ; bouton + (inviter, accepter, créer un groupe).
@@ -863,5 +865,6 @@ connexion en plus. Police du système ; clair ou sombre selon le téléphone. Ic
 - **Tutoriel du premier contact** : trois pages, « Passer », et « Où en êtes-vous ? » qui montre l'avancement réel. Se
   revoit depuis Réglages → Aide.
 - **Réglages** rangés en sections : verrouillage et sécurité, vos relais, rythme, messages, files et trafic, réveils,
-  ponts Tor, sauvegarde, aide. Aucun réglage n'a disparu.
-- **Numéro de sécurité** : toujours les soixante chiffres. **QR codes** : noirs sur blanc, même en mode sombre.
+  ponts Tor, sauvegarde, aide. Aucun réglage n'a disparu. « Montrer mon code », en haut, crée une invitation, comme « Inviter ».
+- **Contacts** : trois gestes en haut ; « Créer un groupe » mène à la liste des groupes, où l'avertissement se lit d'abord.
+- **Numéro de sécurité** : toujours les soixante chiffres, en douze cases lues ligne par ligne. **QR codes** : noirs sur blanc, même en mode sombre.
