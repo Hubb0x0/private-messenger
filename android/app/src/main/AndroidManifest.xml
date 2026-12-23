@@ -57,7 +57,7 @@
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/AppTheme"
         tools:targetApi="36">
         <activity
             android:name=".MainActivity"

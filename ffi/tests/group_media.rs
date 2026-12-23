@@ -63,6 +63,7 @@ impl Phone {
                     self.courier.tick(now + wait).unwrap();
                     // Comme l'application : un blob n'est acquitté qu'une fois l'état enregistré.
                     self.courier.take_state().unwrap();
+                    self.courier.state_saved(true).unwrap();
                 }
                 _ => break,
             }

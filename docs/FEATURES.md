@@ -301,7 +301,8 @@ traduire vers `pm-core`. Objet `PrivateMessenger` (appels bloquants, sérialisé
   `decoy_pauses()` (pauses leurres du facteur, 0 par défaut, 3 au plus).
 - `CourierService` (processus `:facteur` seulement) : `new(dossier_tor, état, maintenant_ms)`,
   `handle(requête, maintenant_ms)`, `tick` (un échange par appel), `next_in_ms`, `collect_now` (réveil),
-  `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
+  `take_state` (état à chiffrer, sans horodatage ; à écrire avant le `tick` suivant), `state_saved(fait)` (écriture
+  réussie ou non : aucun message n'est acquitté sans cela, RT-37), `mode`, `inbox_len`, `expected_slots_per_hour` (mesures de
   debug). Seul détenteur du client Tor (`pm-transport`).
 - `measure_pow(bits, essais)` : temps moyen et maximal d'une preuve de travail calculée localement
   (1 à 22 bits, 1 à 100 essais, aucun réseau) ; utilisée uniquement par l'écran « Mesures (debug) ».
@@ -833,3 +834,10 @@ l'outil (Tamarin 1.10.0, Maude 3.5), aucun falsifié ; dont la preuve qu'une dem
 invitation (RT-22). Ce que le modèle représente, ce qu'il abstrait
 (libsignal est un canal authentifié idéal) et ce qu'il ne prouve pas : `formal/README.md`. Aucun code
 de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dans la CI.
+
+## Relais par QR code et thème clair (2026-12-23)
+
+- Champ du relais (premier écran, relais des invitations, autre relais) : une phrase d'explication et « Scanner le QR du
+  relais ». Même caméra et même processus isolé que les autres scans. Seule une adresse `<56 caractères>.onion:<port>`
+  est retenue ; elle est écrite dans le champ, jamais utilisée sans que l'utilisateur valide.
+- Les champs natifs prennent les couleurs de l'interface, en clair et en sombre.

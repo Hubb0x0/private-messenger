@@ -58,6 +58,7 @@ fuzz_target!(|data: &[u8]| {
         // Un enregistrement sur deux : les acquittements partent tantôt, tantôt non.
         if n % 2 == 0 {
             let _ = c.save();
+            c.saved(n % 4 == 0);
         }
         assert!(c.inbox_len() <= MAX_INBOX_TOTAL && c.pending_len() <= MAX_PENDING_TOTAL);
     }

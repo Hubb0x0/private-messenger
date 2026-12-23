@@ -379,7 +379,8 @@ impl CourierService {
     }
 
     /// État à enregistrer s'il a changé depuis le dernier appel (`None` sinon). Contient les graines
-    /// d'authentification : à chiffrer avant écriture. Aucun horodatage.
+    /// d'authentification : à chiffrer avant écriture. Aucun horodatage. L'appelant dit ensuite si
+    /// l'écriture a réussi ([`CourierService::state_saved`]).
     pub fn take_state(&self) -> Result<Option<Vec<u8>>> {
         let mut guard = self.lock()?;
         if !guard.courier.take_dirty() {
@@ -387,6 +388,13 @@ impl CourierService {
         }
         let saved = guard.courier.save().map_err(|_| MessengerError::Internal)?;
         Ok(Some(saved.to_vec()))
+    }
+
+    /// L'état rendu par le dernier [`CourierService::take_state`] est écrit sur le stockage, ou non. Tant
+    /// que ce n'est pas confirmé, aucun message qu'il contient n'est acquitté auprès du relais.
+    pub fn state_saved(&self, done: bool) -> Result<()> {
+        self.lock()?.courier.saved(done);
+        Ok(())
     }
 
     /// Rythme en vigueur (choisi par le processus principal avec la table).

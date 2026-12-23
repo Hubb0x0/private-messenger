@@ -161,10 +161,19 @@ enum Step {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PendingAck {
     blob_id: BlobId,
-    /// L'état contenant ce blob a été rendu à l'appelant pour enregistrement ([`Courier::save`]) : ce
-    /// n'est qu'ensuite que l'acquittement part, pour qu'un arrêt brutal ne perde jamais un blob que le
-    /// relais a déjà supprimé.
-    saved: bool,
+    step: AckStep,
+}
+
+/// Où en est l'enregistrement d'un blob reçu. L'acquittement ne part qu'à la dernière étape : un arrêt
+/// brutal ou un stockage plein ne fait jamais perdre un blob que le relais a déjà supprimé (RT-37).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AckStep {
+    /// Seulement en mémoire.
+    Held,
+    /// Dans l'état rendu à l'appelant ([`Courier::save`]), écriture pas encore confirmée.
+    Written,
+    /// Écriture confirmée ([`Courier::saved`]).
+    Saved,
 }
 
 /// Blobs relevés par un réveil ([`Courier::collect_now`]).
@@ -871,7 +880,9 @@ impl Courier {
         let held = self.inbox.get(id).map_or(0, VecDeque::len);
         let full = held >= MAX_INBOX_PER_QUEUE || self.inbox_len() >= MAX_INBOX_TOTAL;
         let pending = self.acks.get(id).copied();
-        let ack = pending.filter(|a| a.saved).map(|a| a.blob_id);
+        let ack = pending
+            .filter(|a| a.step == AckStep::Saved)
+            .map(|a| a.blob_id);
         let command = Command::Recv { recv_id: *id, ack };
         let response = net.request(&relay, command, Some(&key));
         if ack.is_some() && matches!(response, Ok(Response::Msg { .. } | Response::Empty)) {
@@ -900,7 +911,7 @@ impl Courier {
                     *id,
                     PendingAck {
                         blob_id,
-                        saved: false,
+                        step: AckStep::Held,
                     },
                 );
                 self.dirty = true;
@@ -1100,8 +1111,8 @@ impl Courier {
     /// État à enregistrer (table, blobs en attente, blobs relevés), **sans aucun horodatage**. Contient
     /// les graines : l'appelant le chiffre (clé du keystore matériel) avant de l'écrire.
     ///
-    /// L'appelant écrit cet état avant le prochain [`Courier::tick`] : les blobs qu'il contient seront
-    /// acquittés auprès du relais à la relève suivante, pas avant.
+    /// L'appelant écrit cet état avant le prochain [`Courier::tick`], puis dit si c'est fait
+    /// ([`Courier::saved`]) : les blobs qu'il contient ne sont acquittés auprès du relais qu'ensuite.
     pub fn save(&mut self) -> Decoded<Zeroizing<Vec<u8>>> {
         let mut w = Writer::default();
         w.u8(STATE_VERSION);
@@ -1109,9 +1120,23 @@ impl Courier {
         let out = Zeroizing::new(std::mem::take(&mut w.buf));
         written?;
         for a in self.acks.values_mut() {
-            a.saved = true;
+            if a.step == AckStep::Held {
+                a.step = AckStep::Written;
+            }
         }
         Ok(out)
+    }
+
+    /// L'état rendu par le dernier [`Courier::save`] est écrit sur le stockage (`done`), ou l'écriture a
+    /// échoué : il sera alors rendu de nouveau, et aucun blob qu'il contient n'est acquitté (RT-37).
+    pub fn saved(&mut self, done: bool) {
+        let step = if done { AckStep::Saved } else { AckStep::Held };
+        for a in self.acks.values_mut() {
+            if a.step == AckStep::Written {
+                a.step = step;
+            }
+        }
+        self.dirty |= !done;
     }
 
     fn write_state(&self, w: &mut Writer) -> Decoded<()> {
@@ -1241,7 +1266,7 @@ impl Courier {
             // Lu dans un état enregistré : l'acquittement peut partir dès la prochaine relève.
             let ack = PendingAck {
                 blob_id: r.blob_id()?,
-                saved: true,
+                step: AckStep::Saved,
             };
             if ack.blob_id.is_zero() || c.is_deleted(&id) || c.acks.insert(id, ack).is_some() {
                 return Err(Malformed);

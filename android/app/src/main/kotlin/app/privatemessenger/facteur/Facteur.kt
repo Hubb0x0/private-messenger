@@ -3,6 +3,11 @@ package app.privatemessenger.facteur
 
 import android.os.Binder
 import android.os.Parcel
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 
 /**
@@ -28,6 +33,9 @@ interface CourierEngine {
     /** État à enregistrer (après chaque créneau et chaque requête), `null` s'il n'y a rien à écrire. */
     fun takeState(): ByteArray?
 
+    /** L'état rendu par le dernier [takeState] est écrit, ou non (il sera alors rendu de nouveau). */
+    fun stateSaved(done: Boolean) = Unit
+
     /** Rythme « Rapide » (sans factices) : seul cas où une notification sans contenu est permise (A1). */
     fun fast(): Boolean
 
@@ -51,6 +59,54 @@ interface CourierEngine {
 
     /** Interdit tout usage du réseau jusqu'au prochain [setBridges] accepté. */
     fun blockNetwork() = Unit
+}
+
+/**
+ * Écrit l'état du facteur et dit au moteur si l'écriture a réussi : un message n'est acquitté auprès du
+ * relais qu'une fois l'état qui le contient sur le stockage. Écriture manquée (stockage plein, keystore) :
+ * rien n'est acquitté, et l'état est redemandé au passage suivant (RT-37).
+ */
+fun persistState(engine: CourierEngine, write: (ByteArray) -> Boolean) {
+    val bytes = engine.takeState() ?: return
+    var done = false
+    try {
+        done = write(bytes)
+    } finally {
+        bytes.fill(0)
+        engine.stateSaved(done)
+    }
+}
+
+/**
+ * Remplace le contenu de [file], et ne renvoie `true` qu'une fois les octets sur le stockage (`fsync`).
+ * `false` : l'écriture a échoué et l'ancien contenu est intact.
+ */
+fun replaceFile(file: File, bytes: ByteArray): Boolean {
+    val tmp = File(file.path + ".tmp")
+    try {
+        file.parentFile?.mkdirs()
+        FileOutputStream(tmp).use {
+            it.write(bytes)
+            it.fd.sync()
+        }
+    } catch (e: IOException) {
+        // Stockage plein : la place prise par l'écriture inachevée est rendue.
+        tmp.delete()
+        return false
+    }
+    if (!tmp.renameTo(file)) {
+        tmp.delete()
+        return false
+    }
+    // Le renommage lui-même, au mieux : certains systèmes de fichiers refusent de synchroniser un dossier.
+    file.parentFile?.let { dir ->
+        try {
+            FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        } catch (e: IOException) {
+            // Le contenu, lui, est déjà sur le stockage.
+        }
+    }
+    return true
 }
 
 /**

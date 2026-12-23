@@ -44,8 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,7 +153,7 @@ private fun RollbackDialog(model: AppModel, verdict: app.privatemessenger.EpochV
 /** Racine de l'interface. */
 @Composable
 fun App(model: AppModel) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+    MaterialTheme(colorScheme = appColors(isSystemInDarkTheme())) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 BackHandler(enabled = model.unlocked && model.screen != Screen.Contacts) { model.back() }
@@ -248,6 +246,28 @@ private fun Page(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+/**
+ * Adresse d'un relais : saisie, collée ou scannée (`<tag>-scan`). L'adresse scannée est seulement écrite dans
+ * le champ : l'utilisateur la voit, puis valide lui-même.
+ */
+@Composable
+private fun RelayField(model: AppModel, handle: FieldHandle, hint: String, tag: String, initial: String = "") {
+    var scanning by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        IncognitoField(handle, hint, tag, initial = initial)
+        Text(stringResource(R.string.relay_field_help), Modifier.testTag("$tag-help"), style = MaterialTheme.typography.bodySmall)
+        if (scanning) {
+            QrScanner(expected = QrPolicy.Kind.RELAY, open = { model.openQrScan() }, onResult = { bytes ->
+                scanning = false
+                QrPolicy.relay(bytes)?.let(handle::set)
+            })
+        }
+        OutlinedButton(onClick = { scanning = !scanning }, Modifier.testTag("$tag-scan")) {
+            Text(stringResource(if (scanning) R.string.relay_scan_stop else R.string.relay_scan))
+        }
+    }
+}
+
 // --- Compte ---
 
 @Composable
@@ -261,7 +281,7 @@ private fun OnboardingScreen(model: AppModel) {
         ThreatBanner(model)
         IncognitoField(pass, stringResource(R.string.onboarding_passphrase_hint), "passphrase", password = true)
         IncognitoField(confirm, stringResource(R.string.onboarding_confirm_hint), "confirm", password = true)
-        IncognitoField(relay, stringResource(R.string.onboarding_relay_hint), "relay")
+        RelayField(model, relay, stringResource(R.string.onboarding_relay_hint), "relay")
         Text(stringResource(R.string.onboarding_relay_help), style = MaterialTheme.typography.bodySmall)
         Text(
             stringResource(R.string.onboarding_screen_lock_warning),
@@ -1594,7 +1614,7 @@ private fun SettingsScreen(model: AppModel) {
             }
 
             Text(stringResource(R.string.settings_invitation_relay), fontWeight = FontWeight.Bold)
-            IncognitoField(relay, stringResource(R.string.common_onion_hint), "relay-setting", initial = s.relay)
+            RelayField(model, relay, stringResource(R.string.common_onion_hint), "relay-setting", initial = s.relay)
             OutlinedButton(onClick = { model.setRelay(relay.text()) }) { Text(stringResource(R.string.settings_save_relay)) }
 
             Text(stringResource(R.string.settings_relays_title), fontWeight = FontWeight.Bold)
@@ -1613,7 +1633,7 @@ private fun SettingsScreen(model: AppModel) {
                 }
             }
             val extra = remember { FieldHandle() }
-            IncognitoField(extra, stringResource(R.string.settings_relay_add_hint), "relay-add", initial = "")
+            RelayField(model, extra, stringResource(R.string.settings_relay_add_hint), "relay-add")
             OutlinedButton(onClick = { model.addRelay(extra.text()) }, Modifier.testTag("relay-add-button")) {
                 Text(stringResource(R.string.settings_relay_add))
             }

@@ -424,4 +424,7 @@
     <string name="rollback_memory_lost">Le téléphone ne retrouve plus la trace du dernier état de ce coffre : elle a été effacée, modifiée ou remplacée par une ancienne. Il est impossible de dire si ce coffre est le plus récent. Si vous n\'avez rien restauré ni réinitialisé vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
     <string name="rollback_continue">Continuer avec ce coffre</string>
     <string name="rollback_lock">Verrouiller</string>
+    <string name="relay_field_help">Le relais garde vos messages chiffrés jusqu\'à votre passage, sans pouvoir les lire : collez son adresse ou scannez son QR code.</string>
+    <string name="relay_scan">Scanner le QR du relais</string>
+    <string name="relay_scan_stop">Arrêter le scan</string>
 </resources>

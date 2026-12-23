@@ -30,7 +30,7 @@ object Qr {
 }
 
 /**
- * Filtre des QR scannés, appliqué **avant** le cœur (qui reclasse strictement, `scanQr`) : deux formes
+ * Filtre des QR scannés, appliqué **avant** le cœur (qui reclasse strictement, `scanQr`) : trois formes
  * seulement, taille bornée ; tout le reste est ignoré sans détail et le scan continue.
  */
 object QrPolicy {
@@ -42,8 +42,11 @@ object QrPolicy {
 
     private val INVITE_PREFIX = "pm://invite/".toByteArray(Charsets.US_ASCII)
 
-    /** Les deux types de QR acceptés. */
-    enum class Kind { INVITATION, VERIFICATION }
+    /** Adresse de relais : service onion v3 et port, sans rien autour. */
+    private val RELAY = Regex("[a-z2-7]{56}\\.onion:([1-9][0-9]{0,4})")
+
+    /** Les types de QR acceptés. */
+    enum class Kind { INVITATION, VERIFICATION, RELAY }
 
     /** Forme du contenu, ou `null` (ignoré). */
     fun kind(bytes: ByteArray): Kind? {
@@ -54,10 +57,22 @@ object QrPolicy {
         ) {
             return Kind.INVITATION
         }
+        if (relay(bytes) != null) return Kind.RELAY
         // QR de vérification libsignal : message protobuf dont le premier champ est la version (0x08).
         if (bytes.size <= MAX_VERIFICATION_BYTES && bytes[0] == 0x08.toByte()) return Kind.VERIFICATION
         return null
     }
+
+    /** Adresse de relais contenue dans un QR, ou `null`. Elle est montrée dans le champ, jamais utilisée d'office. */
+    fun relay(bytes: ByteArray): String? {
+        if (bytes.size > MAX_RELAY_BYTES) return null
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val port = RELAY.matchEntire(text)?.groupValues?.get(1)?.toInt() ?: return null
+        return text.takeIf { port <= MAX_PORT }
+    }
+
+    private const val MAX_RELAY_BYTES = 68
+    private const val MAX_PORT = 65535
 }
 
 /**

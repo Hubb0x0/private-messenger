@@ -20,7 +20,9 @@ import android.security.keystore.StrongBoxUnavailableException
 import app.privatemessenger.BuildConfig
 import app.privatemessenger.R
 import java.io.File
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
@@ -64,6 +66,8 @@ class RustCourierEngine(private val inner: CourierService) : CourierEngine {
 
     override fun takeState(): ByteArray? = inner.takeState()
 
+    override fun stateSaved(done: Boolean) = inner.stateSaved(done)
+
     override fun fast(): Boolean = inner.mode() == CourierMode.FAST
 
     override fun expectedPerHour(): Long = inner.expectedSlotsPerHour().toLong()
@@ -89,18 +93,19 @@ class SealedFile(private val file: File, private val alias: String) {
         }.getOrNull()
     }
 
-    fun write(plain: ByteArray) {
+    /** Remplace le contenu ; `false` si le stockage ou le keystore a refusé (l'ancien contenu est intact). */
+    fun write(plain: ByteArray): Boolean = try {
+        replaceFile(file, seal(plain)).also { if (it) file.setLastModified(0) }
+    } catch (e: GeneralSecurityException) {
+        false
+    } catch (e: ProviderException) {
+        false
+    }
+
+    private fun seal(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val sealed = byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(plain)
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeBytes(sealed)
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            return
-        }
-        file.setLastModified(0)
+        return byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(plain)
     }
 
     fun delete() {
@@ -327,14 +332,7 @@ class FacteurService : Service() {
     }
 
     private fun persist() {
-        synchronized(writeLock) {
-            val bytes = engine.takeState() ?: return
-            try {
-                state.write(bytes)
-            } finally {
-                bytes.fill(0)
-            }
-        }
+        synchronized(writeLock) { persistState(engine, state::write) }
     }
 
     private fun createChannels() {

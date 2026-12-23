@@ -424,4 +424,7 @@
     <string name="rollback_memory_lost">The phone can no longer find its record of this vault\'s last state: it was erased, altered or replaced by an old one. There is no way to tell whether this vault is the latest one. If you did not restore or reset anything yourself, assume someone had access to the phone.</string>
     <string name="rollback_continue">Continue with this vault</string>
     <string name="rollback_lock">Lock</string>
+    <string name="relay_field_help">The relay keeps your encrypted messages until you collect them and cannot read them: paste its address or scan its QR code.</string>
+    <string name="relay_scan">Scan the relay QR code</string>
+    <string name="relay_scan_stop">Stop scanning</string>
 </resources>

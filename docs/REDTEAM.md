@@ -45,6 +45,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-34 | Deux premières ouvertures de coffre simultanées dans un même processus : l'une échouait parfois | basse (aucune donnée exposée ; l'application n'ouvre qu'un coffre) | corrigé | `core/src/store.rs::rt34_vaults_are_opened_one_at_a_time` |
+| RT-37 | Stockage plein puis arrêt du facteur : un message acquitté auprès du relais n'avait jamais été écrit, il était perdu | moyenne (perte d'un message reçu) | corrigé | `courier/tests/courier.rs::rt37_a_message_is_never_acknowledged_before_it_is_written` |
 
 ### RT-01 — Rejeu de la preuve de travail (haute, corrigé)
 
@@ -715,6 +716,22 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
 - **Défaut trouvé en testant** : avec la tolérance d'OpenMLS (5 messages en désordre), un texte envoyé
   pendant l'heure d'envoi faisait perdre la photo ; avec 512, seize médias en attente en perdaient encore
   dix. Corrigé (1 024) : `a_text_overtakes_a_full_courier_and_nothing_is_lost`.
+
+### RT-37 — Stockage plein : un message acquitté sans avoir été écrit (moyenne, corrigé)
+
+(RT-35 et RT-36 : relectures d'obfs4 et du coffre leurre, sur leurs branches.)
+
+- **Constat** : le facteur considérait un message comme enregistré dès que son état était *préparé*. Si l'écriture
+  échouait ensuite (stockage plein, keystore), il l'acquittait quand même ; le relais l'effaçait. Un arrêt du
+  facteur à ce moment perdait le message, sans rien dire.
+- **Correction** : l'application dit au facteur si l'écriture a réussi (octets synchronisés, puis renommage). Sans
+  confirmation, aucun acquittement ; l'état est redemandé au passage suivant. Le protocole ne change pas : le relais
+  rend le même message, déjà prévu depuis M1.
+- **Tests** : `rt37_a_message_is_never_acknowledged_before_it_is_written` (vu en échec),
+  `rt37_a_confirmation_only_covers_what_the_state_held`, `rt37_the_courier_is_told_whether_its_state_reached_the_storage`.
+- **Reste** : l'envoi. Un message confié au facteur dont l'état ne peut pas être écrit part si le facteur continue, mais
+  se perd s'il est tué avant. La synchronisation du dossier après le renommage est faite au mieux. Non essayé sur un
+  vrai téléphone au stockage plein.
 
 ### RT-34 — Deux coffres ouverts ensemble au démarrage : l'un échoue parfois (basse, corrigé)
 

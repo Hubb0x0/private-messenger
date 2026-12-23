@@ -212,11 +212,13 @@ fn step(c: &mut Courier, net: &mut dyn Network, now: &mut u64) -> usize {
     *now += c.next_in_ms(*now).unwrap();
     let mut received = c.tick(net, *now).received;
     c.save().unwrap();
+    c.saved(true);
     while c.mid_slot() {
         let t = c.tick(net, *now);
         assert!(!t.fired, "la suite d'un créneau n'est pas un créneau");
         received += t.received;
         c.save().unwrap();
+        c.saved(true);
     }
     received
 }
@@ -618,9 +620,11 @@ fn catch_up_after_an_interruption_has_a_fixed_shape_too() {
         net.seen.clear();
         c.tick(&mut net, now);
         c.save().unwrap();
+        c.saved(true);
         while c.mid_slot() {
             c.tick(&mut net, now);
             c.save().unwrap();
+            c.saved(true);
         }
         assert_eq!(net.seen, vec!["RECV"; usize::from(CATCH_UP_EXCHANGES)]);
         net.seen.clear();
@@ -1033,11 +1037,13 @@ fn a_wake_collects_every_queue_once_without_moving_slots() {
     // Premier échange de chaque file tout de suite ; la suite après enregistrement, par `tick`.
     assert_eq!(c.collect_now(&mut net).received, 2);
     c.save().unwrap();
+    c.saved(true);
     while c.mid_slot() {
         assert_eq!(c.next_in_ms(now), Some(0));
         let t = c.tick(&mut net, now);
         assert!(!t.fired);
         c.save().unwrap();
+        c.saved(true);
     }
     let per_queue = usize::from(EXCHANGES_PER_SLOT);
     assert_eq!(net.seen, vec!["RECV"; 2 * per_queue]);
@@ -1495,6 +1501,7 @@ fn blobs_collected_on_fast_queues_are_counted_apart() {
     let woken = c.collect_now(&mut net);
     assert_eq!((woken.received, woken.received_fast), (2, 1));
     c.save().unwrap();
+    c.saved(true);
 
     // Créneaux ordinaires : le second blob de chaque file.
     let (mut all, mut fast) = (0, 0);
@@ -1506,6 +1513,7 @@ fn blobs_collected_on_fast_queues_are_counted_apart() {
         all += t.received;
         fast += t.received_fast;
         c.save().unwrap();
+        c.saved(true);
         now += c.next_in_ms(now).unwrap_or(0);
     }
     assert_eq!((all, fast), (2, 1));
@@ -1655,6 +1663,7 @@ fn a_fast_slot_emptied_before_its_time_sends_nothing() {
     for hour in 0..5 {
         c.tick(&mut net, hour * H);
         c.save().unwrap();
+        c.saved(true);
     }
     assert!(net.seen.is_empty(), "{:?}", net.seen);
 }
@@ -1932,6 +1941,7 @@ fn rt33_a_failing_relay_never_makes_fast_mode_spin() {
             now += c.next_in_ms(now).unwrap();
             c.tick(&mut net, now);
             c.save().unwrap();
+            c.saved(true);
             tries += 1;
             assert!(tries < 150, "boucle sans pause : {tries} essais à {now} ms");
         }
@@ -1951,4 +1961,71 @@ fn rt33_a_failing_relay_never_makes_fast_mode_spin() {
             assert_eq!(c.next_in_ms(now), Some(0));
         }
     }
+}
+
+/// RT-37 : stockage plein. Un blob n'est jamais acquitté tant que l'état qui le contient n'est pas écrit,
+/// même si le facteur est tué juste après ; l'état est rendu de nouveau jusqu'à ce que l'écriture passe.
+#[test]
+fn rt37_a_message_is_never_acknowledged_before_it_is_written() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let sk = AuthKey::from_seed(&mut q.sender.clone());
+    let send = Command::Send {
+        send_id: q.send_id,
+        blob: blob(7),
+    };
+    assert_eq!(net.run(send, &sk), Response::Ok);
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
+    let on_disk = c.save().unwrap();
+    c.saved(true);
+
+    // Le blob arrive, mais aucune écriture ne passe pendant plusieurs relèves.
+    let mut received = 0;
+    for _ in 0..6 {
+        now += c.next_in_ms(now).unwrap();
+        received += c.tick(&mut net, now).received;
+        assert!(c.take_dirty(), "l'état non écrit est rendu de nouveau");
+        c.save().unwrap();
+        c.saved(false);
+        assert!(c.take_dirty(), "une écriture manquée est redemandée");
+    }
+    assert_eq!(received, 1, "un seul exemplaire");
+
+    // Facteur tué : il repart du dernier état écrit, sans le blob. Le relais l'a encore.
+    let mut c = Courier::load(&on_disk, now).unwrap();
+    now += c.next_in_ms(now).unwrap();
+    assert_eq!(c.tick(&mut net, now).received, 1, "message perdu");
+
+    // Écriture passée : acquitté à l'échange suivant, le relais n'a plus rien.
+    c.save().unwrap();
+    c.saved(true);
+    step(&mut c, &mut net, &mut now);
+    assert!(drain(&mut net, &q).is_empty());
+}
+
+/// Un blob arrivé après l'écriture d'un état n'est pas couvert par la confirmation de cet état.
+#[test]
+fn rt37_a_confirmation_only_covers_what_the_state_held() {
+    let mut net = FakeNet::new();
+    let q = queue(&mut net, 1);
+    let sk = AuthKey::from_seed(&mut q.sender.clone());
+    let send = Command::Send {
+        send_id: q.send_id,
+        blob: blob(7),
+    };
+    assert_eq!(net.run(send, &sk), Response::Ok);
+    let mut c = Courier::new();
+    let mut now = 0;
+    set(&mut c, &mut net, table(Mode::Discreet, &[&q], &[]), now);
+    c.save().unwrap();
+    now += c.next_in_ms(now).unwrap();
+    assert_eq!(c.tick(&mut net, now).received, 1);
+    // Confirmation tardive de l'état d'avant.
+    c.saved(true);
+    while c.mid_slot() {
+        c.tick(&mut net, now);
+    }
+    assert_eq!(drain(&mut net, &q).len(), 1);
 }

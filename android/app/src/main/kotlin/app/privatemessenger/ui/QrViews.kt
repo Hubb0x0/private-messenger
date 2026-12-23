@@ -82,7 +82,7 @@ fun QrScanner(
     }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
     if (!granted) {
-        Column(modifier) { Text(stringResource(R.string.qr_camera_permission)) }
+        Column(modifier) { Text(stringResource(R.string.qr_camera_permission), Modifier.testTag("camera-permission")) }
         return
     }
     val owner = LocalLifecycleOwner.current

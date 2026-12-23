@@ -6,9 +6,11 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.CharBuffer
 
@@ -68,6 +70,8 @@ fun IncognitoField(
     initial: String = "",
 ) {
     val first = remember { initial }
+    // Le champ est natif : sans ces couleurs, il suivrait le thème Android et non celui de l'interface.
+    val colors = MaterialTheme.colorScheme
     AndroidView(
         modifier = modifier.fillMaxWidth(),
         factory = { context ->
@@ -87,6 +91,14 @@ fun IncognitoField(
                 handle.view = this
             }
         },
+        update = { field ->
+            field.setTextColor(colors.onSurface.toArgb())
+            field.setHintTextColor(colors.onSurfaceVariant.toArgb())
+            field.highlightColor = colors.primary.copy(alpha = SELECTION_ALPHA).toArgb()
+        },
         onRelease = { if (handle.view === it) handle.view = null },
     )
 }
+
+/** Fond de la sélection : assez marqué pour se voir, assez léger pour que le texte reste lisible. */
+private const val SELECTION_ALPHA = 0.3f

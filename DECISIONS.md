@@ -2374,3 +2374,14 @@ remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12)
   ni dans le relais. Alternatives : écrire un encodeur (code de plus à vérifier) ; un paquet Python (installation plus lourde).
 - `scripts/pc-power.sh` lit l'alimentation et la veille, sans rien régler. Ce qui est illisible est annoncé, pas supposé bon.
 - L'APK d'essai est remis hors de Git, signé avec une clé de debug jetable : il ne sert qu'aux essais.
+
+## Corrections après le premier essai sur téléphone (2026-12-23)
+
+- **Thème** : un thème Android clair et un sombre (`values`, `values-night`) remplacent le thème sombre imposé ; les champs
+  natifs reçoivent en plus les couleurs de Compose, qui reste la référence. Alternative écartée : imposer le mode sombre
+  partout (le défaut serait caché, pas corrigé).
+- **Acquittement (RT-37)** : `Courier::save` ne vaut plus enregistrement ; il faut `Courier::saved(true)`. Les tests qui
+  simulaient une écriture réussie l'indiquent désormais ; aucune de leurs vérifications ne change. Le test des QR accepte
+  un troisième type (adresse de relais) et refuse huit variantes proches.
+- **RT-21** : le propriétaire confirme que la moitié des places du relais reste réservée aux connexions sans preuve de
+  travail (2026-12-23). C'est déjà le comportement du code.

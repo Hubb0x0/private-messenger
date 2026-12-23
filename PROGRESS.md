@@ -1993,3 +1993,22 @@ Fichiers touchés : `scripts/{test-relays,pc-power,emulator-relays}.sh`, `script
 Risques sécurité : adresses des relais d'essai affichées dans un terminal ; relais jetables, à effacer après l'essai.
 Vérifications : 19 contrôles avec de faux outils (celui du redémarrage vu en échec sans la garde) ; puis vrais conteneurs
 Docker : relais retrouvés sans redémarrage, redémarrage détecté, relais manquant détecté. Tor et Windows : non essayés ici.
+
+# Corrections après le premier essai sur téléphone — branche `claude/corrections-essai`
+Statut : vérifié en local, CI, émulateur et téléphone à faire
+Plan : A texte illisible en mode clair ; B acquittement seulement après écriture (RT-37) ; C relais par QR code.
+Fichiers touchés : `courier/src/courier.rs`, `ffi/src/courier.rs`, `facteur/{Facteur,FacteurService}.kt`, `Qr.kt`,
+`ui/{Theme,IncognitoField,QrViews,Screens}.kt`, `res/values*/`, manifeste, tests, documentation. Aucune dépendance.
+Tests vus en échec avant : contraste en mode clair (API 28 et 36) ; acquittement sans écriture.
+Risques sécurité : une adresse de relais scannée est montrée avant usage. Protocole et relais inchangés.
+
+### Boucle de la partie 1 (2026-12-23)
+
+- Première boucle : échec de `courier_process` (dépôt et relève, app verrouillée). Le programme d'essai
+  `pm_courier_child` ne confirmait jamais l'écriture de son état, donc rien n'était acquitté : c'est lui qui
+  est corrigé (il confirme si l'écriture a réussi), pas le test. Reprise depuis l'étape 4.
+- Seconde boucle : build 0 avertissement, clippy, fmt, semgrep, `cargo audit`, `cargo deny` verts ; 587 tests
+  Rust réussis, 0 échec, 0 ignoré ; 140 tests Android, lint et audit de l'APK de release verts.
+- `pm-ffi` est testé avec sa fonction `in-process-relay`, comme dans `cargo test --all` ; lancé seul sans
+  elle, un de ses fichiers de test ne compile pas (déjà vrai avant).
+- Vérifié en local, CI et émulateur à faire.

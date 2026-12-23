@@ -8,6 +8,8 @@ import android.os.Process
 import androidx.test.core.app.ApplicationProvider
 import app.privatemessenger.facteur.BootReceiver
 import app.privatemessenger.facteur.CourierEngine
+import app.privatemessenger.facteur.persistState
+import app.privatemessenger.facteur.replaceFile
 import app.privatemessenger.facteur.FacteurBinder
 import app.privatemessenger.facteur.FacteurService
 import app.privatemessenger.facteur.FacteurStats
@@ -294,6 +296,38 @@ class FacteurTest {
         val other = BridgeWorld(File(dir, "facteur/bridges"))
         assertEquals(-1, other.saved.set("pont"))
         assertEquals("direct", other.network)
+    }
+
+    /** RT-37 : le moteur n'apprend « écrit » que si l'écriture a réussi. */
+    @Test
+    fun rt37_the_courier_is_told_whether_its_state_reached_the_storage() {
+        val told = mutableListOf<Boolean>()
+        val states = mutableListOf<ByteArray>()
+        val engine = object : CourierEngine {
+            override fun handle(request: ByteArray, nowMs: Long) = ByteArray(0)
+            override fun tick(nowMs: Long) = Tick(null, 0)
+            override fun nextInMs(nowMs: Long): Long? = null
+            override fun collectNow() = Tick(null, 0)
+            override fun takeState(): ByteArray = byteArrayOf(1, 2, 3).also { states += it }
+            override fun stateSaved(done: Boolean) {
+                told += done
+            }
+            override fun fast() = false
+            override fun expectedPerHour() = 0L
+        }
+        val dir = java.nio.file.Files.createTempDirectory("etat").toFile()
+        val file = File(dir, "facteur/state")
+        persistState(engine) { replaceFile(file, it) }
+        assertArrayEquals(byteArrayOf(1, 2, 3), file.readBytes())
+        // Écriture impossible (ici : le fichier provisoire ne peut pas être créé) : dit, et l'ancien reste.
+        assertTrue(File(file.path + ".tmp").mkdir())
+        assertTrue(File(file.path + ".tmp/occupe").createNewFile())
+        persistState(engine) { replaceFile(file, byteArrayOf(9)) }
+        assertArrayEquals(byteArrayOf(1, 2, 3), file.readBytes())
+        // Panne imprévue pendant l'écriture : dite aussi.
+        runCatching { persistState(engine) { error("keystore") } }
+        assertEquals(listOf(true, false, false), told)
+        assertTrue("copies effacées", states.all { s -> s.all { it == 0.toByte() } })
     }
 
     @Test

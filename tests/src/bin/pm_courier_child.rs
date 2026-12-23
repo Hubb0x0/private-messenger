@@ -124,7 +124,9 @@ fn serve() -> io::Result<()> {
                     courier.tick(&mut net, clock);
                     // Comme le service : l'état est rendu pour enregistrement après chaque échange (un
                     // blob n'est acquitté auprès du relais qu'ensuite) ; ici la copie est aussitôt effacée.
-                    drop(courier.save());
+                    let written = courier.save().is_ok();
+                    // Comme le vrai facteur : rien n'est acquitté avant la confirmation de l'écriture (RT-37).
+                    courier.saved(written);
                 }
                 counts(&courier)
             }

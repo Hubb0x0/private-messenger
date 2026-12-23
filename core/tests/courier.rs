@@ -174,9 +174,11 @@ impl Phone {
             // Comme le service : un échange par appel, l'état enregistré après chacun.
             c.tick(&mut *self.pipe.net.borrow_mut(), *clock);
             c.save().unwrap();
+            c.saved(true);
             while c.mid_slot() {
                 c.tick(&mut *self.pipe.net.borrow_mut(), *clock);
                 c.save().unwrap();
+                c.saved(true);
             }
         }
     }
@@ -194,6 +196,7 @@ impl Phone {
             }
             c.tick(&mut *self.pipe.net.borrow_mut(), now);
             c.save().unwrap();
+            c.saved(true);
         }
     }
 

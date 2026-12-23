@@ -199,10 +199,12 @@ fn run(mode: Mode, days: u64, every_ms: u64) -> Run {
         if tx.next_in_ms(at) == Some(0) {
             tx.tick(&mut net, at);
             tx.save().unwrap();
+            tx.saved(true);
         }
         if rx.next_in_ms(at) == Some(0) {
             slots += u64::from(rx.tick(&mut net, at).fired);
             rx.save().unwrap();
+            rx.saved(true);
             // Le principal vide l'entrée (téléphone déverrouillé).
             let recv = || Request::Recv {
                 recv_id: RecvId::from_bytes(RECV_ID),

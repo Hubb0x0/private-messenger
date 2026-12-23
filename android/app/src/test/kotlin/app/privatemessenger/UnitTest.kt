@@ -157,11 +157,22 @@ class UnitTest {
 
     /** Scan QR : deux formes seulement, taille bornée avant le cœur ; le reste est ignoré. */
     @Test
-    fun only_two_kinds_of_qr_code_are_recognised_and_their_size_is_bounded() {
+    fun only_three_kinds_of_qr_code_are_recognised_and_their_size_is_bounded() {
         val invite = "pm://invite/AbC-_09".toByteArray(Charsets.ISO_8859_1)
         assertEquals(QrPolicy.Kind.INVITATION, QrPolicy.kind(invite))
         assertEquals(QrPolicy.Kind.VERIFICATION, QrPolicy.kind(byteArrayOf(8, 1, 18, 32)))
+        val relay = "a2".repeat(28) + ".onion:5223"
+        assertEquals(QrPolicy.Kind.RELAY, QrPolicy.kind(relay.toByteArray()))
+        assertEquals(relay, QrPolicy.relay(relay.toByteArray()))
         for (junk in listOf(
+            "$relay ".toByteArray(),
+            "http://$relay".toByteArray(),
+            relay.uppercase().toByteArray(),
+            relay.replace(":5223", "").toByteArray(),
+            relay.replace("5223", "65536").toByteArray(),
+            relay.replace("5223", "0").toByteArray(),
+            relay.drop(1).toByteArray(),
+            "$relay\n$relay".toByteArray(),
             ByteArray(0),
             "https://exemple.org/".toByteArray(),
             "pm://invite/".toByteArray(),
