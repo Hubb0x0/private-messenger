@@ -92,3 +92,14 @@ fun links(text: String) {
     // ok: no-link-previews-or-remote-content-android
     androidx.compose.material3.Text(text)
 }
+
+fun radio(device: Any) {
+    // ruleid: bluetooth-only-in-the-radio-process
+    val m = android.bluetooth.BluetoothProfile.STATE_CONNECTED
+    // ruleid: bluetooth-keeps-no-trace-and-gives-no-name
+    device.createBond()
+    // ruleid: bluetooth-keeps-no-trace-and-gives-no-name
+    builder.setIncludeDeviceName(true)
+    // ok: bluetooth-keeps-no-trace-and-gives-no-name
+    builder.setIncludeDeviceName(false)
+}

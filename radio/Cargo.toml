@@ -1,0 +1,21 @@
+[package]
+name = "pm-radio"
+description = "Échange de blobs entre deux contacts par Bluetooth, sans Internet : identifiants changeants et liaison Noise. Ni coffre, ni session, ni réseau."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Comme le facteur : ni libsignal, ni OpenMLS, ni SQLCipher, ni `pm-core`, ni réseau. L'accès au Bluetooth est
+# dans l'application (processus `:radio`). Vérifié par `tests/tests/courier_deps.rs`.
+[dependencies]
+hkdf = "0.13.0"
+pm-proto = { path = "../proto" }
+sha2 = "0.11"
+snow = { version = "0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+zeroize = { version = "1.8.2", features = ["derive"] }

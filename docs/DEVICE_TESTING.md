@@ -335,3 +335,21 @@ Deux relais de test dans la liste, au moins trois contacts et un groupe.
    propose le second relais. « Annuler » : rien n'est créé. Recommencer, accepter : l'invitation s'affiche.
 2. Vérifier dans les réglages que le relais habituel n'a pas changé, et que le contact invité aboutit.
 3. Mode avion : chaque relais de la liste est proposé une fois, puis l'erreur s'affiche.
+
+## 21. Bluetooth sans Internet (partie 2, module 5)
+
+Deux téléphones Android 12 ou plus, contact vérifié des deux côtés. **Jamais essayé** : à faire avant toute activation.
+(Le § 20, mode direct, est sur la branche `claude/mod-direct`.)
+
+1. Proposer sur A, accepter sur B, avec Internet. Aucune permission n'est encore demandée.
+2. Mode avion sur les deux, Bluetooth rallumé à la main. Écrire un message de chaque côté, puis « Échanger maintenant »
+   sur les deux. Noter la durée ; les deux messages s'affichent ; la ligne rouge disparaît.
+3. Remettre Internet : aucun message en double.
+4. Lancer sur A seulement : arrêt au bout de cinq minutes. Relancer, puis quitter la conversation, verrouiller, éteindre
+   l'écran : `adb shell dumpsys bluetooth_manager` ne montre plus d'annonce, `adb shell ps -A | grep radio` rien.
+5. Capter avec nRF Connect ou un récepteur nRF52840 (Wireshark) : l'annonce ne contient qu'un UUID de 128 bits, sans nom.
+   **Noter l'adresse radio à chaque nouvelle fenêtre de deux minutes : elle doit changer en même temps que l'UUID.**
+   Si elle ne change pas, le module ne doit pas être intégré tel quel.
+6. Refaire la capture un autre jour : rien de commun. Vérifier la liste des appareils appairés : rien d'ajouté.
+7. Heure décalée de cinq minutes sur B : échec propre, message d'explication.
+8. Portée réelle, en intérieur et en extérieur.

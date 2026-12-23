@@ -22,6 +22,7 @@ import uniffi.pm_ffi.MessengerException
 import uniffi.pm_ffi.PushService
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.SafetyNumberView
+import uniffi.pm_ffi.RadioStatus
 import uniffi.pm_ffi.ScannedQr
 
 /** État persistant du faux cœur (survit au verrouillage, comme le coffre). */
@@ -157,7 +158,7 @@ class FakeBackend(private val s: FakeState) : Backend {
         open().calls += "accept"
         if (!link.startsWith("pm://invite/")) throw MessengerException.Expired()
         val id = open().nextId()
-        s.contacts += ContactView(id, name, true, false, false, 0u, false, null)
+        s.contacts += ContactView(id, name, true, false, false, 0u, false, null, RadioStatus.OFF)
         return id
     }
 
@@ -338,13 +339,36 @@ class FakeBackend(private val s: FakeState) : Backend {
         s.introductions.remove(i)
         val by = s.contacts.firstOrNull { it.id == i.contact }?.name
         val contact = s.nextId()
-        s.contacts += ContactView(contact, i.name, true, false, false, 0u, false, by)
+        s.contacts += ContactView(contact, i.name, true, false, false, 0u, false, by, RadioStatus.OFF)
         return contact
     }
 
     override fun setContactFast(contact: String, fast: Boolean) {
         open().calls.add("setContactFast:$fast")
         open().update(contact) { it.copy(fast = fast) }
+    }
+
+    override fun allowRadio(contact: String) {
+        open().calls += "allowRadio"
+        open().update(contact) {
+            it.copy(radio = if (it.radio == RadioStatus.PROPOSED) RadioStatus.AGREED else RadioStatus.OFFERED)
+        }
+    }
+
+    override fun forbidRadio(contact: String) {
+        open().calls += "forbidRadio"
+        open().update(contact) { it.copy(radio = RadioStatus.OFF) }
+    }
+
+    override fun radioPlan(contact: String): ByteArray {
+        open().calls += "radioPlan"
+        return byteArrayOf(1, 2, 3)
+    }
+
+    override fun radioReceive(contact: String, received: ByteArray): List<MessengerEvent> {
+        val m = MessageView(open().nextId(), false, 1_700_000_000uL, null, null, null, Content.Text(String(received)))
+        s.histories.getOrPut(contact) { mutableListOf() } += m
+        return listOf(MessengerEvent.Message(contact, m))
     }
 
     override fun setInactivityLimit(days: UInt?) {
@@ -775,7 +799,34 @@ class FakeEpochKeys : EpochKeys {
     override fun deleteAll() = keys.clear()
 }
 
+/** Fausse radio : ce que rendrait le processus `:radio`. */
+class FakeRadio : RadioControl {
+    var able = true
+    var starts = true
+    var running = false
+    var plan: ByteArray? = null
+    val reports = ArrayDeque<RadioReport>()
+
+    override fun supported(): Boolean = able
+
+    override fun start(plan: ByteArray): Boolean {
+        this.plan = plan.copyOf()
+        running = starts
+        return starts
+    }
+
+    override fun report(): RadioReport =
+        reports.removeFirstOrNull() ?: RadioReport(app.privatemessenger.radio.RadioPhase.LOOKING, null)
+
+    override fun stop() {
+        running = false
+    }
+}
+
 class TestApplication : PmApplication() {
+    val radio = FakeRadio()
+
+    override fun createRadio(): RadioControl = radio
     val factory = FakeFactory()
     val epochs = EpochGuard(java.io.File.createTempFile("pm-epoch", ".bin").also { it.delete() }, FakeEpochKeys())
     val distributors = FakeDistributors()
@@ -815,7 +866,7 @@ class TestApplication : PmApplication() {
     override fun createDistributors(): PushDistributors = distributors
     override fun ioDispatcher(): CoroutineDispatcher = Dispatchers.Main
     override fun now(): Long = clock
-    override fun timing(): Timing = Timing(pollMs = 0, idleCheckMs = 0, noiseMinMs = 0, noiseMaxMs = 0)
+    override fun timing(): Timing = Timing(pollMs = 0, idleCheckMs = 0, noiseMinMs = 0, noiseMaxMs = 0, radioMs = 0)
 }
 
 const val OWN_FINGERPRINT = "0A1B 2C3D 4E5F 6071 8293 A4B5 C6D7 E8F9 0A1B 2C3D 4E5F 6071 8293 A4B5 C6D7 E8F9"

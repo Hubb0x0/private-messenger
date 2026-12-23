@@ -1922,7 +1922,7 @@ Après trois échecs sur un point : noté, puis suivant.
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
   [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
-  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
+  [ ] mode direct ; [x] Bluetooth (branche `claude/mod-bluetooth`) ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
   puis un tableau « garder / améliorer / abandonner ».
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
@@ -1974,3 +1974,19 @@ Test du verrou vu en échec sans lui. Essai statistique : 5 et 6 processus en é
 Risques sécurité : aucun nouveau ; l'ancien échec était franc, sans lecture ni écriture en clair.
 Note : `claude/mod-coffre-leurre`, `claude/mod-obfs4`, `claude/mod-voix` et `claude/mod-mixnet` recevront la correction
 à la fusion.
+
+## Partie 2, module 5 — Bluetooth sans Internet
+Statut : vérifié en local, CI et émulateur à faire (branche `claude/mod-bluetooth`, désactivé par défaut)
+Plan : accord des deux côtés par la session chiffrée ; processus `:radio` sans coffre ; identifiants changeants ; copies des
+blobs en attente ; arrêt automatique ; attaque par deux captures.
+Fichiers touchés : `radio/` (nouveau), `core/src/messenger/radio.rs`, `core/src/handshake.rs`, `ffi/src/radio.rs`,
+`android/.../radio/`, `Radio.kt`, `AppModel.kt`, `Screens.kt`, manifeste, `scripts/apk-audit.py`, `.semgrep/android.*`,
+`redteam/tests/radio_capture.rs`, documentation.
+Risques sécurité : présence visible sur place ; signature radio ; pile Bluetooth d'Android ; adresse radio choisie par Android.
+Vérifications locales (2026-12-23) : boucle complète verte (9 étapes) ; 147 tests Robolectric ; APK de publication conforme,
+51 090 386 octets (+225 016). Fuzzing, aucun plantage : ouverture de session 3 054 083 exécutions en 331 s, trames radio
+740 291 en 361 s. RT-31 mesuré : aucun téléphone reconnu entre deux captures (100 % avec un identifiant fixe, hasard 1,7 %).
+Mutants : première passe, tests ajoutés, puis seconde passe sur `pm-radio` (57), le cœur (28 et 1) et `pm-ffi` (28) sans
+survivant. Équivalents écartés à la première passe : comparaisons strictes ou non sur des clés toujours différentes, `|`
+ou `^` sur des bits disjoints, un affichage `Debug`.
+Non vérifié ici : aucune vraie radio. Condition bloquante : l'adresse radio doit changer à chaque fenêtre.

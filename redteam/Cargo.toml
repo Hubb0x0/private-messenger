@@ -14,6 +14,7 @@ workspace = true
 [dev-dependencies]
 pm-core = { path = "../core" }
 pm-courier = { path = "../courier" }
+pm-radio = { path = "../radio" }
 pm-proto = { path = "../proto" }
 pm-relay = { path = "../relay" }
 pm-wake = { path = "../wake" }

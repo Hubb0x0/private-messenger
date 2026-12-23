@@ -233,12 +233,14 @@ fixe que les messages applicatifs (8 192 octets avant chiffrement) : le relais n
 d'un message ordinaire.
 
 ```
-en-tête : version u8 (= 1) | type u8 | 2 octets (nuls, sauf type 15 : numéro d'annonce u16, jamais nul) | charge utile | zéros
+en-tête : version u8 (= 1) | type u8 | 2 octets (nuls, sauf types 15, 24 et 25 : numéro d'annonce u16, jamais nul) | charge utile | zéros
 type 8  demande      : relay_len u8 | relay | send_id (32) | clé de file (32) | clé publique d'envoi (32)
 type 9  acceptation  : clé publique d'envoi (32)
 type 10 prêt         : (vide)
 type 15 file déplacée: relay_len u8 | relay | send_id (32) | clé de file (32) | graine d'envoi (32)
 type 16 renouvellement: (vide)
+type 24 Bluetooth    : moitié de secret (32) | jour u64 (secondes Unix / 86 400)
+type 25 fin Bluetooth: (vide)
 ```
 
 1. Bob lit l'invitation, vérifie version, bornes et expiration, ouvre la session libsignal (PQXDH) avec le
@@ -376,6 +378,32 @@ sécurité (le réglage éphémère est une préférence partagée de la convers
 l'historique ; il ne rend jamais lisible ni ne fait sortir quoi que ce soit) : la seule commande émise lors d'une relève est `RECV`. Un message dont la clé
 d'identité diffère de celle du contact produit l'événement local `IdentityChanged` (alerte) et bloque
 l'envoi vers ce contact (§2).
+
+### 4.2 ter Bluetooth sans Internet (partie 2, module 5 : `pm_radio`, `pm_core::messenger::radio`)
+
+**Accord.** Chacun envoie par la session chiffrée une moitié de secret (type 24). Les types 24 et 25 partagent une
+numérotation croissante par sens. Une moitié reçue est seulement retenue. Quand chacun a les deux, avec les moitiés rangées
+par ordre croissant :
+
+```
+clé du premier jour = HKDF-SHA256(sel = "pm-radio v1", moitié basse || moitié haute, "jour", 32)
+clé du lendemain    = HKDF-Expand(clé du jour, "lendemain", 32)          (l'ancienne est effacée)
+fenêtre             = secondes Unix / 120
+identifiant (15) || masque (1) = HKDF-Expand(clé du jour, "annonce" || fenêtre u64, 16)
+secret de liaison   = HKDF-Expand(clé du jour, "liaison" || fenêtre u64, 32)
+```
+
+**Annonce.** Un seul des deux téléphones émet : un UUID de service de 128 bits, égal à `identifiant || (port ^ masque)`,
+et rien d'autre. L'autre cherche les identifiants de la durée prévue et se connecte au port (canal L2CAP, sans appairage).
+
+**Liaison.** `Noise_NNpsk0_25519_ChaChaPoly_SHA256` avec le secret de liaison ; celui qui cherche commence (48 octets dans
+chaque sens). Puis des séries de huit trames chacun son tour, trois séries au plus. Trame, avant chiffrement :
+`drapeaux u8 (1 : blob présent ; 2 : d'autres suivent) | blob`, remplie de zéros sans blob. Toute erreur ferme la liaison.
+Un blob reçu suit le chemin d'un blob relevé sur un relais (A4) ; celui venu ensuite du relais est ignoré comme doublon.
+
+**Plan** remis au processus `:radio` : `version u8 (= 1) | émetteur u8 | n_fenêtres u8 (1 à 16) | n × (fenêtre u64 |
+identifiant 15 | masque 1 | secret 32) | n_blobs u8 (≤ 24) | n × blob`. Liste rendue : `n_blobs u8 | n × blob`. Tout autre
+format est refusé. Fuzzé (`radio/fuzz`).
 
 ### 4.3 Suppression d'un contact
 `DEL` sur la file de réception, puis oubli local de la session libsignal et des clés de file (même si le

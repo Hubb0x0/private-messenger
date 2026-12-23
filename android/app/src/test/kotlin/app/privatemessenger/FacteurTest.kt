@@ -117,13 +117,13 @@ class FacteurTest {
         assertFalse("aucune autre application ne peut se lier au facteur", info.exported)
         assertTrue(info.processName.endsWith(":facteur"))
         assertEquals(null, info.permission)
-        // Deux services en tout : le facteur (seul lié au réseau) et le bac à sable des médias, qui
+        // Trois services en tout : le facteur (seul lié au réseau), la radio (voir RadioTest) et le bac à sable des médias, qui
         // tourne dans un processus isolé (aucune permission, donc aucun réseau), non exporté.
         val services = context.packageManager
             .getPackageInfo(context.packageName, PackageManager.GET_SERVICES)
             .services.orEmpty()
         val sandbox = app.privatemessenger.sandbox.MediaSandboxService::class.java.name
-        assertEquals(setOf(FacteurService::class.java.name, sandbox), services.map { it.name }.toSet())
+        assertEquals(setOf(FacteurService::class.java.name, app.privatemessenger.radio.RadioService::class.java.name, sandbox), services.map { it.name }.toSet())
         val media = services.single { it.name == sandbox }
         assertTrue(media.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS != 0)
         assertFalse(media.exported)

@@ -31,6 +31,7 @@
 //! - `inbox` : relève des files, traitement des blobs reçus, acquittements, production des événements ;
 //! - `queue_rotation` : file déplacée (`Move`), renouvellement (`Renew`), files de réserve, retrait des
 //!   anciennes files ;
+//! - `radio` : échange par Bluetooth sans Internet (par contact, désactivé par défaut) ;
 //! - `wake_ops` : réveils groupés (inscription, partage de l'adresse, entretien) ;
 //! - `maintenance` : table du facteur, entretien périodique, expiration des contacts inactifs et des
 //!   invitations, purge des pré-clés ;
@@ -43,6 +44,7 @@ mod introductions;
 mod maintenance;
 mod persistence;
 mod queue_rotation;
+mod radio;
 mod relay_ops;
 mod sending;
 mod state;
@@ -69,6 +71,8 @@ pub(crate) use state::{Incoming, RecvQueue, Spare};
 pub use introductions::{
     Introduction, MAX_INTRODUCTIONS, MAX_PROPOSALS_PER_CONTACT, ReceivedState,
 };
+
+pub use radio::RadioState;
 
 pub use pm_proto::{MAX_RELAY_ADDRESS_LEN, RelayAddress};
 /// Nombre maximal de blobs relevés par file et par appel à [`Messenger::poll`].
@@ -209,6 +213,12 @@ pub enum Event {
     /// même relais et annoncée au contact par sa propre file (red team RT-13). La conversation
     /// continue ; les messages déposés pendant la panne sont perdus.
     QueueRestored {
+        /// Contact.
+        contact: ContactId,
+    },
+    /// L'accord Bluetooth a changé du fait du contact (proposition, accord, refus ou retrait) :
+    /// [`Messenger::radio_state`].
+    Radio {
         /// Contact.
         contact: ContactId,
     },

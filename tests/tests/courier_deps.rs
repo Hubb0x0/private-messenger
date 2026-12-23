@@ -1,5 +1,5 @@
-//! Le facteur ne peut pas détenir ce qu'il ne sait pas manipuler : ni `pm-courier` ni `pm-transport`
-//! (son accès réseau) ne dépendent du cœur, de libsignal, d'OpenMLS ni de la dérivation de la clé du
+//! Le facteur ne peut pas détenir ce qu'il ne sait pas manipuler : ni `pm-courier`, ni `pm-transport`
+//! (son accès réseau), ni `pm-radio` (échange par Bluetooth) ne dépendent du cœur, de libsignal, d'OpenMLS ni de la dérivation de la clé du
 //! coffre (Argon2) ; `pm-courier` ne dépend d'aucune base SQLite. `pm-transport` en contient une, mais
 //! uniquement par Arti (`tor-dirmgr`, cache public de l'annuaire Tor) : c'est vérifié aussi. Vérifié sur
 //! l'arbre réel des dépendances (`cargo tree`, dépendances normales, toutes fonctionnalités).
@@ -51,18 +51,17 @@ fn tree(package: &str) -> Vec<String> {
 
 #[test]
 fn courier_and_transport_never_link_the_core_or_its_secrets() {
-    for package in ["pm-courier", "pm-transport"] {
+    for package in ["pm-courier", "pm-transport", "pm-radio"] {
         let deps = tree(package);
         assert!(deps.iter().any(|d| d == package), "arbre lu pour {package}");
         for f in FORBIDDEN {
             assert!(!deps.iter().any(|d| d == f), "{package} dépend de {f}");
         }
     }
-    assert!(
-        !tree("pm-courier")
-            .iter()
-            .any(|d| SQLITE.contains(&d.as_str()))
-    );
+    for package in ["pm-courier", "pm-radio"] {
+        let found = tree(package).iter().any(|d| SQLITE.contains(&d.as_str()));
+        assert!(!found, "{package} dépend de SQLite");
+    }
     // Dans le transport, SQLite n'est atteint que par le cache d'annuaire d'Arti.
     let users = cargo_tree(&["-p", "pm-transport", "-i", "rusqlite", "--depth", "1"]);
     assert_eq!(
@@ -86,7 +85,7 @@ fn the_core_and_the_courier_never_link_a_transport() {
             || d.starts_with("tor-")
             || ["mio", "socket2", "hyper", "reqwest", "rustls", "quinn"].contains(&d.as_str())
     };
-    for package in ["pm-core", "pm-courier"] {
+    for package in ["pm-core", "pm-courier", "pm-radio"] {
         let found: Vec<String> = tree(package).into_iter().filter(network).collect();
         assert!(found.is_empty(), "{package} dépend du réseau : {found:?}");
     }

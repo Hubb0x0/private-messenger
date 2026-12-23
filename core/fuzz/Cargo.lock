@@ -1968,6 +1968,7 @@ dependencies = [
  "p256",
  "pm-courier",
  "pm-proto",
+ "pm-radio",
  "rand 0.9.5",
  "ruopus",
  "rusqlite",
@@ -2006,6 +2007,17 @@ version = "0.0.1"
 dependencies = [
  "ed25519-dalek 3.0.0",
  "sha2 0.11.3",
+ "zeroize",
+]
+
+[[package]]
+name = "pm-radio"
+version = "0.0.1"
+dependencies = [
+ "hkdf 0.13.0",
+ "pm-proto",
+ "sha2 0.11.3",
+ "snow",
  "zeroize",
 ]
 
@@ -2599,6 +2611,20 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "snow"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+dependencies = [
+ "chacha20poly1305 0.11.0",
+ "curve25519-dalek 5.1.0",
+ "getrandom 0.4.4",
+ "rustc_version",
+ "sha2 0.11.3",
+ "subtle",
+]
 
 [[package]]
 name = "sorted-vec"

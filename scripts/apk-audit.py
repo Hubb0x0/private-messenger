@@ -41,6 +41,11 @@ PERMISSIONS = {
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
     # Relance du facteur au démarrage du téléphone (DECISIONS, « RT-17 ») : récepteur non exporté.
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    # Échange par Bluetooth sans Internet (partie 2, module 5) : à la demande, processus `:radio`. Jamais
+    # de profil casque ni d'audio (BLUETOOTH_AUDIO), jamais de position (NEVER_FOR_LOCATION).
+    "android.permission.BLUETOOTH_ADVERTISE",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BLUETOOTH_SCAN",
     # Ajoutée par androidx.core pour les récepteurs dynamiques non exportés (signature).
     f"{PACKAGE}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
@@ -74,12 +79,18 @@ CALL_CODE = [
 # API d'appel du système : tout *appel* est interdit. Une simple constante de classe ne l'est pas
 # (`androidx.core.content.ContextCompat` cite `TelecomManager` dans sa table des noms de services).
 CALL_API = re.compile(r"invoke-[^\n]*L(android/telecom|android/net/sip|android/net/rtp)/")
+# Le Bluetooth ne sert jamais à un son : ni profil casque ou haut-parleur, ni liaison audio d'appel.
+BLUETOOTH_AUDIO = re.compile(
+    r"invoke-[^\n]*(Landroid/bluetooth/Bluetooth(Headset|A2dp|HearingAid|LeAudio)\w*;"
+    r"|Landroid/media/AudioManager;\.(startBluetoothSco|setBluetoothScoOn|setCommunicationDevice))")
+# « neverForLocation » (valeur de `usesPermissionFlags`) : obligatoire sur BLUETOOTH_SCAN.
+NEVER_FOR_LOCATION = 0x00010000
 CALL_NATIVE = re.compile(r"(webrtc|jingle|pjsip|pjsua|linphone|ringrtc|mediasoup|livekit|agora|srtp)", re.I)
 CALL_PERMISSIONS = {
     "android.permission.MANAGE_OWN_CALLS", "android.permission.CALL_PHONE", "android.permission.USE_SIP",
     "android.permission.BIND_TELECOM_CONNECTION_SERVICE", "android.permission.ANSWER_PHONE_CALLS",
     "android.permission.READ_PHONE_STATE", "android.permission.MODIFY_AUDIO_SETTINGS",
-    "android.permission.BLUETOOTH_CONNECT", "android.permission.FOREGROUND_SERVICE_PHONE_CALL",
+    "android.permission.FOREGROUND_SERVICE_PHONE_CALL", "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
     "android.permission.FOREGROUND_SERVICE_MICROPHONE", "android.permission.FOREGROUND_SERVICE_CAMERA",
     "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.SYSTEM_ALERT_WINDOW",
 }
@@ -131,6 +142,10 @@ def check_manifest(root):
             fail(f"permission d'appel interdite (règle 11) : {name}")
         elif name not in PERMISSIONS:
             fail(f"permission non prévue : {name}")
+        if name == "android.permission.BLUETOOTH_SCAN":
+            flags = p.get(A + "usesPermissionFlags") or "0"
+            if flags != "neverForLocation" and not int(flags, 0) & NEVER_FOR_LOCATION:
+                fail("BLUETOOTH_SCAN sans neverForLocation")
     for f in root.iter("uses-feature"):
         if "telephony" in (f.get(A + "name") or "") or "sip" in (f.get(A + "name") or ""):
             fail(f"fonction de téléphonie déclarée (règle 11) : {f.get(A + 'name')}")
@@ -236,6 +251,9 @@ def check_dex(apk, tmp):
                 found = CALL_API.search(code)
                 if found:
                     fail(f"{n} : API d'appel du système utilisée (règle 11) {found.group(1)}")
+                found = BLUETOOTH_AUDIO.search(code)
+                if found:
+                    fail(f"{n} : Bluetooth audio interdit (règle 11) {found.group(1)}")
             for rx in SECRETS:
                 if rx.search(data):
                     fail(f"{n} : secret reconnaissable ({rx.pattern[:24]!r}…)")

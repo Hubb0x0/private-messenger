@@ -1,5 +1,8 @@
 # Étude — Mode hors réseau par Bluetooth ou Wi-Fi Direct (avant tout code)
 
+Statut : codé le 2026-12-22 comme option par contact, en Bluetooth seulement, sur la branche `claude/mod-bluetooth`
+(PROTOCOL §4.2 ter, RT-31, DECISIONS). Le texte qui suit est celui de l'étude, écrite avant.
+
 Demande : une option d'urgence, désactivée par défaut, pour échanger des messages quand Internet est
 coupé (inspiration : Briar et bitchat). Rien n'est codé. Cette étude dit ce que la radio expose, ce
 qu'il faudrait construire, et ce que je recommande.

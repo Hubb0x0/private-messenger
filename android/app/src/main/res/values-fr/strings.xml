@@ -424,4 +424,23 @@
     <string name="rollback_memory_lost">Le téléphone ne retrouve plus la trace du dernier état de ce coffre : elle a été effacée, modifiée ou remplacée par une ancienne. Il est impossible de dire si ce coffre est le plus récent. Si vous n\'avez rien restauré ni réinitialisé vous-même, considérez que quelqu\'un a eu accès au téléphone.</string>
     <string name="rollback_continue">Continuer avec ce coffre</string>
     <string name="rollback_lock">Verrouiller</string>
+    <string name="radio_now">Échanger maintenant par Bluetooth</string>
+    <string name="radio_propose">Bluetooth sans Internet…</string>
+    <string name="radio_answer">Bluetooth sans Internet : répondre…</string>
+    <string name="radio_cancel_offer">Bluetooth : annuler la proposition</string>
+    <string name="radio_forbid">Bluetooth : retirer l\'accord</string>
+    <string name="radio_title">Échanger par Bluetooth avec ce contact ?</string>
+    <string name="radio_text">Quand vous êtes l\'un près de l\'autre et sans Internet, vos téléphones pourront se passer les messages en attente. Il faut l\'accord des deux, donné tant qu\'Internet marche.\n\nRien ne s\'allume tout seul : chaque échange se lance par un bouton, sur les deux téléphones, à peu près en même temps, et s\'arrête au bout de cinq minutes au plus ou dès que vous quittez la conversation.\n\nCe que cela révèle : pendant ces minutes, une personne proche équipée d\'un récepteur voit qu\'un téléphone émet, peut le localiser et voir deux téléphones se parler. Elle n\'apprend ni qui vous êtes ni ce que vous dites, et nos données ne lui permettent pas de vous reconnaître un autre jour. Votre téléphone a aussi sa propre signature radio, que l\'application ne peut pas cacher. Évitez cette fonction dans un lieu surveillé.</string>
+    <string name="radio_verify_first">Vérifiez d\'abord ce contact en personne (numéro de sécurité).</string>
+    <string name="radio_confirm">D\'accord</string>
+    <string name="radio_refuse">Refuser</string>
+    <string name="radio_proposed">Votre contact propose l\'échange par Bluetooth sans Internet. Toucher pour répondre.</string>
+    <string name="radio_looking">Bluetooth allumé : votre téléphone est repérable. Recherche du contact…</string>
+    <string name="radio_talking">Bluetooth allumé : échange en cours…</string>
+    <string name="radio_stop">Arrêter</string>
+    <string name="notice_radio_changed">Un contact a changé son accord pour l\'échange par Bluetooth.</string>
+    <string name="notice_radio_done">Échange Bluetooth terminé. La radio est arrêtée.</string>
+    <string name="error_radio_refused">Bluetooth refusé : rien n\'a été émis.</string>
+    <string name="error_radio_not_found">Contact introuvable par Bluetooth. Rapprochez-vous, lancez l\'échange sur les deux téléphones en même temps et vérifiez que leur heure est juste.</string>
+    <string name="error_radio_unavailable">Bluetooth indisponible. Allumez-le vous-même dans les réglages du téléphone, puis recommencez.</string>
 </resources>

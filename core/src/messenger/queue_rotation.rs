@@ -113,6 +113,17 @@ impl Messenger {
         id: &ContactId,
         old: &SendQueue,
     ) {
+        self.hold_unsent(link, id, old);
+        self.flush_unsent(link, id);
+    }
+
+    /// Première moitié de [`Self::reseal_pending`] : reprend et enregistre, sans rien déposer.
+    pub(super) fn hold_unsent(
+        &mut self,
+        link: &mut dyn RelayLink,
+        id: &ContactId,
+        old: &SendQueue,
+    ) {
         let Ok(blobs) = link.take_pending(&old.send_id) else {
             return;
         };
@@ -132,7 +143,6 @@ impl Messenger {
         }
         // Au mieux : un échec d'enregistrement laisse les messages en mémoire, déposés plus bas.
         let _ = link.checkpoint(self);
-        self.flush_unsent(link, id);
     }
 
     /// Confie la destruction de l'ancienne file au lien (le facteur la vide puis la détruit à un instant

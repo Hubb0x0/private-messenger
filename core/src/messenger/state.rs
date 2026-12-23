@@ -59,6 +59,17 @@ pub(super) struct SendQueue {
     pub(super) key: QueueKey,
 }
 
+impl Clone for SendQueue {
+    fn clone(&self) -> Self {
+        Self {
+            relay: self.relay.clone(),
+            send_id: self.send_id,
+            auth: AuthSeed::from_bytes(self.auth.expose()),
+            key: self.key.clone(),
+        }
+    }
+}
+
 impl SendQueue {
     fn write(&self, w: &mut Writer) -> Result<()> {
         w.str(self.relay.as_str())?;
@@ -357,6 +368,8 @@ pub(super) struct Contact {
     /// Contact né d'une présentation (B1) : nom de la personne qui l'a présenté, tel qu'il était à ce
     /// moment. Sert à la mention « présenté par …, non vérifié en personne » ; ne vaut jamais vérification.
     pub(super) introduced_by: Option<String>,
+    /// Accord pour l'échange par Bluetooth (désactivé par défaut).
+    pub(super) radio: super::radio::Radio,
 }
 
 impl Stage {
@@ -491,6 +504,7 @@ impl Contact {
                 w.str(name)?;
             }
         }
+        self.radio.write(w)?;
         Ok(())
     }
 
@@ -550,6 +564,7 @@ impl Contact {
                 }
                 _ => return Err(Error::Corrupted),
             },
+            radio: super::radio::Radio::read(r)?,
         };
         // Une étape en attente n'existe que dans les états de reprise, et inversement.
         let resuming = matches!(

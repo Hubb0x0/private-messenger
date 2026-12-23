@@ -2353,3 +2353,37 @@ Un verrou couvre toute l'ouverture d'une base, dérivation de la clé exclue. Al
 vide au démarrage (dépend de l'ordre des appels) et réessayer après un échec (cache la cause). Aucun ralentissement
 attendu : l'application n'ouvre qu'un coffre. L'essai statistique, qui se relançait dans 2 400 processus neufs, est
 remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12) et la règle n'a pas été assouplie.
+
+## Bluetooth sans Internet (partie 2, module 5, 2026-12-22)
+
+- **Copies seulement** : les messages restent destinés au relais. Une copie perdue ne coûte rien, et la radio ne décide
+  jamais qu'un message est remis.
+- **Accord donné à l'avance, par la session chiffrée** : chacun envoie une moitié de secret. Un accord sans Internet (QR)
+  aurait demandé un nouvel échange de clés ; écarté.
+- **Clé qui change chaque jour, à sens unique** : elle ne permet pas de relire d'anciennes captures. Coût : un téléphone
+  dont l'horloge recule d'un jour ou plus refuse l'échange.
+- **Identifiant de 16 octets renouvelé toutes les deux minutes, seule donnée émise** : 15 octets dérivés de la clé, plus
+  le port Bluetooth masqué. Ni nom, ni puissance, ni donnée de fabricant, ni mention de l'application. Un identifiant fixe
+  « de service » aurait permis de compter les utilisateurs dans une foule ; écarté.
+- **Un seul des deux émet** ; l'autre cherche. Le rôle est fixé avec l'accord.
+- **Noise `NNpsk0` par la crate `snow`** plutôt qu'un assemblage à nous (règle 1). Le chiffrement de Bluetooth n'est pas
+  utilisé : il demande un appairage, que le système garde en mémoire.
+- **Toujours huit trames par série**, avec ou sans message : la taille ne dit que « une, deux ou trois séries ».
+- **Android 12 au moins** : avant, chercher en Bluetooth demande la permission de position, interdite ici.
+- **Pas de service de premier plan** : la radio s'éteint avec l'écran de la conversation. Moins pratique, plus sûr.
+- **`BLUETOOTH_CONNECT` retirée de la liste des permissions d'appel** de `scripts/apk-audit.py`. Elle y était parce que
+  les applications d'appel s'en servent pour les casques ; ce module en a besoin pour relier deux téléphones. La
+  vérification n'est pas affaiblie : l'audit cherche maintenant les appels eux-mêmes (casque, haut-parleur, liaison audio),
+  refuse `BLUETOOTH_SCAN` sans « jamais pour la position », et semgrep réserve le Bluetooth au paquet `radio`.
+- **Pas de relais par des inconnus**, comme demandé.
+- **Test corrigé** : `AppTest.only_the_network_and_camera_permissions_are_requested` compare la liste exacte des
+  permissions. Il a échoué à raison : ce module en ajoute trois (`BLUETOOTH_ADVERTISE`, `_CONNECT`, `_SCAN`). Elles
+  sont ajoutées à la liste, qui reste exacte ; toute autre permission fait toujours échouer le test.
+- **Test corrigé** : `a_stranger_gets_nothing_and_changes_nothing` exigeait « terminé » au second appel après un refus.
+  C'était l'attente qui était fausse : un refus doit rester un refus, sinon un appelant distrait annoncerait un échange
+  réussi. Le test exige maintenant l'erreur ; rien d'autre n'y change.
+
+| Crate | Version | Licence | Raison | Alternatives écartées |
+|---|---|---|---|---|
+| `snow` (dans `pm-radio`) | 0.10.3, options minimales | Apache-2.0 OU MIT | protocole Noise, implémentation publiée et répandue ; s'appuie sur RustCrypto et dalek, déjà présents | assembler nous-mêmes X25519 et ChaCha20 (interdit) ; TLS avec clé partagée (bien plus de code) ; chiffrement Bluetooth (appairage) |
+| `hkdf`, `sha2` (déjà présentes) | 0.13.0, 0.11 | MIT OU Apache-2.0 | dérivation des identifiants | aucune |

@@ -424,4 +424,23 @@
     <string name="rollback_memory_lost">The phone can no longer find its record of this vault\'s last state: it was erased, altered or replaced by an old one. There is no way to tell whether this vault is the latest one. If you did not restore or reset anything yourself, assume someone had access to the phone.</string>
     <string name="rollback_continue">Continue with this vault</string>
     <string name="rollback_lock">Lock</string>
+    <string name="radio_now">Exchange now over Bluetooth</string>
+    <string name="radio_propose">Bluetooth without Internet…</string>
+    <string name="radio_answer">Bluetooth without Internet: answer…</string>
+    <string name="radio_cancel_offer">Bluetooth: cancel the offer</string>
+    <string name="radio_forbid">Bluetooth: withdraw consent</string>
+    <string name="radio_title">Exchange over Bluetooth with this contact?</string>
+    <string name="radio_text">When you are close to each other and without Internet, your phones can hand over waiting messages. Both of you must agree, while Internet still works.\n\nNothing turns on by itself: each exchange is started with a button, on both phones, at about the same time, and stops after five minutes at most or as soon as you leave the conversation.\n\nWhat this reveals: during those minutes, someone nearby with a receiver sees that a phone is transmitting, can locate it and can see two phones talking. They learn neither who you are nor what you say, and our data does not let them recognise you another day. Your phone also has its own radio signature, which the app cannot hide. Avoid this feature in a monitored place.</string>
+    <string name="radio_verify_first">Verify this contact in person first (safety number).</string>
+    <string name="radio_confirm">Agree</string>
+    <string name="radio_refuse">Refuse</string>
+    <string name="radio_proposed">Your contact offers to exchange over Bluetooth without Internet. Tap to answer.</string>
+    <string name="radio_looking">Bluetooth on: your phone can be detected. Looking for your contact…</string>
+    <string name="radio_talking">Bluetooth on: exchanging…</string>
+    <string name="radio_stop">Stop</string>
+    <string name="notice_radio_changed">A contact changed their consent for Bluetooth exchange.</string>
+    <string name="notice_radio_done">Bluetooth exchange finished. The radio is off.</string>
+    <string name="error_radio_refused">Bluetooth refused: nothing was transmitted.</string>
+    <string name="error_radio_not_found">Contact not found over Bluetooth. Move closer, start the exchange on both phones at the same time and check that their clocks are right.</string>
+    <string name="error_radio_unavailable">Bluetooth unavailable. Turn it on yourself in the phone settings, then try again.</string>
 </resources>

@@ -565,3 +565,29 @@ sécurité le révèle. Le modèle formel (`formal/`) établit, pour le 1-à-1 e
 secret des clés de file, des graines d'envoi et des messages, et l'accord des deux côtés en fin de
 poignée de main, face à un relais malveillant. Il ne dit rien du temps, des volumes, de la
 disponibilité, des groupes, ni de la conformité du code au modèle.
+
+## Échange par Bluetooth sans Internet (partie 2, module 5)
+
+Désactivé par défaut, contact par contact : contact vérifié en personne, accord des deux côtés donné tant qu'Internet
+marche, puis un appui sur les deux téléphones à chaque échange. Cinq minutes au plus, seulement conversation affichée.
+
+- **Ce que cela apporte** : deux personnes côte à côte se passent leurs messages en attente quand Internet est coupé.
+- **Ce qu'un attaquant y gagne** (rien tant qu'aucun échange n'est lancé) :
+
+| Attaquant | Ce qu'il obtient pendant un échange | Ce qu'il n'obtient pas |
+|---|---|---|
+| Récepteur radio à proximité | un téléphone émet ici, maintenant ; sa position approximative ; deux téléphones se parlent, et combien de séries ils échangent (une à trois) | qui, quoi, ni le même téléphone un autre jour **par nos données** (RT-31) |
+| Le même, avec un matériel de laboratoire | la signature physique de la puce radio, propre à chaque téléphone | hors de portée de l'application |
+| Quelqu'un qui connaît cette application | un identifiant de 128 bits qui change toutes les deux minutes est rare : il peut deviner que c'est elle | quel contact |
+| Inconnu qui se connecte | une adresse Bluetooth et un port, huit essais au plus | aucun octet de message ; il est écarté dès le premier bloc |
+| Appareil qui relaie la radio plus loin | fait croire que les deux téléphones sont proches | ni lecture, ni modification |
+| Qui saisit le téléphone déverrouillé | la clé du jour : reconnaître les annonces **à venir** avec ce contact | les annonces des jours passés |
+| Faille de la pile Bluetooth d'Android | attaque du téléphone lui-même, comme avec tout usage du Bluetooth | |
+
+- **Séparation** : processus `:radio`, qui ne reçoit qu'un plan de quelques minutes et des blobs chiffrés. Il a le même
+  identifiant Android que l'application : la séparation protège contre une fuite de mémoire, pas contre une prise de
+  contrôle complète de ce processus.
+- **Limites** : le choix de l'adresse radio appartient à Android (changement à chaque nouvelle annonce **non vérifié** sur
+  un téléphone) ; un observateur sur place peut suivre un téléphone d'une fenêtre à la suivante pendant les cinq minutes,
+  par la puissance reçue ; les deux horloges doivent être d'accord à deux minutes près ; seuls les messages encore en
+  attente, vingt-quatre au plus, sont copiés. Jamais essayé sur de vrais téléphones.

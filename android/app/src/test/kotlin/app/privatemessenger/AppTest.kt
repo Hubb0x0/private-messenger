@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package app.privatemessenger
 
+import app.privatemessenger.radio.RadioPhase
+import uniffi.pm_ffi.MessengerEvent
+import uniffi.pm_ffi.RadioStatus
+import kotlinx.coroutines.launch
+import androidx.compose.ui.test.assertIsNotEnabled
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -146,6 +151,11 @@ class AppTest {
             "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
             // Relance du facteur au démarrage du téléphone (red team RT-17, récepteur non exporté).
             "android.permission.RECEIVE_BOOT_COMPLETED",
+            // Bluetooth sans Internet (partie 2, module 5) : demandées au premier démarrage par
+            // l'utilisateur seulement ; la recherche est déclarée « jamais pour la position ».
+            "android.permission.BLUETOOTH_ADVERTISE",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_SCAN",
             // Permission interne d'androidx.core (récepteurs non exportés), propre à l'application.
             // (préfixée par l'identifiant : `app.privatemessenger`, `.debug` pour l'APK de mesures).
             "${rule.activity.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -1574,6 +1584,166 @@ class AppTest {
         assertFalse(state.contacts.single().fast)
         assertEquals("setContactFast:false", state.calls.last { it.startsWith("setContactFast") })
         rule.onNodeWithTag("fast-mark").assertDoesNotExist()
+    }
+
+    private val bluetooth = listOf("ADVERTISE", "CONNECT", "SCAN").map { "android.permission.BLUETOOTH_$it" }
+
+    /** Conversation ouverte avec Alice, vérifiée, dont l'accord Bluetooth est [status]. */
+    private fun radioContact(status: RadioStatus, verified: Boolean = true): String {
+        onboard()
+        val alice = addContact()
+        state.update(alice) { it.copy(verified = verified, radio = status) }
+        state.events += MessengerEvent.RadioChanged(alice)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        return alice
+    }
+
+    private fun checkRadio() {
+        rule.runOnUiThread { kotlinx.coroutines.MainScope().launch { model.checkRadio() } }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun bluetooth_is_off_by_default_and_agreed_only_after_the_warning_with_a_verified_contact() {
+        val alice = radioContact(RadioStatus.OFF, verified = false)
+        click("menu")
+        rule.onNodeWithTag("radio-now").assertDoesNotExist()
+        click("radio-toggle")
+        rule.onNodeWithTag("radio-text").assertTextContains("localiser", substring = true)
+        rule.onNodeWithTag("radio-unverified").assertExists()
+        rule.onNodeWithTag("radio-confirm").assertIsNotEnabled()
+        click("radio-cancel")
+        assertFalse(state.calls.contains("allowRadio"))
+
+        state.update(alice) { it.copy(verified = true) }
+        rule.runOnUiThread { model.setEphemeral(alice, 0u) }
+        rule.waitForIdle()
+        click("menu")
+        click("radio-toggle")
+        rule.onNodeWithTag("radio-unverified").assertDoesNotExist()
+        assertFalse(state.calls.contains("allowRadio"))
+        click("radio-confirm")
+        assertEquals(RadioStatus.OFFERED, state.contacts.single().radio)
+        // Un accord n'allume rien.
+        assertFalse(app.radio.running)
+        assertNull(app.radio.plan)
+    }
+
+    @Test
+    fun a_bluetooth_offer_from_the_contact_does_nothing_until_answered() {
+        radioContact(RadioStatus.PROPOSED)
+        assertFalse(state.calls.contains("allowRadio"))
+        click("radio-proposed")
+        click("radio-cancel")
+        assertEquals("forbidRadio", state.calls.last { it.endsWith("Radio") })
+        assertEquals(RadioStatus.OFF, state.contacts.single().radio)
+        assertFalse(app.radio.running)
+    }
+
+    @Test
+    fun bluetooth_permissions_are_asked_only_when_exchanging_and_a_refusal_transmits_nothing() {
+        radioContact(RadioStatus.AGREED)
+        assertNull(org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity)
+        click("menu")
+        click("radio-now")
+        val asked = requireNotNull(org.robolectric.Shadows.shadowOf(rule.activity).lastRequestedPermission)
+        assertEquals(bluetooth.toSet(), asked.requestedPermissions.toSet())
+        assertFalse(state.calls.contains("radioPlan"))
+        rule.runOnUiThread { model.radioRefused() }
+        rule.waitForIdle()
+        assertFalse(app.radio.running)
+        rule.onNodeWithTag("radio-on").assertDoesNotExist()
+    }
+
+    private fun startRadio(): String {
+        val alice = radioContact(RadioStatus.AGREED)
+        org.robolectric.Shadows.shadowOf(rule.activity.application).grantPermissions(*bluetooth.toTypedArray())
+        click("menu")
+        click("radio-now")
+        assertTrue(app.radio.running)
+        rule.onNodeWithTag("radio-on").assertIsDisplayed()
+        return alice
+    }
+
+    @Test
+    fun a_bluetooth_exchange_shows_what_it_received_then_turns_itself_off() {
+        val alice = startRadio()
+        assertTrue(app.radio.plan.contentEquals(byteArrayOf(1, 2, 3)))
+        app.radio.reports += RadioReport(RadioPhase.TALKING, null)
+        app.radio.reports += RadioReport(RadioPhase.DONE, "reçu par radio".toByteArray())
+        app.radio.reports += RadioReport(RadioPhase.DONE, null)
+        checkRadio()
+        assertTrue(model.radioTalking)
+        checkRadio()
+        assertEquals(alice, model.radioWith)
+        checkRadio()
+        assertNull(model.radioWith)
+        assertFalse(app.radio.running)
+        rule.onNodeWithTag("radio-on").assertDoesNotExist()
+        rule.onNodeWithText("reçu par radio", substring = true).assertExists()
+    }
+
+    @Test
+    fun the_radio_goes_off_with_the_button_on_leaving_and_on_locking() {
+        val alice = startRadio()
+        click("radio-stop")
+        assertFalse(app.radio.running)
+
+        fun again() {
+            click("menu")
+            click("radio-now")
+            assertTrue(app.radio.running)
+        }
+        again()
+        rule.runOnUiThread { model.back() }
+        checkRadio()
+        assertFalse("autre écran", app.radio.running)
+
+        rule.runOnUiThread { model.show(Screen.Conversation(alice)) }
+        rule.waitForIdle()
+        again()
+        rule.runOnUiThread { model.onBackground() }
+        assertFalse("application quittée", app.radio.running)
+        rule.runOnUiThread { model.onForeground() }
+        rule.waitForIdle()
+
+        if (model.screen is Screen.Conversation) {
+            again()
+            rule.runOnUiThread { model.lock() }
+            assertFalse("verrouillage", app.radio.running)
+        }
+    }
+
+    @Test
+    fun the_radio_goes_off_when_the_contact_withdraws_or_when_bluetooth_is_unavailable() {
+        val alice = startRadio()
+        state.events += MessengerEvent.RadioChanged(alice)
+        rule.runOnUiThread { model.pollNow() }
+        rule.waitForIdle()
+        assertFalse(app.radio.running)
+
+        click("menu")
+        click("radio-now")
+        app.radio.reports += RadioReport(RadioPhase.UNAVAILABLE, null)
+        checkRadio()
+        assertFalse(app.radio.running)
+        assertTrue(requireNotNull(model.error).contains("Allumez-le vous-même"))
+
+        app.radio.starts = false
+        click("menu")
+        click("radio-now")
+        assertNull(model.radioWith)
+    }
+
+    @Test
+    fun a_phone_that_cannot_do_it_is_never_offered_bluetooth() {
+        app.radio.able = false
+        radioContact(RadioStatus.PROPOSED)
+        rule.onNodeWithTag("radio-proposed").assertDoesNotExist()
+        click("menu")
+        rule.onNodeWithTag("radio-toggle").assertDoesNotExist()
+        rule.onNodeWithTag("radio-now").assertDoesNotExist()
     }
 
     @Test

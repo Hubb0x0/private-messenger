@@ -80,6 +80,7 @@ import app.privatemessenger.SecurityPatch
 import app.privatemessenger.Texts
 import app.privatemessenger.facteur.FacteurStats
 import app.privatemessenger.facteur.SavedBridges
+import app.privatemessenger.radio.RadioPermissions
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -96,6 +97,7 @@ import uniffi.pm_ffi.MessageView
 import uniffi.pm_ffi.QueueExpiry
 import uniffi.pm_ffi.QuoteView
 import uniffi.pm_ffi.QuotedContent
+import uniffi.pm_ffi.RadioStatus
 
 /** Le relais des invitations ne répond pas ou refuse : un autre est proposé, jamais essayé d'office. */
 @Composable
@@ -692,6 +694,10 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
     var deleting by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var confirmingFast by remember { mutableStateOf(false) }
+    var confirmingRadio by remember { mutableStateOf(false) }
+    val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.isNotEmpty() && granted.values.all { it }) model.startRadio(contactId) else model.radioRefused()
+    }
     var introducing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
@@ -742,6 +748,44 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                         },
                         modifier = Modifier.testTag("fast-toggle"),
                     )
+                    if (contact != null && model.canRadio) {
+                        if (contact.radio == RadioStatus.AGREED) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.radio_now)) },
+                                onClick = {
+                                    menu = false
+                                    // Permissions demandées ici seulement, au moment de s'en servir.
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        if (RadioPermissions.granted(context)) model.startRadio(contactId)
+                                        else bluetooth.launch(RadioPermissions.NAMES)
+                                    }
+                                },
+                                enabled = !model.busy && model.radioWith == null,
+                                modifier = Modifier.testTag("radio-now"),
+                            )
+                        }
+                        val off = contact.radio == RadioStatus.OFF || contact.radio == RadioStatus.PROPOSED
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        when (contact.radio) {
+                                            RadioStatus.OFF -> R.string.radio_propose
+                                            RadioStatus.PROPOSED -> R.string.radio_answer
+                                            RadioStatus.OFFERED -> R.string.radio_cancel_offer
+                                            RadioStatus.AGREED -> R.string.radio_forbid
+                                        },
+                                    ),
+                                )
+                            },
+                            onClick = {
+                                menu = false
+                                // Retirer l'accord ne demande rien ; le donner, si.
+                                if (off) confirmingRadio = true else model.forbidRadio(contactId)
+                            },
+                            modifier = Modifier.testTag("radio-toggle"),
+                        )
+                    }
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_attach)) }, onClick = {
                         menu = false
                         pick.launch(arrayOf("*/*"))
@@ -764,6 +808,23 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.conversation_delete_contact)) }, onClick = { menu = false; deleting = true })
                 }
             }
+        }
+        if (model.radioWith == contactId) {
+            // Visible tant que le téléphone émet ou cherche.
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("radio-on"), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(if (model.radioTalking) R.string.radio_talking else R.string.radio_looking),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { model.stopRadio() }, Modifier.testTag("radio-stop")) { Text(stringResource(R.string.radio_stop)) }
+            }
+        }
+        if (contact?.radio == RadioStatus.PROPOSED && model.canRadio) {
+            Text(
+                stringResource(R.string.radio_proposed),
+                modifier = Modifier.padding(horizontal = 16.dp).clickable { confirmingRadio = true }.testTag("radio-proposed"),
+            )
         }
         if (contact?.fast == true) {
             // Marque permanente : visible tant que la conversation est en Rapide.
@@ -913,6 +974,36 @@ private fun ConversationScreen(model: AppModel, contactId: String) {
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { introducing = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+    if (confirmingRadio && contact != null) {
+        AlertDialog(
+            onDismissRequest = { confirmingRadio = false },
+            title = { Text(stringResource(R.string.radio_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.radio_text), modifier = Modifier.testTag("radio-text"))
+                    if (!contact.verified) {
+                        Text(stringResource(R.string.radio_verify_first), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("radio-unverified"))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmingRadio = false; model.allowRadio(contactId) },
+                    enabled = contact.verified,
+                    modifier = Modifier.testTag("radio-confirm"),
+                ) { Text(stringResource(R.string.radio_confirm)) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        confirmingRadio = false
+                        if (contact.radio == RadioStatus.PROPOSED) model.forbidRadio(contactId)
+                    },
+                    modifier = Modifier.testTag("radio-cancel"),
+                ) { Text(stringResource(if (contact.radio == RadioStatus.PROPOSED) R.string.radio_refuse else R.string.common_cancel)) }
+            },
         )
     }
     if (confirmingFast) {

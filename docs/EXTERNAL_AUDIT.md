@@ -37,7 +37,7 @@ et après des essais verts sur émulateurs Android. D'ici là, ce document décr
   RustCrypto, ring, SQLCipher) ne sont pas à réauditer : c'est **leur usage** qui l'est.
 - **Construire et tester** : `docs/BUILD.md`. Rust : `cargo test --all` (environ 430 tests, aucun ignoré) ;
   Tor réel : job CI `tor` ; Android : `scripts/android-build.sh` (Robolectric, 87 tests, lint) ; liaisons Kotlin :
-  `scripts/kotlin-bindings-test.sh`. Fuzzing : `core/fuzz`, `courier/fuzz`, `relay/fuzz`,
+  `scripts/kotlin-bindings-test.sh`. Fuzzing : `core/fuzz`, `courier/fuzz`, `radio/fuzz`, `relay/fuzz`,
   `wake/fuzz`, `release/fuzz` (`cargo +nightly fuzz run <cible>`), corpus et graines fournis.
 - **Garde-fous automatiques** : lints `unsafe_code = forbid`, interdiction de `unwrap`/`expect`/`panic`/
   indexation/arithmétique non vérifiée ; `cargo audit`, `cargo deny` ; semgrep (règles du projet dans
@@ -121,6 +121,9 @@ team, `docs/REDTEAM.md`) ; viennent ensuite les zones numérotées.
 14. **Études en attente de décision du propriétaire** (`docs/studies/`) : sauvegarde chiffrée, ponts
     Tor, retour en arrière du coffre, plusieurs relais par invitation, coffre leurre, voix anonymisée,
     mixnet, cœur isolé, vérification formelle. Un avis sur les options retenues est bienvenu.
+15. **Bluetooth sans Internet** (branche `claude/mod-bluetooth`, `pm-radio`, RT-31) : dérivation des identifiants et des
+    secrets de liaison à partir de la clé du jour ; emploi de `snow` ; adresse radio réellement choisie par Android à
+    chaque nouvelle annonce ; analyse des données reçues avant la fin de la poignée de main.
 
 ## 4. Failles connues non corrigées et limites (à ne pas rapporter comme découvertes)
 

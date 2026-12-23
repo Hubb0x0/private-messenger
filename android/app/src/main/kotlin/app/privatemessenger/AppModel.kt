@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.graphics.Bitmap
+import app.privatemessenger.radio.RadioPhase
 import uniffi.pm_ffi.ArchiveView
 import uniffi.pm_ffi.AttachmentType
 import uniffi.pm_ffi.BackupExport
@@ -162,6 +163,8 @@ data class Timing(
     val idleCheckMs: Long = 15_000,
     val noiseMinMs: Long = 30_000,
     val noiseMaxMs: Long = 300_000,
+    /** Suivi d'un échange Bluetooth en cours. */
+    val radioMs: Long = 1_000,
 )
 
 /**
@@ -194,6 +197,8 @@ class AppModel(
     private val endProcess: () -> Unit = {},
     /** Mémoire de l'époque du coffre, hors du coffre (détection d'une ancienne copie, RT-14). */
     private val epochs: EpochGuard? = null,
+    /** Échange par Bluetooth sans Internet (processus `:radio`, module désactivé par défaut). */
+    private val radio: RadioControl? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val random = SecureRandom()
@@ -513,6 +518,7 @@ class AppModel(
         inviteFallback = null
         threatsRead = ""
         stopVoice()
+        stopRadio()
         viewOnce = false
         groups = emptyList()
         clearGroup()
@@ -538,6 +544,7 @@ class AppModel(
     fun onBackground() {
         // Jamais de microphone ouvert ni de son joué quand l'application n'est plus à l'écran.
         stopVoice()
+        stopRadio()
         backgroundSince = clock()
         if (settings.lockSecs == 0L) autoLock()
     }
@@ -842,6 +849,106 @@ class AppModel(
             voice?.giveBack?.invoke()
         }
         saveSetting(PREF_VOICE_OFF, if (off) "1" else "0") { copy(voiceOff = off) }
+    }
+
+    // --- Échange par Bluetooth sans Internet (partie 2, module 5) ---
+
+    /** Contact avec qui la radio est allumée ; `null` : éteinte. */
+    var radioWith by mutableStateOf<String?>(null)
+        private set
+
+    /** Un appareil est relié en ce moment. */
+    var radioTalking by mutableStateOf(false)
+        private set
+
+    /** Ce téléphone sait faire ; sinon rien n'est proposé à l'écran. */
+    val canRadio: Boolean get() = radio?.supported() == true
+
+    private var radioJob: Job? = null
+
+    /** Propose au contact, ou accepte sa proposition (avertissement déjà lu). N'allume rien. */
+    fun allowRadio(contact: String) = act({ it.allowRadio(contact) })
+
+    /** Retire l'accord, ou refuse la proposition. */
+    fun forbidRadio(contact: String) {
+        if (radioWith == contact) stopRadio()
+        act({ it.forbidRadio(contact) })
+    }
+
+    /** L'utilisateur a refusé les permissions Bluetooth : rien n'est émis. */
+    fun radioRefused() {
+        error = t(R.string.error_radio_refused)
+    }
+
+    /** Un seul échange, tout de suite, avec ce contact ; s'éteint seul. */
+    fun startRadio(contact: String) {
+        val r = radio ?: return
+        val b = backend ?: return
+        if (busy || radioWith != null) return
+        act({ it.radioPlan(contact) }) { plan ->
+            // Écran quitté pendant la préparation : rien ne s'allume.
+            if (backgroundSince != null || radioWith != null) {
+                plan.fill(0)
+                return@act
+            }
+            radioWith = contact
+            radioTalking = false
+            radioJob = scope.launch {
+                val ok = withContext(io) { runCatching { r.start(plan) }.getOrDefault(false) }
+                plan.fill(0)
+                if (!ok) {
+                    stopRadio()
+                    if (backend === b) error = t(R.string.error_radio_unavailable)
+                    return@launch
+                }
+                while (timing.radioMs > 0 && radioWith != null) {
+                    delay(timing.radioMs)
+                    checkRadio()
+                }
+            }
+        }
+    }
+
+    /** Relève ce que la radio a reçu et suit son état ; l'éteint si la conversation n'est plus à l'écran. */
+    suspend fun checkRadio() {
+        val r = radio ?: return
+        val b = backend ?: return
+        val contact = radioWith ?: return
+        val report = withContext(io) { r.report() }
+        if (backend !== b || radioWith != contact) return
+        val received = report.received
+        if (received != null) {
+            // Enregistré comme une relève ; les doubles du relais sont ignorés par le cœur.
+            val events = try {
+                withContext(io) { b.radioReceive(contact, received) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (backend !== b) return
+            if (events.isNotEmpty()) onEvents(b, events)
+        }
+        radioTalking = report.phase == RadioPhase.TALKING
+        val shown = (screen as? Screen.Conversation)?.contact == contact
+        if (shown && (!report.phase.over || received != null)) return
+        stopRadio()
+        if (!report.phase.over) return
+        when (report.phase) {
+            RadioPhase.DONE -> notice = t(R.string.notice_radio_done)
+            RadioPhase.NOT_FOUND -> error = t(R.string.error_radio_not_found)
+            else -> error = t(R.string.error_radio_unavailable)
+        }
+    }
+
+    /** Éteint la radio tout de suite (bouton, écran quitté, verrouillage). */
+    fun stopRadio() {
+        if (radioWith == null) return
+        radioWith = null
+        radioTalking = false
+        radio?.stop()
+        // En dernier : cet appel vient parfois de cette tâche elle-même.
+        radioJob = null
     }
 
     /** L'utilisateur a refusé le microphone : rien n'est enregistré. */
@@ -1565,6 +1672,10 @@ class AppModel(
         }
         if (backend !== b) return
         online = true
+        onEvents(b, events)
+    }
+
+    private suspend fun onEvents(b: Backend, events: List<MessengerEvent>) {
         val incoming = events.any {
             it is MessengerEvent.Message || it is MessengerEvent.ContactConnected ||
                 it is MessengerEvent.ContactRequested || it is MessengerEvent.GroupMessage
@@ -1598,6 +1709,11 @@ class AppModel(
                 is MessengerEvent.QueueRestored ->
                     notice = t(R.string.notice_queue_restored)
                 is MessengerEvent.Introduction -> notice = t(R.string.notice_introduction)
+                is MessengerEvent.RadioChanged -> {
+                    // Accord retiré par le contact : plus aucune émission pour lui.
+                    if (radioWith == event.contact) stopRadio()
+                    if (canRadio) notice = t(R.string.notice_radio_changed)
+                }
                 else -> Unit
             }
         }

@@ -16,6 +16,7 @@ name = "pm_ffi"
 pm-core = { path = "../core" }
 pm-proto = { path = "../proto" }
 pm-courier = { path = "../courier" }
+pm-radio = { path = "../radio" }
 pm-transport = { path = "../transport" }
 zeroize = "1.8.2"
 thiserror = "2.0.18"

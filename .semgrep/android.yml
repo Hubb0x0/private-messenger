@@ -149,3 +149,34 @@ rules:
     paths:
       include: ["android/app/src/main/**/*.kt", "android.kt"]
       exclude: ["android/app/src/main/kotlin/app/privatemessenger/Voice.kt"]
+
+  - id: radio-never-touches-the-vault-or-the-internet
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le processus `:radio` ne détient ni le coffre, ni la phrase, ni le modèle, et n'ouvre aucune connexion
+      Internet : il ne connaît qu'un plan pour quelques minutes et des blobs chiffrés.
+    pattern-regex: '\b(PrivateMessenger|Backend|BackendFactory|DeviceSecret\w*|KeystoreDeviceSecret|AppModel|passphrase|PmApplication|CourierService)\b'
+    paths:
+      include: ["android/app/src/main/kotlin/app/privatemessenger/radio/"]
+
+  - id: bluetooth-only-in-the-radio-process
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Bluetooth seulement dans le paquet `radio` (processus `:radio`) : le processus qui tient le coffre ne
+      touche jamais à la radio. Ni appairage, ni activation du Bluetooth, ni nom ou adresse lus, nulle part.
+    pattern-regex: '\b(android\.bluetooth|BluetoothAdapter|BluetoothManager|BluetoothSocket)\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]
+      exclude: ["android/app/src/main/kotlin/app/privatemessenger/radio/**"]
+
+  - id: bluetooth-keeps-no-trace-and-gives-no-name
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Le module radio n'appaire jamais (le système garderait l'adresse du contact), n'allume pas le Bluetooth
+      et ne lit ni n'émet de nom ou d'adresse.
+    pattern-regex: '\b(createBond|setPairingConfirmation|ACTION_REQUEST_ENABLE|ACTION_REQUEST_DISCOVERABLE|startDiscovery|getRemoteDevice|addManufacturerData|addServiceData|setIncludeDeviceName\(true|setIncludeTxPowerLevel\(true|listenUsingL2capChannel|createL2capChannel|device\.(name|address)|adapter\??\.(name|address|enable))\b'
+    paths:
+      include: ["android/app/src/main/**/*.kt", "android.kt"]

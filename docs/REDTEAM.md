@@ -42,6 +42,7 @@ e95f85f) et `THREAT_MODEL.md` ; la comparaison est à la fin.
 | RT-23 | Message éphémère échu encore affiché dans une conversation ouverte | basse | corrigé | `an_expired_message_leaves_the_screen_even_when_nothing_else_happens` |
 | RT-24 | Média de groupe repéré par une rafale de dépôts | moyenne | atténué (75 % au lieu de 100 %) | `redteam/tests/group_media_timing.rs` |
 | RT-27 | Stockage plein pendant une relève : le message reçu était acquitté à la relève suivante sans jamais entrer dans l'historique | haute (perte de messages) | corrigé | `vault_attacks::rt27_a_storage_failure_during_a_poll_loses_no_message` |
+| RT-31 | Bluetooth sans Internet : reconnaître un téléphone d'une capture radio à l'autre, se faire passer pour le contact, occuper la radio | haute (suivi physique) | bloqué pour ce qui dépend de nos données ; signature radio et présence : **limites affichées** | `redteam/tests/radio_capture.rs`, `radio/tests/exchange.rs`, `core/tests/radio.rs`, `RadioTest` |
 | RT-26 | Ponts Tor enregistrés mais illisibles : le facteur joignait Tor directement, sans le dire | haute (pour qui utilise des ponts) | corrigé | `FacteurTest.rt26_*`, `ffi/tests/bridges.rs::rt26_*` |
 | RT-33 | Relais qui refuse ou ne répond plus pendant qu'un message Rapide attend : le facteur réessayait sans aucune pause | moyenne (batterie, données, usure du stockage) | corrigé | `courier/tests/courier.rs::rt33_a_failing_relay_never_makes_fast_mode_spin` |
 | RT-34 | Deux premières ouvertures de coffre simultanées dans un même processus : l'une échouait parfois | basse (aucune donnée exposée ; l'application n'ouvre qu'un coffre) | corrigé | `core/src/store.rs::rt34_vaults_are_opened_one_at_a_time` |
@@ -892,3 +893,24 @@ Le relecteur (sous-agent sans nos notes ni notre historique, avec le dépôt au 
 
 **Vus par nous seuls** : RT-06 (quotas globaux), RT-14 (retour en arrière du coffre, démontré),
 RT-15 (corrélation des dépôts, chiffrée), et les survivants de mutation.
+
+### RT-31 — Bluetooth sans Internet (partie 2, module 5)
+
+- **Attaquant 1 : deux captures radio à des moments différents**
+  (`rt31_two_radio_captures_do_not_show_the_same_phone`). Il capte tout ce que nos données donnent à voir (annonces et
+  échange complet) pour 60 téléphones, puis de nouveau cinq jours plus tard, et cherche les mêmes. Cas choisi en sa
+  faveur : mêmes messages en attente, même port Bluetooth. Résultat : **0 % reconnus** (hasard : 1,7 %). Témoin : avec un
+  identifiant fixe, la même attaque en reconnaît **100 %**.
+- **Attaquant 2 : téléphone saisi, puis anciennes captures** (`rt31_todays_key_does_not_recognise_past_captures`).
+  La clé change chaque jour à sens unique : aucune annonce passée n'est reconnue.
+- **Attaquant 3 : un inconnu qui se connecte** (`radio/tests/exchange.rs`, `RadioTest`). Sans le secret de la paire, la
+  poignée de main échoue avant tout blob. Huit connexions au plus par activation, 90 secondes par échange. Il peut donc
+  empêcher un échange (perte de disponibilité, les messages restent destinés au relais).
+- **Attaquant 4 : modifier, couper ou rejouer** (`radio/tests/exchange.rs`) : refusé ; ce qui était déjà vérifié est gardé.
+- **Attaquant 5 : faire allumer la radio à distance** (`core/tests/radio.rs`, `AppTest`). Aucun message ne l'allume : une
+  proposition est seulement retenue (A4). Quitter la conversation, verrouiller ou fermer l'éteint.
+- **Défaut trouvé en écrivant le module** : après un refus, un second appel à l'échange répondait « terminé »
+  (`an_error_is_final_and_never_looks_like_success`, vu en échec). L'application s'arrêtait déjà à la première erreur ;
+  corrigé quand même.
+- **Reste** : rien de tout cela n'a été capté avec une vraie radio. L'adresse Bluetooth, la puissance et la signature de
+  la puce ne dépendent pas de nous. À mesurer avec deux téléphones et un récepteur (DEVICE_TESTING).

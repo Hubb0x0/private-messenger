@@ -43,6 +43,7 @@ open class PmApplication : Application() {
             createThreats(),
             { endMainProcess() },
             createEpochs(),
+            createRadio(),
         )
     }
 
@@ -64,6 +65,9 @@ open class PmApplication : Application() {
 
     /** Le facteur (processus `:facteur`) ; remplacé dans les tests. */
     protected open fun createCourier(): CourierControl = AndroidCourier(this)
+
+    /** Bluetooth sans Internet (processus `:radio`) ; remplacé dans les tests. */
+    protected open fun createRadio(): RadioControl = AndroidRadio(this)
 
     /** Clavier et services d'accessibilité actifs ; remplacé dans les tests. */
     protected open fun createThreats(): LocalThreatSource = AndroidLocalThreats(this)

@@ -69,6 +69,7 @@ impl Messenger {
                 upkeep: Upkeep::new(now),
                 fast: false,
                 introduced_by,
+                radio: super::radio::Radio::default(),
                 step: None,
             },
         );
@@ -143,6 +144,7 @@ impl Messenger {
                         step,
                         fast: false,
                         introduced_by: None,
+                        radio: super::radio::Radio::default(),
                     },
                 );
                 Ok(contact)

@@ -90,6 +90,10 @@ impl Messenger {
         for id in ids {
             // Étape de poignée de main interrompue (réseau coupé) : reprise avant la relève.
             events.extend(self.advance(link, &id));
+            // La clé Bluetooth change chaque jour, même sans usage : les anciennes sont effacées.
+            if let Some(c) = self.contacts.get_mut(&id) {
+                c.radio.advance(now);
+            }
             // Un blob (même factice) dans la nouvelle file prouve que le contact a changé de file : file
             // d'où vient le dernier blob lu.
             let mut read_from: Option<RecvId> = None;
@@ -268,6 +272,10 @@ impl Messenger {
             Ok(plain) => plain,
             // Alerte locale uniquement : aucune action vers le réseau.
             Err(Error::IdentityChanged) => {
+                // Peut-être plus la même personne : l'accord Bluetooth est à refaire.
+                if let Some(c) = self.contacts.get_mut(id) {
+                    c.radio.forget();
+                }
                 return Ok(Some(Event::IdentityChanged {
                     contact: id.clone(),
                 }));
@@ -474,6 +482,11 @@ impl Messenger {
                 }
                 Ok(None)
             }
+            // Bluetooth : moitié de secret retenue (A4 : aucune réponse), l'utilisateur décide.
+            (Stage::Ready, Handshake::Radio { seed, day, seq }) => {
+                self.on_radio(link, id, seed, day, seq, now)
+            }
+            (Stage::Ready, Handshake::RadioStop { seq }) => self.on_radio_stop(link, id, seq),
             // « Prêt » prouve que notre acceptation est arrivée, même non confirmée (`Accepting`) ; il
             // est signé par la clé d'expéditeur du contact, donc notre `KEY` est passé lui aussi.
             (Stage::AwaitingReady | Stage::Accepting, Handshake::Ready) => {

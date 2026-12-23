@@ -833,3 +833,17 @@ l'outil (Tamarin 1.10.0, Maude 3.5), aucun falsifié ; dont la preuve qu'une dem
 invitation (RT-22). Ce que le modèle représente, ce qu'il abstrait
 (libsignal est un canal authentifié idéal) et ce qu'il ne prouve pas : `formal/README.md`. Aucun code
 de l'application n'en dépend ; l'outil n'est ni une dépendance du build ni dans la CI.
+
+## Échange par Bluetooth sans Internet (partie 2, module 5 ; désactivé par défaut)
+
+- Menu « ⋮ » d'une conversation, « Bluetooth sans Internet… » : avertissement, puis proposer, accepter, refuser ou retirer
+  l'accord. Réservé aux contacts vérifiés en personne ; proposé seulement sur Android 12 et plus.
+- « Échanger maintenant par Bluetooth » : demande les permissions Bluetooth à ce moment-là, puis un seul échange. Une ligne
+  rouge avec un bouton « Arrêter » reste affichée. Arrêt : fin de l'échange, cinq minutes, bouton, conversation ou
+  application quittée, verrouillage. L'application n'allume jamais le Bluetooth elle-même.
+- `Messenger::{allow_radio, forbid_radio, radio_state, radio_plan, radio_receive}`, mêmes fonctions dans la liaison ;
+  `ContactView::radio` ; événement `RadioChanged` ; `RadioSession`, `RadioExchange` et `radio_active_seconds` pour le
+  processus `:radio`.
+- Crate `pm-radio` : identifiants changeants, liaison Noise, plan. Kotlin : `radio/{RadioRunner,AndroidAir,RadioService}`.
+- Seules des **copies** des messages en attente passent par la radio ; le double venu du relais est ignoré. Les groupes ne
+  passent pas par la radio.

@@ -27,6 +27,16 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Relance du facteur au démarrage du téléphone (red team RT-17), sans lancer le processus principal. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!--
+      Échange par Bluetooth sans Internet (module désactivé par défaut) : demandées au moment d'un échange,
+      jamais pour déduire une position. Aucune ancienne permission Bluetooth : avant Android 12, la fonction
+      n'est pas proposée. Rien à voir avec un appel (règle 11) : aucun profil casque ni audio.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Réveils UnifiedPush (désactivés par défaut) : voir les distributeurs installés (Android 11+). -->
@@ -88,6 +98,14 @@
             android:name=".sandbox.MediaSandboxService"
             android:process=":medias"
             android:isolatedProcess="true"
+            android:exported="false" />
+        <!--
+          Radio (partie 2, module 5) : service lié NON exporté, dans son propre processus, qui ne vit que le
+          temps d'un échange. Ne voit jamais le coffre et n'ouvre aucune connexion Internet.
+        -->
+        <service
+            android:name=".radio.RadioService"
+            android:process=":radio"
             android:exported="false" />
         <!--
           Verrouillage d'urgence (bouton de la notification du facteur) : non exporté, processus

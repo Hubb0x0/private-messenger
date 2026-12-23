@@ -34,7 +34,11 @@ use zeroize::Zeroizing;
 mod courier;
 use courier::MessengerLink;
 pub use courier::{CourierChannel, CourierMode, CourierService, CourierTick};
+pub use radio::{
+    RadioAdvert, RadioExchange, RadioFound, RadioSession, RadioStep, radio_active_seconds,
+};
 mod quote;
+mod radio;
 pub use quote::{MAX_EXCERPT_CHARS, QuoteView, QuotedContent};
 mod measure;
 pub use measure::{PowMeasure, measure_pow};
@@ -283,6 +287,33 @@ pub struct ContactView {
     /// directement). L'application affiche « présenté par …, non vérifié en personne » tant que
     /// `verified` est faux ; ce champ ne vaut jamais vérification.
     pub introduced_by: Option<String>,
+    /// Échange par Bluetooth sans Internet avec ce contact.
+    pub radio: RadioStatus,
+}
+
+/// Accord pour l'échange par Bluetooth sans Internet, par contact (partie 2, module 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RadioStatus {
+    /// Désactivé (défaut).
+    Off,
+    /// Proposé par nous, pas encore accepté.
+    Offered,
+    /// Proposé par le contact : à l'utilisateur de décider.
+    Proposed,
+    /// Accord des deux côtés : une activation est possible, à la demande.
+    Agreed,
+}
+
+impl From<pm_core::messenger::RadioState> for RadioStatus {
+    fn from(s: pm_core::messenger::RadioState) -> Self {
+        use pm_core::messenger::RadioState as R;
+        match s {
+            R::Off => Self::Off,
+            R::Offered => Self::Offered,
+            R::Proposed => Self::Proposed,
+            R::Agreed => Self::Agreed,
+        }
+    }
 }
 
 /// Étape d'une présentation de contacts, vue de cet appareil.
@@ -472,6 +503,11 @@ pub enum MessengerEvent {
     /// Notre file de réception disparue a été remplacée et annoncée au contact (red team RT-13) : la
     /// conversation continue ; les messages déposés pendant la panne sont perdus.
     QueueRestored {
+        /// Contact.
+        contact: String,
+    },
+    /// L'accord Bluetooth a changé du fait du contact : voir [`ContactView::radio`].
+    RadioChanged {
         /// Contact.
         contact: String,
     },
@@ -1109,6 +1145,9 @@ fn record_event(
         Event::QueueRestored { contact } => MessengerEvent::QueueRestored {
             contact: hex(contact.as_bytes()),
         },
+        Event::Radio { contact } => MessengerEvent::RadioChanged {
+            contact: hex(contact.as_bytes()),
+        },
         Event::KeyPackageReceived { contact } => MessengerEvent::GroupKeyReceived {
             contact: hex(contact.as_bytes()),
         },
@@ -1317,6 +1356,47 @@ impl PrivateMessenger {
         self.receive(|m, link, at| m.handle_wake(link, at))
     }
 
+    /// Bluetooth sans Internet : propose au contact, ou accepte sa proposition. N'allume rien ; demande une
+    /// connexion à Internet. L'application a d'abord fait lire et confirmer l'avertissement. `NotReady` :
+    /// contact pas vérifié en personne.
+    pub fn allow_radio(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            let mut link = Durable::new(i.link.as_mut(), &i.store);
+            Ok(i.messenger.allow_radio(&mut link, &c, now())?)
+        })
+    }
+
+    /// Bluetooth sans Internet : retire l'accord, ou refuse la proposition du contact.
+    pub fn forbid_radio(&self, contact: String) -> Result<()> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            let mut link = Durable::new(i.link.as_mut(), &i.store);
+            Ok(i.messenger.forbid_radio(&mut link, &c)?)
+        })
+    }
+
+    /// Prépare une activation avec ce contact, sur un appui de l'utilisateur : plan à remettre au processus
+    /// `:radio` ([`RadioSession`]). Les messages en attente y sont copiés, chiffrés ; les originaux restent
+    /// au facteur.
+    pub fn radio_plan(&self, contact: String) -> Result<Vec<u8>> {
+        let c = contact_id(&contact)?;
+        self.run(|i| {
+            let mut link = Durable::new(i.link.as_mut(), &i.store);
+            let plan = i.messenger.radio_plan(&mut link, &c, now())?;
+            let bytes = plan.encode().map_err(|_| MessengerError::Internal)?;
+            Ok(bytes.to_vec())
+        })
+    }
+
+    /// Blobs rendus par le processus `:radio` ([`RadioExchange::take_received`]) : traités et enregistrés
+    /// exactement comme une relève (règle A4). Une liste mal formée est refusée en entier.
+    pub fn radio_receive(&self, contact: String, received: Vec<u8>) -> Result<Vec<MessengerEvent>> {
+        let c = contact_id(&contact)?;
+        let blobs = pm_radio::decode_blobs(&received).map_err(|_| MessengerError::InvalidInput)?;
+        self.receive(|m, link, at| m.radio_receive(link, &c, &blobs, at))
+    }
+
     /// Active (ou renouvelle, avec une nouvelle adresse) les réveils groupés : inscription via Tor sur
     /// `wake_relay`, qui doit être distinct de `default_relay` et de tous les relais de messages
     /// (`InvalidInput` sinon), puis envoi de l'adresse aux contacts.
@@ -1511,6 +1591,7 @@ impl PrivateMessenger {
             let ephemeral_secs = inner.messenger.ephemeral(&c)?;
             let fast = inner.messenger.is_fast(&c)?;
             let introduced_by = inner.messenger.introduced_by(&c)?.map(str::to_owned);
+            let radio = inner.messenger.radio_state(&c)?.into();
             let client = inner.messenger.client_mut();
             let (verified, identity_changed) = if connected {
                 (
@@ -1529,6 +1610,7 @@ impl PrivateMessenger {
                 ephemeral_secs,
                 fast,
                 introduced_by,
+                radio,
             });
         }
         Ok(out)
