@@ -21,11 +21,14 @@ La commande affiche l'adresse de chaque relais et son QR code. Laissez l'ordinat
 s'éteint, les relais oublient les messages en attente** et il faut refaire les étapes 4 et 5. En cas de doute :
 `scripts/test-relays.sh etat`.
 
+Vérifiez aussi l'APK reçu, dans PowerShell : `Get-FileHash messagerie-essai.apk`. Le résultat doit être le SHA-256 donné
+avec le fichier. Sinon, ne l'installez pas.
+
 ## Les étapes
 
 | N° | À faire | Ce que vous devez voir |
 |---|---|---|
-| 1. Installer | Sur les deux appareils : vérifier qu'un code d'écran existe. Copier l'APK, l'ouvrir, accepter l'installation. | L'application « Messagerie privée » s'ouvre. Sinon : le message d'Android et le modèle. |
+| 1. Installer | Sur les deux appareils : vérifier qu'un code d'écran existe. Copier l'APK, l'ouvrir, accepter l'installation. | L'application « Messagerie privée » s'ouvre. Si Android répond « Application non installée » : l'appareil est peut-être en 32 bits, envoyez-moi son modèle. |
 | 2. Relais | Avec l'appareil photo, lire les deux QR codes de l'ordinateur ; coller les deux adresses dans une note. | Deux adresses finissant par `.onion:5223`. |
 | 3. Coffre | Phrase de passe (12 caractères au moins), la même en dessous, l'adresse du relais 1, « Créer mon identité ». Choisir **Équilibré**, « Accorder l'exemption », « Continuer ». Puis Réglages → « Autre relais » : l'adresse du relais 2, « Ajouter le relais ». | L'écran « Contacts », la notification permanente « Facteur actif » et, dans les Réglages, deux relais. |
 | 4. Contact | Tablette : « Inviter ». Téléphone : « Accepter une invitation », un nom, « Scanner le QR code », comparer l'empreinte avec celle de la tablette, « Accepter ». Garder les deux applications ouvertes. | « Connexion à Tor… » jusqu'à 3 minutes, puis le QR code. Le contact quitte « en attente » en 2 à 10 minutes. **Si « Ce relais ne répond pas » s'affiche, notez l'heure et depuis combien de temps vous attendiez, puis touchez « Utiliser ce relais »** : c'est la panne que nous cherchons. |
