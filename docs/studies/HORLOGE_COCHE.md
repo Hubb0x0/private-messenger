@@ -51,6 +51,7 @@ Un bloc peut disparaître de la file sans avoir été déposé. Il faut distingu
 |---|---|
 | Elle a repris les blocs (le contact a changé de file) | Elle le sait : horloge, puis nouvelle étiquette. |
 | L'état du facteur est perdu ou illisible | Le facteur tire un numéro au hasard à chaque départ à vide. Numéro changé : l'horloge reste. |
+| La limite de départ est passée : le facteur l'efface ([RT-41](MESSAGE_FINI_EN_ATTENTE.md)) | Il garde l'étiquette jusqu'à la prochaine question : pas de coche ; le message est confié de nouveau, ou abandonné et signalé. |
 | Boîte de groupe qui refuse pendant environ une journée : le facteur abandonne | Il le note pour cette boîte jusqu'à la prochaine question : l'horloge reste. |
 
 ## Méthode B, écartée : le facteur note chaque dépôt réussi
@@ -150,13 +151,13 @@ perd son état. Le confier deux fois est sans danger : c'est le même message ch
 
 | Cas | Essai |
 |---|---|
-| Le message arrive à échéance | plus de copie dans le coffre, et elle n'est jamais confiée de nouveau |
-| Le message est supprimé | pareil |
+| Le message arrive à échéance | plus de copie dans le coffre si le facteur l'a prise ; sinon, l'exception proposée dans RT-41 attend une décision |
+| Le message est supprimé | plus aucune copie, prise par le facteur ou non, et elle n'est jamais confiée de nouveau |
 | Le contact est supprimé | pareil, pour tous ses messages |
 | Le groupe est quitté ou supprimé | pareil, pour tous ses messages |
 | La coche arrive | la copie est effacée dans la même écriture |
 
-Aujourd'hui, les deux premiers cas ne sont pas respectés pour un message qui attend déjà : voir
+Aujourd'hui, l'échéance et la suppression ne sont pas respectées pour un message qui attend déjà : voir
 [la proposition RT-41](MESSAGE_FINI_EN_ATTENTE.md). Elle est à coder en même temps.
 
 ## Décisions du propriétaire (2026-12-23)

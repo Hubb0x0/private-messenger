@@ -2088,3 +2088,5 @@ Résultat : 603 tests Rust et 169 tests Android passent, 0 avertissement, audit,
 RT-39 (hors ligne, borne), de RT-40 (facteur arrêté) et de l'écran ont été vus en échec avant. Fuzzing de 311 s sur l'état du coffre, avec une
 file remplacée (75 963 essais, aucun défaut). Premier passage refusé par clippy (conversion dans un test), corrigé, boucle refaite.
 D : 18 cas essayés, règle non tenue pour un message expiré ou supprimé : docs/studies/MESSAGE_FINI_EN_ATTENTE.md, attend une décision.
+D, version 2 (2026-12-23, étude seule) : durée à l'écran et limite de départ séparées ; pertes calculées et vérifiées sur le vrai facteur avec une
+horloge simulée (essai temporaire, non gardé) ; limites par rythme et nombre de blocs. À coder avec l'horloge et la coche, après les essais.

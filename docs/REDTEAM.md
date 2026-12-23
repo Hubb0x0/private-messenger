@@ -727,7 +727,10 @@ Trouvé à la conception (2026-12-22), avant l'intégration des photos et vocaux
   l'historique est effacée. Le message chiffré reste dans le coffre ou chez le facteur, et part. Expiré, le contact le reçoit et sa durée
   ne commence qu'à ce moment. Supprimé pour tous, il part suivi de la demande d'effacement.
 - **Déjà correct** : contact supprimé, groupe quitté. Rien ne part, rien ne reste après la table suivante.
-- **Correction** : proposée, pas codée, à la demande du propriétaire (docs/studies/MESSAGE_FINI_EN_ATTENTE.md).
+- **Correction** : proposée, pas codée, à la demande du propriétaire (docs/studies/MESSAGE_FINI_EN_ATTENTE.md). La première version aurait abandonné
+  36,8 % des textes de 5 minutes en Discret ; la deuxième sépare la durée à l'écran et la limite de départ.
+- **Vu au passage** : chez le destinataire, une photo reçue en partie reste dans le coffre jusqu'à l'arrivée de deux autres pièces jointes, même
+  si une demande d'effacement arrive. Même étude, § 5.
 
 ### RT-40 — Facteur arrêté pendant un changement de file : messages perdus (moyenne, corrigé)
 
