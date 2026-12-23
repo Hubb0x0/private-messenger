@@ -2001,3 +2001,7 @@ Fichiers touchés : `scripts/emulator-e2e.sh`, `scripts/emulator-run.sh`, `scrip
 Test vu en échec avant le code : 25 contrôles sur 30. Après : tous passent, dont coupure brutale en plein scénario,
 relais redémarrés, application changée, batterie, et aucune adresse ni lien d'invitation dans les journaux.
 Risques sécurité : une coupure laisse un journal brut avec un lien d'invitation d'essai ; il est expurgé à la reprise.
+
+## Échec de « contact » du 22/12
+Statut : analysé, à vérifier sur l'ordinateur du propriétaire. Hypothèses classées et mesures : `docs/studies/ECHEC_CONTACT_22_12.md`.
+Rien n'est corrigé dans l'application, faute de preuve.
