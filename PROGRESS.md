@@ -1987,6 +1987,6 @@ Vérifications locales (2026-12-23) : boucle complète verte (9 étapes) ; 147 t
 51 090 386 octets (+225 016). Fuzzing, aucun plantage : ouverture de session 3 054 083 exécutions en 331 s, trames radio
 740 291 en 361 s. RT-31 mesuré : aucun téléphone reconnu entre deux captures (100 % avec un identifiant fixe, hasard 1,7 %).
 Mutants : première passe, tests ajoutés, puis seconde passe sur `pm-radio` (57), le cœur (28 et 1) et `pm-ffi` (28) sans
-survivant. Équivalents écartés à la première passe : comparaisons strictes ou non sur des clés toujours différentes, `|`
-ou `^` sur des bits disjoints, un affichage `Debug`.
+survivant. Équivalents écartés à la première passe : ordre des deux moitiés de clé et rôles inversés de la même façon des
+deux côtés (les téléphones restent d'accord), `|` ou `^` sur des bits disjoints, un affichage `Debug`.
 Non vérifié ici : aucune vraie radio. Condition bloquante : l'adresse radio doit changer à chaque fenêtre.
