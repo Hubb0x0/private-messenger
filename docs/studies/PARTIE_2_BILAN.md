@@ -1,6 +1,8 @@
 # Partie 2 — bilan des modules (2026-12-23)
 
-Statut : **à décider par le propriétaire**. Rien de la partie 2 n'est dans `main` ni dans `claude/redteam`. Chaque module
+Statut : **décidé par le propriétaire le 2026-12-23** (`DECISIONS.md`) : obfs4 gardé et fusionné en premier ; coffre leurre
+gardé après mesure sur un vrai téléphone ; voix et Bluetooth sur leurs branches jusqu'aux essais réels ; mode direct et
+mixnet abandonnés pour la première version. Aucun nouveau module. Rien de la partie 2 n'est dans `main` ni dans `claude/redteam`. Chaque module
 est sur sa branche, désactivé par défaut. Aucun n'a tourné sur un émulateur ni sur un vrai téléphone.
 
 ## Garder, améliorer ou abandonner
@@ -15,7 +17,7 @@ est sur sa branche, désactivé par défaut. Aucun n'a tourné sur un émulateur
 | 4. Mode direct | `claude/mod-direct` | +1,35 Mo | service onion d'Arti et trois petits paquets | **abandonner pour la première version** | qui observe les deux connexions relie 92 % des téléphones en une heure en Discret (5 % par relais) |
 | 6. Mixnet | `claude/mod-mixnet` | aucune | aucune | **abandonner** | aucun gain contre le relais, presque aucun dès qu'un téléphone a une coupure par jour |
 
-## À décider tôt : le coffre leurre
+## Le coffre leurre : à fusionner avant la première version
 
 Il change le format du coffre pour tous et ne convertit pas les anciens. S'il est retenu, il doit entrer **avant la
 première version publique**. Ensuite, chaque utilisateur devrait recréer son coffre.
