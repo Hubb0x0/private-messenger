@@ -2340,3 +2340,37 @@ Deux solutions : garder en mémoire les messages non enregistrés pour réessaye
 seconde est retenue : elle ramène à l'arrêt brutal, déjà conçu et testé (M1), et ne dépend pas de la survie du
 processus. Coût : une relecture de l'état. Le test remplace le journal de la base par un dossier pour faire échouer
 les écritures ; aucun point d'entrée de test n'est ajouté au code.
+
+## Mode Rapide : essais espacés après un échec (RT-33, 2026-12-22)
+
+Après un dépôt Rapide échoué, le facteur attend un délai aléatoire, 5 s en moyenne puis doublé jusqu'à 2 min, au lieu de
+recommencer aussitôt. Alternative écartée : un délai fixe, plus simple, mais qui donnerait au relais un rythme régulier
+reconnaissable et ne soulagerait pas une longue panne. Le compteur reste en mémoire : l'état enregistré ne change pas.
+
+## Ouverture des coffres : une à la fois (RT-34, 2026-12-23)
+
+Un verrou couvre toute l'ouverture d'une base, dérivation de la clé exclue. Alternatives écartées : ouvrir une base
+vide au démarrage (dépend de l'ordre des appels) et réessayer après un échec (cache la cause). Aucun ralentissement
+attendu : l'application n'ouvre qu'un coffre. L'essai statistique, qui se relançait dans 2 400 processus neufs, est
+remplacé par un test déterministe du verrou : semgrep l'a refusé (règle D12) et la règle n'a pas été assouplie.
+
+## Modules de la partie 2 : décisions du propriétaire (2026-12-23)
+
+- **Ponts obfs4** : gardés, à fusionner en premier, après la fin des essais. Préparation sur `claude/integration`.
+- **Coffre leurre** : gardé, mais seulement après une mesure sur un vrai téléphone.
+- **Voix anonymisée et Bluetooth** : restent sur leurs branches jusqu'aux essais réels.
+- **Mode direct et mixnet** : **abandonnés pour la première version**. Les branches `claude/mod-direct` et
+  `claude/mod-mixnet` sont gardées telles quelles ; on n'y travaille plus. Raisons mesurées : le mode direct laisse relier
+  92 % des téléphones en une heure en Discret ; le mixnet n'apporte aucun gain face au relais.
+- **Aucun nouveau module.**
+- Pendant les essais, le comportement de l'application sur `claude/redteam` ne change pas, sauf faille haute.
+
+## Paquet d'essai et relais d'essai (2026-12-23)
+
+- `scripts/test-relays.sh` réutilise les deux relais de `scripts/emulator-relays.sh`. Un relais garde ses files en
+  mémoire vive : l'instant de démarrage de son conteneur dit donc si elles existent encore. `up` ne reconstruit plus une
+  image quand les relais tournent : les remplacer effaçait leurs files.
+- **`qrencode`** (paquet Ubuntu, LGPL-2.1-or-later) : outil de l'ordinateur d'essai seulement, jamais dans l'application
+  ni dans le relais. Alternatives : écrire un encodeur (code de plus à vérifier) ; un paquet Python (installation plus lourde).
+- `scripts/pc-power.sh` lit l'alimentation et la veille, sans rien régler. Ce qui est illisible est annoncé, pas supposé bon.
+- L'APK d'essai est remis hors de Git, signé avec une clé de debug jetable : il ne sert qu'aux essais.

@@ -1905,3 +1905,50 @@ fn decoy_pauses_never_hold_back_a_spread_queue() {
     // Moyenne de 120 s : 45 minutes d'attente ont une chance sur des centaines de milliers.
     assert!(longest < 45 * 60_000, "{} min", longest / 60_000);
 }
+
+/// RT-33 : relais qui ne répond plus, ou qui refuse, pendant qu'un message Rapide attend. Le facteur se
+/// reprogrammait tout de suite, sans fin : batterie, données et stockage usés à la demande d'un relais (choisi
+/// par le contact). Les essais s'espacent, et rien n'est perdu.
+#[test]
+fn rt33_a_failing_relay_never_makes_fast_mode_spin() {
+    for refused in [false, true] {
+        let mut net = FakeNet::new();
+        let q = queue(&mut net, 1);
+        let mut c = Courier::new();
+        let mut t = table(Mode::Fast, &[], &[&q]);
+        if refused {
+            t.send[0].seed = Seed::from_bytes(&[0x77; 32]);
+        }
+        set(&mut c, &mut net, t, 0);
+        net.down = !refused;
+        let enqueue = Request::Enqueue {
+            send_id: q.send_id,
+            blob: blob(9),
+        };
+        c.apply(&mut net, enqueue, 0);
+        assert_eq!(c.next_in_ms(0), Some(0), "premier essai immédiat");
+        let (mut now, mut tries) = (0u64, 0u32);
+        while now < 3_600_000 {
+            now += c.next_in_ms(now).unwrap();
+            c.tick(&mut net, now);
+            c.save().unwrap();
+            tries += 1;
+            assert!(tries < 150, "boucle sans pause : {tries} essais à {now} ms");
+        }
+        assert!(tries >= 6, "essais trop rares : {tries}");
+        assert_eq!(c.pending_len(), 1, "message gardé");
+        if !refused {
+            // Le relais revient : le message part au prochain essai, puis le suivant part tout de suite.
+            net.down = false;
+            now += c.next_in_ms(now).unwrap();
+            c.tick(&mut net, now);
+            assert_eq!(drain(&mut net, &q), vec![blob(9)]);
+            let enqueue = Request::Enqueue {
+                send_id: q.send_id,
+                blob: blob(8),
+            };
+            c.apply(&mut net, enqueue, now);
+            assert_eq!(c.next_in_ms(now), Some(0));
+        }
+    }
+}

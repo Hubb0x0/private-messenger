@@ -1876,7 +1876,9 @@ Aucune nouvelle fonction avant la fin. Ordre : RT-21 ; mutants et boucle complè
 l'ordinateur du propriétaire ; message par Tor entre deux émulateurs puis tous les scénarios ; fusion dans
 `main` seulement quand tout est vert.
 
-## Options à décider à la fin (rien n'est codé)
+## Options à décider à la fin
+Mise à jour (2026-12-23) : tout est codé, sauf le retrait du type « accusé ». Les modules attendent une décision, avec
+une recommandation pour chacun : `docs/studies/PARTIE_2_BILAN.md`.
 - Écran de réponse à un message.
 - Retrait du type « accusé ».
 - Réglage pour désactiver les vocaux.
@@ -1921,9 +1923,10 @@ Après trois échecs sur un point : noté, puis suivant.
   émulateur à faire) ; [x] désactiver l'envoi de vocaux ;
   [x] photos et vocaux dans les groupes (vérifié en local, CI et émulateur à faire). Rapport.
 - **Partie 2, une branche `claude/mod-…` par module, désactivé par défaut, rien dans `main`** :
-  [ ] coffre leurre ; [ ] ponts obfs4 ; [ ] voix anonymisée (application compagnon sans Internet) ;
-  [ ] mode direct ; [ ] Bluetooth ; [ ] mixnet (prototype hors de l'application). Un rapport par module,
-  puis un tableau « garder / améliorer / abandonner ».
+  [x] coffre leurre ; [x] ponts obfs4 ; [x] voix anonymisée (application compagnon sans Internet) ;
+  [x] mode direct ; [x] Bluetooth ; [x] mixnet (prototype hors de l'application, non intégré : aucun gain mesuré contre le relais).
+  Tous vérifiés en local, CI et émulateur à faire. Tableau « garder / améliorer / abandonner » :
+  `docs/studies/PARTIE_2_BILAN.md`.
 - **Interdit** : appels audio et vidéo, position, partage d'écran, aperçus de liens, services Google,
   sauvegarde cloud.
 
@@ -1959,3 +1962,34 @@ Statut : vérifié en local, CI et émulateur à faire
 Fichiers touchés : `ffi/src/lib.rs`, `redteam/tests/vault_attacks.rs`, `docs/REDTEAM.md`, `DECISIONS.md`. Aucune dépendance.
 Test vu en échec avant la correction (deux messages perdus sur deux, conversation et groupe).
 Vérifications locales (2026-12-22) : boucle complète verte.
+
+## RT-33 — Mode Rapide : plus de boucle sans pause
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `courier/src/courier.rs`, `courier/tests/courier.rs`, documentation. Aucune dépendance.
+Test vu en échec avant la correction (150 essais à la même milliseconde).
+Risques sécurité : aucun nouveau ; le mode Rapide montre déjà l'heure de chaque envoi.
+Note : `claude/mod-obfs4` et `claude/mod-voix` partent d'avant cette correction ; elles la recevront à la fusion.
+
+## RT-34 — Coffres ouverts ensemble au démarrage
+Statut : vérifié en local, CI et émulateur à faire
+Fichiers touchés : `core/src/store.rs`, documentation. Aucune dépendance.
+Test du verrou vu en échec sans lui. Essai statistique : 5 et 6 processus en échec sur 2 400 avant, aucun après (cinq séries).
+Risques sécurité : aucun nouveau ; l'ancien échec était franc, sans lecture ni écriture en clair.
+Note : `claude/mod-coffre-leurre`, `claude/mod-obfs4`, `claude/mod-voix` et `claude/mod-mixnet` recevront la correction
+à la fusion.
+
+# Consigne du propriétaire (2026-12-23) — essais de ce soir
+
+Le comportement de l'application ne change pas sur `claude/redteam`, sauf faille haute. Ordre :
+1. paquet d'essai téléphone et tablette ; 2. reprise des essais après une coupure (`claude/essais-reprise`) ; 3. échec de
+« contact » du 22/12 : hypothèses, sans correction ; 4. relecture indépendante d'obfs4 et du coffre leurre ; 5. fusion
+d'obfs4 préparée sur `claude/integration`.
+
+## Paquet d'essai téléphone et tablette
+Statut : scripts vérifiés en local ; à essayer sur l'ordinateur du propriétaire et de vrais appareils
+Plan : APK de debug arm64 remis hors de Git ; relais seuls avec QR codes ; guide d'une page.
+Fichiers touchés : `scripts/{test-relays,pc-power,emulator-relays}.sh`, `scripts/tests/relays-test.sh`,
+`docs/FIRST_DEVICE_TEST.md`. Aucun code de l'application ni du relais.
+Risques sécurité : adresses des relais d'essai affichées dans un terminal ; relais jetables, à effacer après l'essai.
+Vérifications : 19 contrôles avec de faux outils (celui du redémarrage vu en échec sans la garde) ; puis vrais conteneurs
+Docker : relais retrouvés sans redémarrage, redémarrage détecté, relais manquant détecté. Tor et Windows : non essayés ici.
